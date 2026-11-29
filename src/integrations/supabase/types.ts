@@ -1914,6 +1914,7 @@ export type Database = {
           created_at: string;
           id: string;
           is_visible: boolean;
+          visibility_source: string;
           name: string;
           position: number;
           slug: string;
@@ -1926,6 +1927,7 @@ export type Database = {
           created_at?: string;
           id?: string;
           is_visible?: boolean;
+          visibility_source?: string;
           name: string;
           position?: number;
           slug: string;
@@ -1938,6 +1940,7 @@ export type Database = {
           created_at?: string;
           id?: string;
           is_visible?: boolean;
+          visibility_source?: string;
           name?: string;
           position?: number;
           slug?: string;

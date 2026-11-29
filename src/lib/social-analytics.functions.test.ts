@@ -71,7 +71,14 @@ it.each([true, false])("syncs insights visibility %s", async (enabled) => {
     error: null,
   });
   await setPublicSocialInsights({ data: { enabled } });
-  expect(mocks.sync).toHaveBeenCalledWith("authenticated-client", "owner", "insights", enabled);
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "authenticated-client",
+    "owner",
+    "insights",
+    enabled,
+    undefined,
+    "manual",
+  );
 });
 
 it("preserves the Insights plan gate", async () => {

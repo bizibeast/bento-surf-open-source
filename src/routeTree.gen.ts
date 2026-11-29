@@ -46,6 +46,7 @@ import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedSocialInsightsRouteImport } from './routes/_authenticated/social-insights'
 import { Route as AuthenticatedStoreRouteImport } from './routes/_authenticated/store'
 import { Route as AccessTokenRouteImport } from './routes/access.$token'
+import { Route as CreatorAppPageSlugRouteImport } from './routes/creator-app.$pageSlug'
 import { Route as LibraryIndexRouteImport } from './routes/library.index'
 import { Route as LibraryVerifyRouteImport } from './routes/library.verify'
 import { Route as OauthConsentRouteImport } from './routes/oauth.consent'
@@ -269,6 +270,11 @@ const AuthenticatedStoreRoute = AuthenticatedStoreRouteImport.update({
 const AccessTokenRoute = AccessTokenRouteImport.update({
   id: '/access/$token',
   path: '/access/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CreatorAppPageSlugRoute = CreatorAppPageSlugRouteImport.update({
+  id: '/creator-app/$pageSlug',
+  path: '/creator-app/$pageSlug',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LibraryIndexRoute = LibraryIndexRouteImport.update({
@@ -522,6 +528,7 @@ export interface FileRoutesByFullPath {
   '/social-insights': typeof AuthenticatedSocialInsightsRoute
   '/store': typeof AuthenticatedStoreRoute
   '/access/$token': typeof AccessTokenRoute
+  '/creator-app/$pageSlug': typeof CreatorAppPageSlugRoute
   '/library/verify': typeof LibraryVerifyRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/p/$productSlug': typeof PProductSlugRoute
@@ -597,6 +604,7 @@ export interface FileRoutesByTo {
   '/social-insights': typeof AuthenticatedSocialInsightsRoute
   '/store': typeof AuthenticatedStoreRoute
   '/access/$token': typeof AccessTokenRoute
+  '/creator-app/$pageSlug': typeof CreatorAppPageSlugRoute
   '/library/verify': typeof LibraryVerifyRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/p/$productSlug': typeof PProductSlugRoute
@@ -674,6 +682,7 @@ export interface FileRoutesById {
   '/_authenticated/social-insights': typeof AuthenticatedSocialInsightsRoute
   '/_authenticated/store': typeof AuthenticatedStoreRoute
   '/access/$token': typeof AccessTokenRoute
+  '/creator-app/$pageSlug': typeof CreatorAppPageSlugRoute
   '/library/verify': typeof LibraryVerifyRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/p/$productSlug': typeof PProductSlugRoute
@@ -751,6 +760,7 @@ export interface FileRouteTypes {
     | '/social-insights'
     | '/store'
     | '/access/$token'
+    | '/creator-app/$pageSlug'
     | '/library/verify'
     | '/oauth/consent'
     | '/p/$productSlug'
@@ -826,6 +836,7 @@ export interface FileRouteTypes {
     | '/social-insights'
     | '/store'
     | '/access/$token'
+    | '/creator-app/$pageSlug'
     | '/library/verify'
     | '/oauth/consent'
     | '/p/$productSlug'
@@ -902,6 +913,7 @@ export interface FileRouteTypes {
     | '/_authenticated/social-insights'
     | '/_authenticated/store'
     | '/access/$token'
+    | '/creator-app/$pageSlug'
     | '/library/verify'
     | '/oauth/consent'
     | '/p/$productSlug'
@@ -958,6 +970,7 @@ export interface RootRouteChildren {
   UsernameNewsletterRoute: typeof UsernameNewsletterRoute
   UsernameStoreRoute: typeof UsernameStoreRoute
   AccessTokenRoute: typeof AccessTokenRoute
+  CreatorAppPageSlugRoute: typeof CreatorAppPageSlugRoute
   LibraryVerifyRoute: typeof LibraryVerifyRoute
   OauthConsentRoute: typeof OauthConsentRoute
   PProductSlugRoute: typeof PProductSlugRoute
@@ -1247,6 +1260,13 @@ declare module '@tanstack/react-router' {
       path: '/access/$token'
       fullPath: '/access/$token'
       preLoaderRoute: typeof AccessTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/creator-app/$pageSlug': {
+      id: '/creator-app/$pageSlug'
+      path: '/creator-app/$pageSlug'
+      fullPath: '/creator-app/$pageSlug'
+      preLoaderRoute: typeof CreatorAppPageSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/library/': {
@@ -1608,6 +1628,7 @@ const rootRouteChildren: RootRouteChildren = {
   UsernameNewsletterRoute: UsernameNewsletterRoute,
   UsernameStoreRoute: UsernameStoreRoute,
   AccessTokenRoute: AccessTokenRoute,
+  CreatorAppPageSlugRoute: CreatorAppPageSlugRoute,
   LibraryVerifyRoute: LibraryVerifyRoute,
   OauthConsentRoute: OauthConsentRoute,
   PProductSlugRoute: PProductSlugRoute,

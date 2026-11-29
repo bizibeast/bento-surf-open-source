@@ -3,6 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   sync: vi.fn(),
+  invalidate: vi.fn(),
+  pageRow: null as { id: string } | null,
   requirePlanEntitlement: vi.fn(),
   single: vi.fn(),
   update: vi.fn(),
@@ -51,7 +53,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
         order: () => query,
         limit: () => query,
         neq: () => query,
-        maybeSingle: async () => ({ data: null, error: null }),
+        maybeSingle: async () => ({ data: table === "pages" ? mocks.pageRow : null, error: null }),
         single: () =>
           mocks.workspace && table === "profiles"
             ? Promise.resolve({
@@ -69,7 +71,10 @@ vi.mock("@/integrations/supabase/client.server", () => ({
     },
   },
 }));
-vi.mock("./pages.functions", () => ({ setSystemPageVisibility: mocks.sync }));
+vi.mock("./pages.functions", () => ({
+  setSystemPageVisibility: mocks.sync,
+  invalidateCreatorPageCaches: mocks.invalidate,
+}));
 vi.mock("./plan.server", () => ({ requirePlanEntitlement: mocks.requirePlanEntitlement }));
 
 import {
@@ -84,6 +89,7 @@ beforeEach(() => {
   mocks.requirePlanEntitlement.mockResolvedValue(undefined);
   mocks.sync.mockReset().mockResolvedValue({});
   mocks.workspace = false;
+  mocks.pageRow = null;
 });
 
 it("retries enabled Calendar row reconciliation after onboarding has completed", async () => {
@@ -104,7 +110,14 @@ it.each([true, false])("syncs calendar visibility %s after its feature flag", as
     enabled,
     username: "owner",
   });
-  expect(mocks.sync).toHaveBeenCalledWith("authenticated-client", "owner", "calendar", enabled);
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "authenticated-client",
+    "owner",
+    "calendar",
+    enabled,
+    undefined,
+    "manual",
+  );
 });
 
 it("renames a hidden calendar without enabling it", async () => {
@@ -156,4 +169,16 @@ it("omits unlisted sessions from every public Calendar collection while retainin
     "listed-session",
   ]);
   expect(JSON.stringify(result)).not.toContain("hidden-session");
+});
+
+it("renames an existing manually visible Calendar without overwriting its navigation state", async () => {
+  mocks.pageRow = { id: "existing-manual-page" };
+  mocks.single.mockResolvedValue({
+    data: { calendar_page_name: "Office hours", calendar_page_enabled: false },
+    error: null,
+  });
+  await renamePublicCalendarPage({ data: { name: "Office hours" } });
+  expect(mocks.sync).not.toHaveBeenCalled();
+  expect(mocks.update).toHaveBeenCalledWith({ name: "Office hours" });
+  expect(mocks.invalidate).toHaveBeenCalledWith("authenticated-client", "owner");
 });

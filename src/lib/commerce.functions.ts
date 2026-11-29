@@ -17,6 +17,7 @@ import { nextEmptyGridRow } from "./grid-geometry";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { enforceRequestRateLimit } from "./request-security.server";
 import { parsePublicHttpUrl } from "./safe-url";
+import { communityImageUrlSchema } from "./community-branding";
 import {
   enqueueBookingCancellationEmails,
   enqueueBookingConfirmationEmails,
@@ -183,6 +184,16 @@ export const productDraftSchema = z
     noindex: z.boolean().optional(),
   })
   .superRefine((value, context) => {
+    if (
+      value.settings.communityAvatarUrl !== undefined &&
+      !communityImageUrlSchema.safeParse(value.settings.communityAvatarUrl).success
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["settings", "communityAvatarUrl"],
+        message: "Use a public HTTP or HTTPS community image URL.",
+      });
+    }
     if (JSON.stringify(value.settings).length > 100_000) {
       context.addIssue({ code: "custom", message: "Product settings are too large." });
     }
@@ -379,7 +390,18 @@ export const productDraftSchema = z
         }
       });
     }
-  });
+  })
+  .transform((value) =>
+    value.settings.communityAvatarUrl === undefined
+      ? value
+      : {
+          ...value,
+          settings: {
+            ...value.settings,
+            communityAvatarUrl: communityImageUrlSchema.parse(value.settings.communityAvatarUrl),
+          },
+        },
+  );
 
 export function resolveProductNoindex(value: boolean | undefined, existing = true) {
   return value ?? existing;
@@ -1252,7 +1274,27 @@ export async function validateCommerceProductPublication(
 
 export const updateCommerceProduct = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((input) => z.object({ id: uuidSchema, product: productDraftSchema }).parse(input))
+  .validator((input) =>
+    z
+      .object({
+        id: uuidSchema,
+        product: productDraftSchema,
+        expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+      })
+      .superRefine((value, context) => {
+        if (
+          ["paid_community", "membership"].includes(value.product.kind) &&
+          !value.expectedUpdatedAt
+        ) {
+          context.addIssue({
+            code: "custom",
+            path: ["expectedUpdatedAt"],
+            message: "Reopen the community editor to load its current version before saving.",
+          });
+        }
+      })
+      .parse(input),
+  )
   .handler(async ({ data, context }) => {
     assertGenericCommerceProductMutationAllowed(data.product.kind);
     const db = commerceDb(context.supabase);
@@ -1268,6 +1310,15 @@ export const updateCommerceProduct = createServerFn({ method: "POST" })
     assertGenericCommerceProductMutationAllowed(current.kind);
     if (current.kind !== data.product.kind) {
       throw new Error("An existing item cannot be changed into a different type.");
+    }
+    const versionedCommunity = ["paid_community", "membership"].includes(current.kind);
+    const changedMessage =
+      "This community changed while you were editing. Reopen the editor and try again.";
+    if (
+      versionedCommunity &&
+      new Date(data.expectedUpdatedAt!).getTime() !== new Date(current.updated_at).getTime()
+    ) {
+      throw new Error(changedMessage);
     }
     await requireCommerceKind(context.userId, current.kind);
     await verifyDigitalProductAssets(context.userId, data.product.kind, data.product.settings);
@@ -1287,16 +1338,17 @@ export const updateCommerceProduct = createServerFn({ method: "POST" })
         ...patch,
       });
     }
-    const { data: updated, error } = await db
+    let update = db
       .from("commerce_products")
       .update(patch)
       .eq("id", data.id)
-      .eq("creator_id", context.userId)
-      .select("*")
-      .single();
-    if (error || !updated) {
-      throw new Error(error?.message || "Product could not be updated.");
-    }
+      .eq("creator_id", context.userId);
+    // Let PostgreSQL compare the full timestamp, including microseconds and offsets.
+    if (versionedCommunity) update = update.eq("updated_at", data.expectedUpdatedAt);
+    const { data: updated, error } = await update.select("*").maybeSingle();
+    if (error) throw new Error(error.message || "Product could not be updated.");
+    if (!updated)
+      throw new Error(versionedCommunity ? changedMessage : "Product could not be updated.");
     await invalidateCreatorPageCaches(supabaseAdmin, context.userId);
     return updated;
   });
@@ -2523,7 +2575,9 @@ export const getCommerceAccess = createServerFn({ method: "GET" })
     }
     const { data: creator, error: creatorError } = await db
       .from("profiles")
-      .select("username, display_name, avatar_url, primary_font, secondary_font")
+      .select(
+        "username, display_name, avatar_url, primary_font, secondary_font, theme, accent_color, pattern, pattern_settings",
+      )
       .eq("id", grant.creator_id)
       .single();
     if (creatorError) throw new Error(creatorError.message);

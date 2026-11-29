@@ -18,6 +18,9 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   BarChart3,
+  BookOpen,
+  MessageCircle,
+  UsersRound,
   CalendarDays,
   FileText,
   Ellipsis,
@@ -30,6 +33,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { APP_PAGE_DEFINITIONS, type AppPageSystem } from "@/lib/page-systems";
 import { safeNavigationHref } from "@/lib/safe-url";
 
 export type PageTab = {
@@ -90,7 +94,7 @@ function SortablePageTab({
     <span
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`group relative inline-flex ${isDragging ? "opacity-50" : ""}`}
+      className={`group relative inline-flex shrink-0 ${isDragging ? "opacity-50" : ""}`}
     >
       {children}
       {enabled && (
@@ -121,6 +125,7 @@ export function PageTabs({
   onCreateInsights,
   onCreateStore,
   onCreateNewsletter,
+  onCreateApp,
   onRename,
   onDelete,
   onReorder,
@@ -138,6 +143,7 @@ export function PageTabs({
   onCreateInsights?: () => void;
   onCreateStore?: () => void;
   onCreateNewsletter?: () => void;
+  onCreateApp?: (system: AppPageSystem) => void;
   onRename?: (id: string, name: string) => void;
   onDelete?: (id: string) => void;
   onReorder?: (pageIds: string[]) => void;
@@ -204,7 +210,7 @@ export function PageTabs({
     <>
       <div
         className={`no-scrollbar -mx-4 flex items-center overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:justify-center sm:px-0 lg:justify-start ${
-          isEditor ? "justify-start" : "justify-center"
+          isEditor ? "justify-start" : "justify-center-safe"
         } ${isEditor ? "my-6 gap-1.5 py-2" : "my-4 gap-1 py-1"}`}
       >
         {(hasPages || !isEditor) &&
@@ -215,7 +221,7 @@ export function PageTabs({
               onFocus={() => onIntent?.(null)}
               aria-label="Home page"
               title="Home"
-              className={`inline-flex size-6 items-center justify-center rounded-md text-xs transition ${
+              className={`inline-flex size-6 shrink-0 whitespace-nowrap items-center justify-center rounded-md text-xs transition ${
                 activeId === null
                   ? "bg-foreground text-background"
                   : "bg-card text-foreground ring-1 ring-border hover:bg-accent"
@@ -235,7 +241,7 @@ export function PageTabs({
               }}
               aria-label="Home page"
               title="Home"
-              className={`inline-flex items-center justify-center rounded-md transition ${
+              className={`inline-flex shrink-0 whitespace-nowrap items-center justify-center rounded-md transition ${
                 isEditor ? "size-7 text-sm" : "size-6 text-xs"
               } ${
                 activeId === null
@@ -261,7 +267,7 @@ export function PageTabs({
                 return (
                   <span
                     key={p.id}
-                    className="inline-flex h-7 items-center rounded-md bg-card px-2 ring-1 ring-border"
+                    className="inline-flex h-7 shrink-0 items-center rounded-md bg-card px-2 ring-1 ring-border"
                   >
                     <input
                       autoFocus
@@ -282,7 +288,7 @@ export function PageTabs({
                 );
               }
 
-              const tileBase = `inline-flex items-center justify-center rounded-md text-center transition ${
+              const tileBase = `inline-flex shrink-0 whitespace-nowrap items-center justify-center rounded-md text-center transition ${
                 isEditor ? "h-7 text-xs" : "h-6 text-[11px]"
               }`;
 
@@ -347,7 +353,7 @@ export function PageTabs({
                   name={p.name}
                   enabled={isEditor && Boolean(onReorder)}
                 >
-                  <span className="group relative inline-flex">
+                  <span className="group relative inline-flex shrink-0">
                     {tileButton}
                     {isEditor && (!phoneEditor || armedPageId === p.id) && (
                       <>
@@ -399,7 +405,7 @@ export function PageTabs({
         </DndContext>
 
         {isEditor && creating && (
-          <span className="inline-flex h-7 items-center rounded-md bg-card px-2 ring-1 ring-border">
+          <span className="inline-flex h-7 shrink-0 items-center rounded-md bg-card px-2 ring-1 ring-border">
             <input
               autoFocus
               value={draft}
@@ -428,9 +434,9 @@ export function PageTabs({
                   setConfirmDeleteId(null);
                   setArmedPageId(null);
                 }}
-                aria-label="Add page, link, calendar, social stats or newsletter"
-                title="Add page, link, calendar, social stats or newsletter"
-                className="inline-flex size-7 items-center justify-center rounded-md bg-card text-foreground ring-1 ring-border transition hover:bg-accent"
+                aria-label="Add page, link or app"
+                title="Add page, link or app"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-card text-foreground ring-1 ring-border transition hover:bg-accent"
               >
                 <Plus className="size-3" />
               </button>
@@ -464,13 +470,14 @@ export function PageTabs({
               >
                 <Link2 className="size-3.5" /> External link
               </button>
-              {onCreateCalendar && (
+              {(onCreateCalendar || onCreateApp) && (
                 <button
                   type="button"
                   disabled={pages.some((page) => page.system === "calendar")}
                   onClick={() => {
                     setCreateMenuOpen(false);
-                    onCreateCalendar();
+                    if (onCreateApp) onCreateApp("calendar");
+                    else onCreateCalendar?.();
                   }}
                   className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-accent disabled:cursor-default disabled:opacity-45"
                 >
@@ -480,13 +487,14 @@ export function PageTabs({
                     : "Calendar page"}
                 </button>
               )}
-              {onCreateInsights && (
+              {(onCreateInsights || onCreateApp) && (
                 <button
                   type="button"
                   disabled={pages.some((page) => page.system === "insights")}
                   onClick={() => {
                     setCreateMenuOpen(false);
-                    onCreateInsights();
+                    if (onCreateApp) onCreateApp("insights");
+                    else onCreateInsights?.();
                   }}
                   className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-accent disabled:cursor-default disabled:opacity-45"
                 >
@@ -496,13 +504,14 @@ export function PageTabs({
                     : "Social stats page"}
                 </button>
               )}
-              {onCreateStore && (
+              {(onCreateStore || onCreateApp) && (
                 <button
                   type="button"
                   disabled={pages.some((page) => page.system === "store")}
                   onClick={() => {
                     setCreateMenuOpen(false);
-                    onCreateStore();
+                    if (onCreateApp) onCreateApp("store");
+                    else onCreateStore?.();
                   }}
                   className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-accent disabled:cursor-default disabled:opacity-45"
                 >
@@ -510,13 +519,14 @@ export function PageTabs({
                   {pages.some((page) => page.system === "store") ? "Store added" : "Store page"}
                 </button>
               )}
-              {onCreateNewsletter && (
+              {(onCreateNewsletter || onCreateApp) && (
                 <button
                   type="button"
                   disabled={pages.some((page) => page.system === "newsletter")}
                   onClick={() => {
                     setCreateMenuOpen(false);
-                    onCreateNewsletter();
+                    if (onCreateApp) onCreateApp("newsletter");
+                    else onCreateNewsletter?.();
                   }}
                   className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-accent disabled:cursor-default disabled:opacity-45"
                 >
@@ -526,6 +536,31 @@ export function PageTabs({
                     : "Newsletter page"}
                 </button>
               )}
+              {onCreateApp &&
+                (
+                  [
+                    ["courses", BookOpen],
+                    ["priority_dm", MessageCircle],
+                    ["community", UsersRound],
+                  ] as const
+                ).map(([system, Icon]) => {
+                  const added = pages.some((page) => page.system === system);
+                  return (
+                    <button
+                      key={system}
+                      type="button"
+                      disabled={added}
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        onCreateApp(system);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium hover:bg-accent disabled:cursor-default disabled:opacity-45"
+                    >
+                      <Icon className="size-3.5" />
+                      {APP_PAGE_DEFINITIONS[system].label} {added ? "added" : "page"}
+                    </button>
+                  );
+                })}
             </PopoverContent>
           </Popover>
         )}

@@ -1,3 +1,4 @@
+import { CommunityBrandingFields } from "@/components/community/CommunityBrandingFields";
 import { STORE_TEMPLATE_DRAFTS } from "@/lib/product-website";
 import { ProductWebsiteEditor } from "@/components/commerce/ProductWebsiteEditor";
 import { DEFAULT_COMMERCE_CURRENCY, type CommerceCurrency } from "@/lib/commerce-currency";
@@ -237,7 +238,9 @@ export function ProductBuilder({
   const [draft, setDraft] = useState<ProductDraft | null>(() =>
     kind ? draftFor(kind, product, bookingAvailability, defaultCurrency) : null,
   );
+  const [draftUpdatedAt, setDraftUpdatedAt] = useState(product?.updated_at);
   const [stepIndex, setStepIndex] = useState(0);
+  const [brandingUploading, setBrandingUploading] = useState(false);
   const initializedDraftKey = useRef<string | null>(null);
   useEffect(() => {
     if (kind === "coaching_call" && bookingAvailabilityLoading) return;
@@ -245,6 +248,7 @@ export function ProductBuilder({
     if (initializedDraftKey.current === initialKey) return;
     initializedDraftKey.current = initialKey;
     setDraft(kind ? draftFor(kind, product, bookingAvailability, defaultCurrency) : null);
+    setDraftUpdatedAt(product?.updated_at);
     setStepIndex(0);
   }, [
     initialKey,
@@ -261,7 +265,15 @@ export function ProductBuilder({
       if (!draft) throw new Error("Product is not ready.");
       const productDraft = productDraftForSave(draft);
       if (product)
-        return updateCommerceProduct({ data: { id: product.id, product: productDraft } });
+        return updateCommerceProduct({
+          data: {
+            id: product.id,
+            product: productDraft,
+            ...(["paid_community", "membership"].includes(productDraft.kind)
+              ? { expectedUpdatedAt: draftUpdatedAt }
+              : {}),
+          },
+        });
       const created = await createCommerceProduct({
         data: { product: productDraft, addToBento: true, pageId: null },
       });
@@ -352,6 +364,7 @@ export function ProductBuilder({
           <form
             onSubmit={(event) => {
               event.preventDefault();
+              if (save.isPending || brandingUploading) return;
               if (!isLastStep) {
                 if (canContinue) setStepIndex((current) => current + 1);
                 return;
@@ -423,13 +436,24 @@ export function ProductBuilder({
                         placeholder="Tell buyers exactly what they get and who it is for."
                       />
                     </Field>
-                    <FileDropzone
-                      kind="cover"
-                      value={draft.cover_url || ""}
-                      onChange={(url) => set("cover_url", url || null)}
-                      label="Product cover"
-                      className="max-w-sm"
-                    />
+                    {draft.kind === "paid_community" || draft.kind === "membership" ? (
+                      <CommunityBrandingFields
+                        avatarUrl={draft.settings.communityAvatarUrl || null}
+                        coverUrl={draft.cover_url}
+                        onAvatarChange={(value) => setSetting("communityAvatarUrl", value)}
+                        onCoverChange={(value) => set("cover_url", value)}
+                        disabled={save.isPending}
+                        onUploadStateChange={setBrandingUploading}
+                      />
+                    ) : (
+                      <FileDropzone
+                        kind="cover"
+                        value={draft.cover_url || ""}
+                        onChange={(url) => set("cover_url", url || null)}
+                        label="Product cover"
+                        className="max-w-sm"
+                      />
+                    )}
                   </FormSection>
                 )}
 
@@ -619,7 +643,9 @@ export function ProductBuilder({
                 </button>
                 <button
                   type="submit"
-                  disabled={save.isPending || (isLastStep ? !canSave : !canContinue)}
+                  disabled={
+                    save.isPending || brandingUploading || (isLastStep ? !canSave : !canContinue)
+                  }
                   className="inline-flex min-w-28 items-center justify-center gap-2 rounded-lg bg-[#3478f6] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#2168e5] disabled:opacity-50"
                 >
                   {save.isPending && <Loader2 className="size-4 animate-spin" />}

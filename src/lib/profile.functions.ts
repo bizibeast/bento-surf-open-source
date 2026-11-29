@@ -32,6 +32,7 @@ import type { Database, Json } from "@/integrations/supabase/types";
 import { isValidTimeZone } from "@/lib/timezones";
 import { resolvePublicUsername } from "@/lib/username-alias.server";
 import { setSystemPageVisibility, type PageSystem } from "./pages.functions";
+import { appPageSystemForSlug } from "./page-systems";
 import { loadSystemPageCanvas } from "./page-system-layout.functions";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -167,7 +168,14 @@ export async function updateProfileForCreator(
       .single(),
   );
   if (data.store_page_enabled !== undefined) {
-    await setSystemPageVisibility(supabase, userId, "store", data.store_page_enabled);
+    await setSystemPageVisibility(
+      supabase,
+      userId,
+      "store",
+      data.store_page_enabled,
+      undefined,
+      "manual",
+    );
   }
   if (previousUsername && data.username && previousUsername !== data.username) {
     const { indexNowUrlsForProfile, notifyIndexNow } = await import("./indexnow.server");
@@ -294,9 +302,9 @@ async function loadPublicProfile(
   let activePageName: string | null = null;
   let activeSystemPage: PageSystem | null = null;
   if (pageSlug) {
-    const system = pageSlug === "newsletters" ? "newsletter" : pageSlug;
+    const system = appPageSystemForSlug(pageSlug);
     const match =
-      pages.find((page) => page.system === system && !page.url) ??
+      (system ? pages.find((page) => page.system === system && !page.url) : undefined) ??
       pages.find((page) => page.slug === pageSlug && !page.url);
     if (!match) {
       return {
@@ -372,7 +380,12 @@ async function loadPublicProfile(
 
   const page =
     activeSystemPage && activePageId
-      ? { id: activePageId, name: activePageName!, system: activeSystemPage }
+      ? {
+          id: activePageId,
+          name: activePageName!,
+          system: activeSystemPage,
+          visibility_source: pages.find((page) => page.id === activePageId)?.visibility_source,
+        }
       : null;
   const canvas = page
     ? await loadSystemPageCanvas(supabaseAdmin, profile.id, page, socialInsights ?? undefined, true)

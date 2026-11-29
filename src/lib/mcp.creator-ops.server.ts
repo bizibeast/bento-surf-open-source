@@ -15,6 +15,7 @@ import {
   renamePageForCreator,
   deletePageForCreator,
   setSystemPageVisibility,
+  invalidateCreatorPageCaches,
   isHomepageNewsletterSignup,
   reconcileNewsletterPageVisibility,
 } from "./pages.functions";
@@ -695,13 +696,35 @@ export async function mutateCalendar(context: CreatorMcpContext, input: unknown)
       .select("username,calendar_page_enabled,calendar_page_name")
       .single();
     if (error) throw new Error("Calendar page could not be updated.");
-    await setSystemPageVisibility(
-      context.supabase,
-      context.userId,
-      "calendar",
-      Boolean(profile.calendar_page_enabled),
-      data.action === "rename_public_page" ? data.name : undefined,
-    );
+    if (data.action === "set_public_page") {
+      await setSystemPageVisibility(
+        context.supabase,
+        context.userId,
+        "calendar",
+        data.enabled,
+        undefined,
+        "manual",
+      );
+    } else {
+      // Labels must not restore a stale profile flag over a manual Link visibility choice.
+      const { data: page, error: pageError } = await client
+        .from("pages")
+        .update({ name: data.name })
+        .eq("user_id", context.userId)
+        .eq("system", "calendar")
+        .select("id")
+        .maybeSingle();
+      if (pageError) throw new Error("Calendar page could not be renamed.");
+      if (page) await invalidateCreatorPageCaches(context.supabase, context.userId);
+      else
+        await setSystemPageVisibility(
+          context.supabase,
+          context.userId,
+          "calendar",
+          Boolean(profile.calendar_page_enabled),
+          data.name,
+        );
+    }
     return profile;
   }
   if (data.action === "set_review_visibility") {

@@ -19,7 +19,7 @@ describe("PageTabs system pages", () => {
     );
 
     const addButton = screen.getByRole("button", {
-      name: "Add page, link, calendar, social stats or newsletter",
+      name: "Add page, link or app",
     });
     fireEvent.click(addButton);
     expect(screen.getByText("New page").parentElement).toHaveClass(
@@ -207,4 +207,32 @@ describe("PageTabs phone editor interaction", () => {
     expect(screen.getByRole("link", { name: "About" })).toHaveAttribute("href", "/@creator/about");
     expect(screen.getByRole("link", { name: "About" })).not.toHaveAttribute("target");
   });
+});
+
+it("offers every app as a Link page, disabling already added pages", () => {
+  const onCreateApp = vi.fn();
+  render(
+    <PageTabs
+      pages={[{ id: "course", name: "My courses", slug: "courses", system: "courses" }]}
+      activeId={null}
+      mode="editor"
+      onSelect={() => {}}
+      onCreateApp={onCreateApp}
+    />,
+  );
+  const add = screen.getByRole("button", { name: /Add page/ });
+  fireEvent.click(add);
+  for (const label of [
+    "Calendar page",
+    "Store page",
+    "Social stats page",
+    "Newsletter page",
+    "E-courses added",
+    "Priority DM page",
+    "Community page",
+  ])
+    expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "E-courses added" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Priority DM page" }));
+  expect(onCreateApp).toHaveBeenCalledWith("priority_dm");
 });

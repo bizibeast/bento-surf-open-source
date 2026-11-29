@@ -33,7 +33,6 @@ import {
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { getMyProfile, updateProfile } from "@/lib/profile.functions";
-import { getMyNewsletter, saveNewsletterPublication } from "@/lib/newsletter.functions";
 import { captureProductEvent } from "@/lib/posthog";
 import {
   checkoutFailureMessage,
@@ -55,10 +54,12 @@ import {
   renamePage,
   deletePage,
   reorderMyPages,
+  setLinkAppPageVisibility,
 } from "@/lib/pages.functions";
 import { PageTabs } from "@/components/PageTabs";
 import { SystemPageTile, systemPageManagement } from "@/components/pages/SystemPageTile";
 import { getMySystemPageCanvas, saveMySystemPageLayout } from "@/lib/page-system-layout.functions";
+import { APP_PAGE_DEFINITIONS, type AppPageSystem } from "@/lib/page-systems";
 import type { SystemPageItem } from "@/lib/page-system-layout";
 import { ShareCard } from "@/components/ShareCard";
 import { AppearancePanel } from "@/components/AppearancePanel";
@@ -95,8 +96,6 @@ import {
 } from "@/lib/social-embeds";
 import { errorMessage } from "@/lib/errors";
 import { normalizePlan, planHasEntitlement, planName } from "@/lib/plans";
-import { setPublicCalendarPage } from "@/lib/booking.functions";
-import { setPublicSocialInsights } from "@/lib/social-analytics.functions";
 import { publicProfilePath, publicProfileUrl } from "@/lib/application-urls";
 import {
   GRID_COLS_DESKTOP,
@@ -259,10 +258,6 @@ function DashboardPage() {
   const [analyticsOpen, setAnalyticsOpen] = useState(Boolean(search.analytics));
   // The _authenticated route gate guarantees we have a session here.
   const { data: profile } = useQuery({ queryKey: ["my-profile"], queryFn: () => getMyProfile() });
-  const { data: newsletter } = useQuery({
-    queryKey: ["email-marketing"],
-    queryFn: () => getMyNewsletter(),
-  });
   const creatorPlan = normalizePlan(profile?.plan_id, Boolean(profile?.is_pro));
   const liveSocialEnabled = planHasEntitlement(creatorPlan, "liveSocialPreviews");
   const { data: allPages = [], isSuccess: pagesLoaded } = useQuery({
@@ -407,6 +402,7 @@ function DashboardPage() {
           user_id: "",
           url: input.url ?? null,
           system: null,
+          visibility_source: "auto",
           is_visible: true,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
@@ -487,91 +483,30 @@ function DashboardPage() {
       onSettled: () => qc.invalidateQueries({ queryKey: ["my-pages"] }),
     }),
   };
-  const calendarPageMut = useMutation({
-    mutationFn: (enabled: boolean) => setPublicCalendarPage({ data: { enabled } }),
-    onSuccess: (result) => {
-      qc.setQueryData<Awaited<ReturnType<typeof getMyProfile>> | null>(["my-profile"], (current) =>
-        current
-          ? {
-              ...current,
-              calendar_page_enabled: result.enabled,
-            }
-          : current,
-      );
-      void qc.invalidateQueries({ queryKey: ["my-pages"] });
-      void qc.invalidateQueries({ queryKey: ["booking-workspace"] });
-      if (!result.enabled) setActivePageId(null);
-      toast.success(
-        result.enabled
-          ? `Calendar added · ${publicProfilePath(result.username, "calendar")}`
-          : "Calendar page removed",
-      );
+  const appPageMut = useMutation({
+    mutationFn: ({ system, visible }: { system: AppPageSystem; visible: boolean }) =>
+      setLinkAppPageVisibility({ data: { system, visible } }),
+    onSuccess: async (page, { system, visible }) => {
+      await qc.invalidateQueries({ queryKey: ["my-pages"] });
+      if (visible) setActivePageId(page.id);
+      else setActivePageId(null);
+      toast.success(`${APP_PAGE_DEFINITIONS[system].label} page ${visible ? "added" : "removed"}`);
     },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not update calendar page"),
-  });
-  const insightsPageMut = useMutation({
-    mutationFn: (enabled: boolean) => setPublicSocialInsights({ data: { enabled } }),
-    onSuccess: (result) => {
-      qc.setQueryData<Awaited<ReturnType<typeof getMyProfile>> | null>(["my-profile"], (current) =>
-        current ? { ...current, social_insights_enabled: result.enabled } : current,
-      );
-      void qc.invalidateQueries({ queryKey: ["my-pages"] });
-      toast.success(result.enabled ? "Insights page added" : "Insights page removed");
-    },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not update Insights page"),
+    onError: (error) => toast.error(errorMessage(error, "Could not update app page")),
   });
   useWebMcpTools(
     createLinkSocialInsightsWebMcpTools({
-      enabled: Boolean(profile?.social_insights_enabled),
+      enabled: pages.some((page) => page.system === "insights"),
       publicPath: profile?.username ? publicProfilePath(profile.username, "insights") : null,
-      setEnabled: (enabled) => insightsPageMut.mutateAsync(enabled),
+      setEnabled: async (visible) => {
+        await appPageMut.mutateAsync({ system: "insights", visible });
+        return {
+          enabled: visible,
+          publicUrl: profile?.username ? publicProfileUrl(profile.username, "insights") : null,
+        };
+      },
     }),
   );
-  const storePageMut = useMutation({
-    mutationFn: (enabled: boolean) => updateProfile({ data: { store_page_enabled: enabled } }),
-    onSuccess: (_, enabled) => {
-      qc.setQueryData<Awaited<ReturnType<typeof getMyProfile>> | null>(["my-profile"], (current) =>
-        current ? { ...current, store_page_enabled: enabled } : current,
-      );
-      void qc.invalidateQueries({ queryKey: ["my-pages"] });
-      if (!enabled) setActivePageId(null);
-      toast.success(enabled ? "Store page added" : "Store page removed");
-    },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not update Store page"),
-  });
-  const newsletterPageMut = useMutation({
-    mutationFn: (enabled: boolean) => {
-      const publication = newsletter?.publication;
-      if (!publication) throw new Error("Create your newsletter first.");
-      return saveNewsletterPublication({
-        data: {
-          title: publication.title,
-          description: publication.description ?? "",
-          senderName: publication.sender_name,
-          replyToEmail: publication.reply_to_email,
-          postalAddress: publication.postal_address,
-          accentColor: publication.accent_color ?? null,
-          status: enabled ? "published" : "draft",
-        },
-      });
-    },
-    onSuccess: async (_, enabled) => {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["email-marketing"] }),
-        qc.invalidateQueries({ queryKey: ["my-pages"] }),
-      ]);
-      if (!enabled) setActivePageId(null);
-      toast.success(enabled ? "Newsletter page added" : "Newsletter page removed");
-    },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not update Newsletter page"),
-  });
-  useEffect(() => {
-    if (profile && !profile.onboarded) navigate({ to: "/onboarding", replace: true });
-  }, [profile, navigate]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
@@ -1047,32 +982,14 @@ function DashboardPage() {
                       setActivePageId(id);
                     }}
                     onCreate={(input) => pagesMut.create.mutate(input)}
-                    onCreateCalendar={() => calendarPageMut.mutate(true)}
-                    onCreateInsights={() => insightsPageMut.mutate(true)}
-                    onCreateStore={() => storePageMut.mutate(true)}
-                    onCreateNewsletter={
-                      newsletter?.publication ? () => newsletterPageMut.mutate(true) : undefined
-                    }
+                    onCreateApp={(system) => appPageMut.mutate({ system, visible: true })}
                     onRename={(id, name) => pagesMut.rename.mutate({ id, name })}
                     onDelete={(id) => {
                       const system = pages.find((page) => page.id === id)?.system;
                       if (system) setActivePageId(null);
-                      switch (system) {
-                        case "calendar":
-                          calendarPageMut.mutate(false);
-                          break;
-                        case "insights":
-                          insightsPageMut.mutate(false);
-                          break;
-                        case "store":
-                          storePageMut.mutate(false);
-                          break;
-                        case "newsletter":
-                          newsletterPageMut.mutate(false);
-                          break;
-                        default:
-                          pagesMut.remove.mutate(id);
-                      }
+                      if (system)
+                        appPageMut.mutate({ system: system as AppPageSystem, visible: false });
+                      else pagesMut.remove.mutate(id);
                     }}
                     onReorder={(pageIds) => pagesMut.reorder.mutate(pageIds)}
                   />

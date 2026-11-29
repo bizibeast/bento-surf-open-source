@@ -1,6 +1,6 @@
 {
   "source": "Bento shared application",
-  "syncedAt": "2026-11-27T10:55:34.834194+00:00",
+  "syncedAt": "2026-11-29T18:31:35.375206+00:00",
   "features": [
     "proactive content agent",
     "Brain and Discover editorial context",
@@ -39,7 +39,10 @@
     "Eligible paid newsletters and verified recurring offers across Stripe, PayPal, Razorpay, Polar, Dodo and Creem",
     "Funded subscription periods, renewal replay safety, and refund/dispute access reconciliation",
     "Required checkout questions, publication-scoped newsletter consent and private course lesson protection",
-    "Creator theme inheritance, safe product archival, and consistent sidebar navigation geometry"
+    "Creator theme inheritance, safe product archival, and consistent sidebar navigation geometry",
+    "All seven Link app pages with manual visibility, preserved layouts and canonical custom-domain routing",
+    "Community profile pictures and covers across creator, public offer and authorized member views",
+    "Conditional version checks for concurrent community editors and private public-projection boundaries"
   ],
   "editionDifferences": [
     "Configurable instance URLs and self-hosted setup",
@@ -47,7 +50,8 @@
     "No hosted credentials or customer data",
     "AGPL license and public release tooling retained",
     "Public-only migration initializes self-hosted SQL entitlements without hosted subscriptions or complimentary grants",
-    "Self-hosted deployment validation does not require the hosted billing add-on catalog"
+    "Self-hosted deployment validation does not require the hosted billing add-on catalog",
+    "Configured instance origins recognized during both server and browser routing"
   ],
-  "sharedSourceCommit": "f6a549c94088f2d928124db1f0fd67e46c9f78e3"
+  "sharedSourceCommit": "acc47b09193754e4953d67cbf46f5d0be9065a8a"
 }

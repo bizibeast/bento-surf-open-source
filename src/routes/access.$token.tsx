@@ -1,6 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { CommunityIdentity } from "@/components/community/CommunityIdentity";
+import { PublicProductTheme } from "@/components/public/PublicProductTheme";
+import type { PublicCreatorThemeInput } from "@/lib/public-creator-theme";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   Bell,
@@ -113,6 +116,10 @@ type CommerceAccessData = {
     avatar_url: string | null;
     primary_font: string | null;
     secondary_font: string | null;
+    theme?: string | null;
+    accent_color?: string | null;
+    pattern?: string | null;
+    pattern_settings?: unknown;
   };
   grant: {
     id: string;
@@ -346,6 +353,22 @@ export const Route = createFileRoute("/access/$token")({
   component: CommerceAccessPage,
 });
 
+function AccessPageFrame({
+  community,
+  creator,
+  children,
+}: {
+  community: boolean;
+  creator: PublicCreatorThemeInput;
+  children: ReactNode;
+}) {
+  return community ? (
+    <PublicProductTheme creator={creator}>{children}</PublicProductTheme>
+  ) : (
+    <div className="min-h-screen bg-[#f7f8fc] text-[#17213a]">{children}</div>
+  );
+}
+
 function CommerceAccessPage() {
   const initial = Route.useLoaderData() as CommerceAccessData | null;
   const { token } = Route.useParams();
@@ -360,15 +383,18 @@ function CommerceAccessPage() {
   if (!data) return <InvalidAccess />;
   const { product, creator, grant } = data;
   const definition = commerceKind(product.kind as CommerceProductKind);
+  const isCommunity = product.kind === "paid_community" || product.kind === "membership";
   const accessState = subscriptionAccessPresentation(data.subscription);
   return (
-    <div className="min-h-screen bg-[#f7f8fc] text-[#17213a]">
+    <AccessPageFrame community={isCommunity} creator={creator}>
       <FontApplier headline={creator.secondary_font} body={creator.primary_font} />
-      <header className="sticky top-0 z-20 border-b border-black/[0.06] bg-white/86 backdrop-blur-xl">
+      <header
+        className={`sticky top-0 z-20 border-b backdrop-blur-xl ${isCommunity ? "border-border bg-card/90" : "border-black/[0.06] bg-white/86"}`}
+      >
         <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4 sm:px-6">
           <a
             href={publicProfileUrl(creator.username, null, import.meta.env.VITE_PUBLIC_URL)}
-            className="inline-flex size-10 items-center justify-center rounded-2xl border border-black/[0.07] bg-white"
+            className={`inline-flex size-10 items-center justify-center rounded-2xl border ${isCommunity ? "border-border bg-card" : "border-black/[0.07] bg-white"}`}
           >
             <ArrowLeft className="size-4" />
           </a>
@@ -391,7 +417,9 @@ function CommerceAccessPage() {
           )}
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold">{product.title}</div>
-            <div className="truncate text-[11px] text-[#17213a]/42">
+            <div
+              className={`truncate text-[11px] ${isCommunity ? "text-muted-foreground" : "text-[#17213a]/42"}`}
+            >
               Private access by {creator.display_name || creator.username}
             </div>
           </div>
@@ -404,39 +432,65 @@ function CommerceAccessPage() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-7 sm:px-6 sm:py-10">
-        <section className="relative overflow-hidden rounded-[34px] bg-[#17213a] p-6 text-white sm:p-8">
-          <div
-            className="pointer-events-none absolute -right-20 -top-24 size-72 rounded-full blur-3xl"
-            style={{ background: `${definition.accent}55` }}
+        {isCommunity ? (
+          <CommunityIdentity
+            product={product}
+            headingLevel={1}
+            subtitle={
+              <>
+                <p>
+                  Private access by {creator.display_name || creator.username}. Access is tied to{" "}
+                  {grant.buyer_email}. Do not post this private URL publicly.
+                </p>
+                {accessState.detail && (
+                  <p className="mt-2">
+                    {accessState.detail}
+                    {accessState.date && (
+                      <>
+                        {" "}
+                        <LocalDateTime value={accessState.date} />
+                      </>
+                    )}
+                  </p>
+                )}
+              </>
+            }
           />
-          <div className="relative">
-            <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.15em] text-white/65">
-              <LockKeyhole className="size-3.5" /> {definition.label}
-            </div>
-            <h1 className="mt-4 max-w-3xl font-display text-4xl leading-[1.02] sm:text-5xl">
-              Welcome to {product.title}.
-            </h1>
-            <p className="mt-3 max-w-2xl text-sm leading-6 text-white/50">
-              Access is tied to {grant.buyer_email}. Do not post this private URL publicly.
-            </p>
-            {accessState.detail && (
-              <div
-                className={`mt-5 inline-flex max-w-full items-center gap-2 rounded-2xl px-3.5 py-2.5 text-xs leading-5 ${accessState.noticeClass}`}
-              >
-                <Clock3 className="size-4 shrink-0" />
-                <span>
-                  {accessState.detail}
-                  {accessState.date && (
-                    <>
-                      {" "}
-                      <LocalDateTime value={accessState.date} />
-                    </>
-                  )}
-                </span>
+        ) : (
+          <section className="relative overflow-hidden rounded-[34px] bg-[#17213a] p-6 text-white sm:p-8">
+            <div
+              className="pointer-events-none absolute -right-20 -top-24 size-72 rounded-full blur-3xl"
+              style={{ background: `${definition.accent}55` }}
+            />
+            <div className="relative">
+              <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.15em] text-white/65">
+                <LockKeyhole className="size-3.5" /> {definition.label}
               </div>
-            )}
-          </div>
-        </section>
+              <h1 className="mt-4 max-w-3xl font-display text-4xl leading-[1.02] sm:text-5xl">
+                Welcome to {product.title}.
+              </h1>
+              <p className="mt-3 max-w-2xl text-sm leading-6 text-white/50">
+                Access is tied to {grant.buyer_email}. Do not post this private URL publicly.
+              </p>
+              {accessState.detail && (
+                <div
+                  className={`mt-5 inline-flex max-w-full items-center gap-2 rounded-2xl px-3.5 py-2.5 text-xs leading-5 ${accessState.noticeClass}`}
+                >
+                  <Clock3 className="size-4 shrink-0" />
+                  <span>
+                    {accessState.detail}
+                    {accessState.date && (
+                      <>
+                        {" "}
+                        <LocalDateTime value={accessState.date} />
+                      </>
+                    )}
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         <div className="mt-5">
           {product.kind === "digital_product" && <Downloads product={product} token={token} />}
@@ -537,7 +591,7 @@ function CommerceAccessPage() {
           {product.kind === "custom_product" && <CustomPortal product={product} />}
         </div>
       </main>
-    </div>
+    </AccessPageFrame>
   );
 }
 
@@ -1803,22 +1857,22 @@ export function CommunityPortal({
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
-      <PortalCard>
+      <PortalCard className="!border-border !bg-card text-card-foreground">
         <div className="flex items-center gap-3">
-          <UsersRound className="size-5 text-[#24a56a]" />
+          <UsersRound className="size-5 text-primary" />
           <div>
             <h2 className="font-display text-2xl">Member feed</h2>
-            <p className="text-xs text-[#17213a]/45">{product.settings?.welcomeMessage}</p>
+            <p className="text-xs text-muted-foreground">{product.settings?.welcomeMessage}</p>
           </div>
         </div>
         <div className="mt-5 space-y-3">
           {posts.length ? (
             posts.map((item) => (
-              <article key={item.id} className="rounded-[22px] bg-[#f7f8fc] p-4">
+              <article key={item.id} className="rounded-[22px] bg-muted p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div className="text-sm font-semibold">{item.author_name}</div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-[#17213a]/35">
+                    <span className="text-[10px] text-muted-foreground">
                       <LocalDateTime value={item.created_at} dateOnly />
                     </span>
                     {grant.community_role === "moderator" && item.author_kind === "member" && (
@@ -1826,7 +1880,7 @@ export function CommunityPortal({
                         type="button"
                         onClick={() => moderate.mutate({ kind: "post", contentId: item.id })}
                         disabled={moderate.isPending}
-                        className="inline-flex size-8 items-center justify-center rounded-xl text-[#17213a]/45 hover:bg-white disabled:opacity-40"
+                        className="inline-flex size-8 items-center justify-center rounded-xl text-muted-foreground hover:bg-card disabled:opacity-40"
                         aria-label="Hide member post"
                         title="Hide member post"
                       >
@@ -1835,7 +1889,7 @@ export function CommunityPortal({
                     )}
                   </div>
                 </div>
-                <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[#17213a]/62">
+                <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
                   {item.body}
                 </p>
                 {!!item.resources?.length && (
@@ -1846,7 +1900,7 @@ export function CommunityPortal({
                         href={safeNavigationHref(resource.url) || "#"}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex max-w-full items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-[#17213a] shadow-sm"
+                        className="inline-flex max-w-full items-center gap-2 rounded-xl bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm"
                       >
                         <Link2 className="size-3.5 shrink-0" />
                         <span className="truncate">{resource.label}</span>
@@ -1858,14 +1912,11 @@ export function CommunityPortal({
                   {comments
                     .filter((commentItem) => commentItem.post_id === item.id)
                     .map((commentItem) => (
-                      <div
-                        key={commentItem.id}
-                        className="rounded-2xl bg-white px-3 py-2.5 text-xs"
-                      >
+                      <div key={commentItem.id} className="rounded-2xl bg-card px-3 py-2.5 text-xs">
                         <div className="flex items-center justify-between gap-3">
                           <span className="font-semibold">{commentItem.author_name}</span>
                           <div className="flex items-center gap-2">
-                            <span className="text-[10px] text-[#17213a]/35">
+                            <span className="text-[10px] text-muted-foreground">
                               <LocalDateTime value={commentItem.created_at} dateOnly />
                             </span>
                             {grant.community_role === "moderator" &&
@@ -1879,7 +1930,7 @@ export function CommunityPortal({
                                     })
                                   }
                                   disabled={moderate.isPending}
-                                  className="inline-flex size-7 items-center justify-center rounded-lg text-[#17213a]/40 hover:bg-[#f7f8fc] disabled:opacity-40"
+                                  className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted disabled:opacity-40"
                                   aria-label="Hide member comment"
                                   title="Hide member comment"
                                 >
@@ -1888,7 +1939,7 @@ export function CommunityPortal({
                               )}
                           </div>
                         </div>
-                        <p className="mt-1 whitespace-pre-wrap leading-5 text-[#17213a]/60">
+                        <p className="mt-1 whitespace-pre-wrap leading-5 text-muted-foreground">
                           {commentItem.body}
                         </p>
                       </div>
@@ -1913,12 +1964,12 @@ export function CommunityPortal({
                       }
                       placeholder="Write a comment…"
                       maxLength={3_000}
-                      className="min-w-0 flex-1 rounded-xl border border-black/[0.07] bg-white px-3 py-2 text-xs outline-none focus:border-[#24a56a]/45"
+                      className="min-w-0 flex-1 rounded-xl border border-border bg-card px-3 py-2 text-xs outline-none focus:border-[#24a56a]/45"
                     />
                     <button
                       type="submit"
                       disabled={!commentBodies[item.id]?.trim() || comment.isPending}
-                      className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#17213a] text-white disabled:opacity-40"
+                      className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground disabled:opacity-40"
                       aria-label="Add comment"
                     >
                       <Send className="size-3.5" />
@@ -1928,7 +1979,7 @@ export function CommunityPortal({
               </article>
             ))
           ) : (
-            <div className="rounded-2xl border border-dashed border-[#24a56a]/25 p-7 text-center text-sm text-[#17213a]/45">
+            <div className="rounded-2xl border border-dashed border-[#24a56a]/25 p-7 text-center text-sm text-muted-foreground">
               Start the first member conversation.
             </div>
           )}
@@ -1936,12 +1987,12 @@ export function CommunityPortal({
       </PortalCard>
       <div className="space-y-4">
         {!!notifications.length && (
-          <PortalCard>
+          <PortalCard className="!border-border !bg-card text-card-foreground">
             <div className="flex items-center gap-2 text-sm font-semibold">
-              <Bell className="size-4 text-[#24a56a]" />
+              <Bell className="size-4 text-primary" />
               Notifications
               {!!unread.length && (
-                <span className="ml-auto rounded-full bg-[#e7f7ee] px-2 py-1 text-[10px] text-[#197a4d]">
+                <span className="ml-auto rounded-full bg-primary/10 px-2 py-1 text-[10px] text-foreground">
                   {unread.length} new
                 </span>
               )}
@@ -1951,12 +2002,12 @@ export function CommunityPortal({
                 <div
                   key={item.id}
                   className={`rounded-2xl px-3 py-3 text-xs ${
-                    item.is_read ? "bg-[#f7f8fc]" : "bg-[#e7f7ee]"
+                    item.is_read ? "bg-muted" : "bg-primary/10"
                   }`}
                 >
                   <div className="font-semibold">{item.title}</div>
                   {item.body && (
-                    <div className="mt-1 line-clamp-2 text-[#17213a]/55">{item.body}</div>
+                    <div className="mt-1 line-clamp-2 text-muted-foreground">{item.body}</div>
                   )}
                 </div>
               ))}
@@ -1966,18 +2017,18 @@ export function CommunityPortal({
                 type="button"
                 onClick={() => markRead.mutate({ notificationIds: unread.map((item) => item.id) })}
                 disabled={markRead.isPending}
-                className="mt-3 text-xs font-semibold text-[#197a4d]"
+                className="mt-3 text-xs font-semibold text-foreground"
               >
                 Mark all as read
               </button>
             )}
           </PortalCard>
         )}
-        <PortalCard>
+        <PortalCard className="!border-border !bg-card text-card-foreground">
           {product.settings?.allowMemberPosts !== false ? (
             <>
               <div className="flex items-center gap-2 text-sm font-semibold">
-                <MessageCircle className="size-4 text-[#24a56a]" /> Share with the community
+                <MessageCircle className="size-4 text-primary" /> Share with the community
               </div>
               <form
                 onSubmit={(e) => {
@@ -1991,12 +2042,12 @@ export function CommunityPortal({
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   placeholder="Write a post…"
-                  className={`${inputClass} min-h-32`}
+                  className={`${inputClass} !border-border !bg-card text-foreground placeholder:!text-muted-foreground min-h-32`}
                 />
                 <button
                   type="submit"
                   disabled={post.isPending}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#24a56a] px-4 py-3 text-sm font-semibold text-white"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground"
                 >
                   {post.isPending ? (
                     <Loader2 className="size-4 animate-spin" />
@@ -2008,43 +2059,44 @@ export function CommunityPortal({
               </form>
             </>
           ) : (
-            <div className="rounded-2xl bg-[#e7f7ee] p-4">
-              <div className="text-sm font-semibold text-[#197a4d]">Creator updates</div>
-              <p className="mt-1 text-xs leading-5 text-[#197a4d]/75">
+            <div className="rounded-2xl bg-primary/10 p-4">
+              <div className="text-sm font-semibold text-foreground">Creator updates</div>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
                 This community is read-only. New updates are published by the creator.
               </p>
             </div>
           )}
           {product.settings?.rules && (
-            <div className="mt-4 rounded-2xl bg-[#e7f7ee] px-3 py-3 text-xs leading-5 text-[#197a4d]">
+            <div className="mt-4 rounded-2xl bg-primary/10 px-3 py-3 text-xs leading-5 text-foreground">
               {product.settings.rules}
             </div>
           )}
         </PortalCard>
-        <PortalCard>
+        <PortalCard className="!border-border !bg-card text-card-foreground">
           <div className="flex items-center gap-2 text-sm font-semibold">
             {notificationsEnabled ? (
-              <Bell className="size-4 text-[#24a56a]" />
+              <Bell className="size-4 text-primary" />
             ) : (
-              <BellOff className="size-4 text-[#17213a]/45" />
+              <BellOff className="size-4 text-muted-foreground" />
             )}
             Your community profile
           </div>
-          <label className="mt-4 block text-xs font-medium text-[#17213a]/55">
+          <label className="mt-4 block text-xs font-medium text-muted-foreground">
             Display name
             <input
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
               maxLength={120}
-              className={`${inputClass} mt-1.5`}
+              className={`${inputClass} !border-border !bg-card text-foreground placeholder:!text-muted-foreground mt-1.5`}
             />
           </label>
-          <label className="mt-3 flex items-center gap-3 rounded-2xl bg-[#f7f8fc] px-3 py-3 text-xs">
+          <label className="mt-3 flex items-center gap-3 rounded-2xl bg-muted px-3 py-3 text-xs">
             <input
               type="checkbox"
               checked={notificationsEnabled}
               onChange={(event) => setNotificationsEnabled(event.target.checked)}
-              className="size-4 accent-[#24a56a]"
+              className="size-4"
+              style={{ accentColor: "var(--primary)" }}
             />
             Email me creator updates
           </label>
@@ -2052,7 +2104,7 @@ export function CommunityPortal({
             type="button"
             onClick={() => preferences.mutate({ displayName, notificationsEnabled })}
             disabled={!displayName.trim() || preferences.isPending}
-            className="mt-3 inline-flex w-full items-center justify-center rounded-2xl bg-[#17213a] px-4 py-3 text-sm font-semibold text-white disabled:opacity-40"
+            className="mt-3 inline-flex w-full items-center justify-center rounded-2xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-40"
           >
             Save preferences
           </button>

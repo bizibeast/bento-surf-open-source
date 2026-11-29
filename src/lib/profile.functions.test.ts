@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Test doubles model Supabase query chains and server function context. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -65,7 +66,14 @@ beforeEach(() => {
 
 it.each([true, false])("syncs store page visibility %s", async (enabled) => {
   await updateProfile({ data: { store_page_enabled: enabled } });
-  expect(mocks.sync).toHaveBeenCalledWith(expect.anything(), "owner", "store", enabled);
+  expect(mocks.sync).toHaveBeenCalledWith(
+    expect.anything(),
+    "owner",
+    "store",
+    enabled,
+    undefined,
+    "manual",
+  );
 });
 
 it("leaves the store page alone for unrelated profile changes", async () => {

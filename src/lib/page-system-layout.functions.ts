@@ -21,7 +21,12 @@ import {
 } from "./page-system-layout";
 
 const pageInput = z.object({ pageId: z.string().uuid() });
-type SystemPage = { id: string; name: string; system: SystemPageItem["system"] };
+type SystemPage = {
+  id: string;
+  name: string;
+  system: SystemPageItem["system"];
+  visibility_source?: string;
+};
 
 async function ownedSystemPage(
   supabase: SupabaseClient<Database>,
@@ -30,7 +35,7 @@ async function ownedSystemPage(
 ): Promise<SystemPage> {
   const { data: page, error } = await supabase
     .from("pages")
-    .select("id,name,system,url")
+    .select("id,name,system,url,visibility_source")
     .eq("id", pageId)
     .eq("user_id", userId)
     .eq("is_visible", true)
@@ -38,7 +43,12 @@ async function ownedSystemPage(
   if (error) throw new Error(error.message);
   if (!page || page.url || !pageSystemSchema.safeParse(page.system).success)
     throw new Error("System page not found.");
-  return { id: page.id, name: page.name, system: pageSystemSchema.parse(page.system) };
+  return {
+    id: page.id,
+    name: page.name,
+    system: pageSystemSchema.parse(page.system),
+    visibility_source: page.visibility_source,
+  };
 }
 
 /** Shared by the owner canvas and public surfaces after resolving their visible page. */
@@ -75,7 +85,10 @@ export async function loadSystemPageItems(
   });
   const items: SystemPageItem[] = [];
 
-  if (page.system === "calendar" && profile.calendar_page_enabled) {
+  if (
+    page.system === "calendar" &&
+    (profile.calendar_page_enabled || page.visibility_source === "manual")
+  ) {
     const [sessions, reviews] = await Promise.all([
       db
         .from("commerce_products")
@@ -150,9 +163,13 @@ export async function loadSystemPageItems(
       ),
     );
   }
-  if (page.system === "store" && profile.store_page_enabled) {
+  if (
+    (page.system === "store" &&
+      (profile.store_page_enabled || page.visibility_source === "manual")) ||
+    ["courses", "priority_dm", "community"].includes(page.system)
+  ) {
     const plan = await getPlan(userId);
-    if (planHasEntitlement(plan, "storeCards")) {
+    if (page.system !== "store" || planHasEntitlement(plan, "storeCards")) {
       const { data: products, error } = await db
         .from("commerce_products")
         .select(
@@ -166,6 +183,11 @@ export async function loadSystemPageItems(
         ...(products ?? [])
           .filter(
             (product: any) =>
+              (page.system === "store" ||
+                (page.system === "courses" && product.kind === "course") ||
+                (page.system === "priority_dm" && product.kind === "priority_dm") ||
+                (page.system === "community" &&
+                  ["paid_community", "membership"].includes(product.kind))) &&
               planHasEntitlement(plan, commerceEntitlement(product.kind)) &&
               (!publicOnly || isCommerceProductListed(product)),
           )
@@ -209,7 +231,7 @@ export async function loadSystemPageItems(
   }
   if (
     page.system === "insights" &&
-    profile.social_insights_enabled &&
+    (profile.social_insights_enabled || page.visibility_source === "manual") &&
     planHasEntitlement(await getPlan(userId), "socialAnalytics")
   ) {
     const [analytics, connections] = await Promise.all([

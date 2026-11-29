@@ -138,7 +138,10 @@ function ErrorComponent({ error, reset }: { error: unknown; reset: () => void })
   );
 }
 
-export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+export const Route = createRootRouteWithContext<{
+  queryClient: QueryClient;
+  customDomain?: string | null;
+}>()({
   beforeLoad: ({ location }) => {
     // The browser cannot start sign-in or creator onboarding until these
     // build-time public values exist. Keep setup available without Supabase.

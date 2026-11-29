@@ -3,6 +3,7 @@ import { z } from "zod";
 import { publicProductPath } from "./application-urls";
 import { isCommerceProductListed } from "./commerce-visibility";
 import { commerceBuyerQuestionSettingsError } from "./commerce-buyer-questions";
+import { getCommunityBranding } from "./community-branding";
 
 export const COMMERCE_PRODUCT_KINDS = [
   "digital_product",
@@ -167,6 +168,7 @@ export type CommerceProductSettings = {
   replayUrl?: string;
   replayAvailable?: boolean;
   welcomeMessage?: string;
+  communityAvatarUrl?: string | null;
   rules?: string;
   allowMemberPosts?: boolean;
   benefits?: string[];
@@ -1106,6 +1108,8 @@ function sanitizeCommerceDeliverySettingsForPublic(
   rawSettings: unknown,
 ): CommerceProductSettings {
   const settings = commerceSettingRecord(rawSettings);
+  const { avatarUrl } = getCommunityBranding({ kind, settings });
+  const communityBranding = avatarUrl ? { communityAvatarUrl: avatarUrl } : {};
   switch (kind) {
     case "digital_product":
       return {
@@ -1152,13 +1156,10 @@ function sanitizeCommerceDeliverySettingsForPublic(
         replayAvailable: Boolean(settings.replayUrl),
       };
     case "paid_community":
-      return {
-        welcomeMessage: String(settings.welcomeMessage || ""),
-        rules: String(settings.rules || ""),
-        allowMemberPosts: settings.allowMemberPosts !== false,
-      };
+      return communityBranding;
     case "membership":
       return {
+        ...communityBranding,
         benefits: commerceSettingArray(settings.benefits)
           .map((benefit) => String(benefit))
           .filter(Boolean),

@@ -46,9 +46,21 @@ describe("canonical creator URL contract", () => {
     const supabase = { from: () => query };
 
     expect(RESERVED_CREATOR_PAGE_SLUGS).toEqual(
-      new Set(["calendar", "insights", "newsletter", "products"]),
+      new Set([
+        "calendar",
+        "insights",
+        "newsletter",
+        "products",
+        "store",
+        "newsletters",
+        "courses",
+        "priority-dm",
+        "community",
+      ]),
     );
-    expect(await uniquePageSlug(supabase as never, "creator-id", "products")).toBe("products-page");
+    for (const slug of ["products", "courses", "priority-dm", "community", "newsletters"]) {
+      expect(await uniquePageSlug(supabase as never, "creator-id", slug)).toBe(`${slug}-page`);
+    }
   });
 
   it("resolves historical usernames to the account's current username", async () => {

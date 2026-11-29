@@ -159,7 +159,16 @@ function isCreatorCanvasRequest(request: Request) {
 
 function cacheRequestFor(request: Request, generation = PUBLIC_PAGE_CACHE_VERSION) {
   const key = new URL(request.url);
-  const version = isCreatorCanvasRequest(request) ? "creator-v3" : generation;
+  const segments = pathSegments(key.pathname);
+  const productOffer =
+    isApplicationHostname(key.hostname) &&
+    ((segments.length === 2 && segments[0] === "p") ||
+      (segments.length === 3 && segments[0]?.startsWith("@") && segments[1] === "products"));
+  const version = isCreatorCanvasRequest(request)
+    ? "creator-v4"
+    : productOffer
+      ? "commerce-v3"
+      : generation;
   key.search = `?__bento_public_page_cache=${version}`;
   return new Request(key.toString(), { method: "GET" });
 }

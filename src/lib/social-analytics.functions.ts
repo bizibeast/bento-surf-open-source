@@ -2343,7 +2343,14 @@ export const setPublicSocialInsights = createServerFn({ method: "POST" })
       .select("username,social_insights_enabled")
       .single();
     if (error) throw new Error("The public Insights page could not be updated.");
-    await setSystemPageVisibility(context.supabase, context.userId, "insights", data.enabled);
+    await setSystemPageVisibility(
+      context.supabase,
+      context.userId,
+      "insights",
+      data.enabled,
+      undefined,
+      "manual",
+    );
     return {
       enabled: Boolean(profile.social_insights_enabled),
       publicUrl: profile.username ? publicProfileUrl(profile.username, "insights") : null,

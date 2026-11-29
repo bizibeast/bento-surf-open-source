@@ -1694,6 +1694,7 @@ describe("Bento MCP tools", () => {
       slug: "resources",
       position: 1,
       system: null,
+      visibility_source: "auto",
       is_visible: true,
       url: null,
       created_at: new Date(0).toISOString(),

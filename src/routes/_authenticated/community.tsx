@@ -1,3 +1,5 @@
+import { CommunityIdentity } from "@/components/community/CommunityIdentity";
+import { CommunityBrandingEditor } from "@/components/community/CommunityBrandingEditor";
 import { WorkspaceProductComposer } from "@/components/commerce/WorkspaceProductComposer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
@@ -80,7 +82,10 @@ type CommunityProduct = {
   kind: "paid_community" | "membership";
   status: string;
   sales_count: number;
+  cover_url?: string | null;
+  updated_at?: string;
   settings?: {
+    communityAvatarUrl?: string | null;
     welcomeMessage?: string;
     rules?: string;
     allowMemberPosts?: boolean;
@@ -347,52 +352,47 @@ function CommunityTopbar({
     toast.success("Community link copied");
   };
   return (
-    <section
-      className={`${micro.panel} ${micro.panelPad} flex flex-col gap-4 sm:flex-row sm:items-center`}
-    >
-      <span className={`${micro.iconWellMint} size-12 shrink-0 rounded-[19px]`}>
-        <UsersRound className="size-5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        {products.length > 1 ? (
-          <select
-            value={selected.id}
-            onChange={(event) => onSelect(event.target.value)}
-            className="max-w-full appearance-none bg-transparent pr-8 font-ui-display text-2xl outline-none"
-            aria-label="Select community"
-          >
-            {products.map((product) => (
-              <option key={product.id} value={product.id}>
-                {product.title}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <h2 className="truncate font-ui-display text-2xl">{selected.title}</h2>
-        )}
-        <div className={`mt-1 flex items-center gap-2 ${micro.mutedXs}`}>
+    <CommunityIdentity
+      product={selected}
+      subtitle={
+        <span className="inline-flex items-center gap-2">
           <span
             className={`size-1.5 rounded-full ${selected.status === "published" ? "bg-emerald-500" : "bg-amber-500"}`}
           />
-          {selected.status === "published" ? "Live" : "Draft"} ·{" "}
-          {selected.kind === "membership" ? "Membership" : "Paid community"}
-        </div>
-      </div>
-      <div className="flex gap-2">
-        <button type="button" onClick={() => void copyLink()} className={micro.btnOutline}>
-          <Copy className="size-4" /> Copy link
-        </button>
-        <a
-          href={publicProductPath(creatorUsername, selected.public_slug)}
-          target="_blank"
-          rel="noreferrer"
-          className={`${micro.btnOutline} size-10 !px-0`}
-          aria-label="Open community sales page"
-        >
-          <ExternalLink className="size-4" />
-        </a>
-      </div>
-    </section>
+          {selected.status === "published" ? "Live" : "Draft"}
+        </span>
+      }
+      actions={
+        <>
+          {products.length > 1 && (
+            <select
+              value={selected.id}
+              onChange={(event) => onSelect(event.target.value)}
+              className="w-full min-w-0 max-w-56 rounded-xl border border-border bg-card text-sm text-foreground outline-none sm:w-44"
+              aria-label="Select community"
+            >
+              {products.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.title}
+                </option>
+              ))}
+            </select>
+          )}
+          <button type="button" onClick={() => void copyLink()} className={micro.btnOutline}>
+            <Copy className="size-4" /> Copy link
+          </button>
+          <a
+            href={publicProductPath(creatorUsername, selected.public_slug)}
+            target="_blank"
+            rel="noreferrer"
+            className={`${micro.btnOutline} size-10 !px-0`}
+            aria-label="Open community sales page"
+          >
+            <ExternalLink className="size-4" />
+          </a>
+        </>
+      }
+    />
   );
 }
 
@@ -1110,11 +1110,14 @@ function CommunitySettings({
   const [allowMemberPosts, setAllowMemberPosts] = useState(
     product.settings?.allowMemberPosts !== false,
   );
+  const savedWelcomeMessage = product.settings?.welcomeMessage || "";
+  const savedRules = product.settings?.rules || "";
+  const savedAllowMemberPosts = product.settings?.allowMemberPosts !== false;
   useEffect(() => {
-    setWelcomeMessage(product.settings?.welcomeMessage || "");
-    setRules(product.settings?.rules || "");
-    setAllowMemberPosts(product.settings?.allowMemberPosts !== false);
-  }, [product]);
+    setWelcomeMessage(savedWelcomeMessage);
+    setRules(savedRules);
+    setAllowMemberPosts(savedAllowMemberPosts);
+  }, [product.id, savedWelcomeMessage, savedRules, savedAllowMemberPosts]);
   const save = useMutation({
     mutationFn: () =>
       saveCommunitySettings({
@@ -1148,77 +1151,84 @@ function CommunitySettings({
 
   return (
     <div className="grid gap-5 lg:grid-cols-[1fr_330px]">
-      <MicroAppPanel>
-        <div className="flex items-center gap-3">
-          <span className={`${micro.iconWellLavender} size-11 rounded-[18px]`}>
-            <Settings2 className="size-5" />
-          </span>
-          <div>
-            <h2 className="font-ui-display text-2xl">Member experience</h2>
-            <p className={micro.mutedXs}>These settings appear inside the private member space.</p>
-          </div>
-        </div>
-        <label className="mt-6 block">
-          <span className="text-sm font-semibold">Welcome message</span>
-          <span className={`mt-1 block ${micro.mutedXs}`}>
-            Set expectations when members first arrive.
-          </span>
-          <textarea
-            value={welcomeMessage}
-            onChange={(event) => setWelcomeMessage(event.target.value)}
-            disabled={locked}
-            maxLength={2_000}
-            className={`${inputClass} mt-3 min-h-28`}
-          />
-        </label>
-        <label className="mt-5 block">
-          <span className="text-sm font-semibold">Community guidelines</span>
-          <span className={`mt-1 block ${micro.mutedXs}`}>
-            Keep this short, warm, and easy to understand.
-          </span>
-          <textarea
-            value={rules}
-            onChange={(event) => setRules(event.target.value)}
-            disabled={locked}
-            maxLength={5_000}
-            className={`${inputClass} mt-3 min-h-36`}
-            placeholder="Be generous, stay on topic, and respect member privacy."
-          />
-        </label>
-        <label
-          className={`mt-5 flex items-center gap-4 border border-black/[0.06] p-4 ${micro.soft}`}
-        >
-          <span className={`${micro.iconWell} size-10`}>
-            <MessageCircle className="size-4" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold">Allow member posts</span>
-            <span className={`mt-1 block leading-5 ${micro.mutedXs}`}>
-              Turn this off for a creator-only announcement feed.
+      <div className="space-y-5">
+        <MicroAppPanel>
+          <CommunityBrandingEditor product={product} locked={locked} onSaved={refresh} />
+        </MicroAppPanel>
+        <MicroAppPanel>
+          <div className="flex items-center gap-3">
+            <span className={`${micro.iconWellLavender} size-11 rounded-[18px]`}>
+              <Settings2 className="size-5" />
             </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={allowMemberPosts}
-            onChange={(event) => setAllowMemberPosts(event.target.checked)}
-            disabled={locked}
-            className="size-5 accent-current"
-          />
-        </label>
-        <button
-          type="button"
-          onClick={() => save.mutate()}
-          disabled={locked || !welcomeMessage.trim() || save.isPending}
-          className={`${micro.btnPrimary} mt-6`}
-        >
-          {save.isPending ? (
-            <LoaderCircle className="size-4 animate-spin" />
-          ) : (
-            <Check className="size-4" />
-          )}
-          Save settings
-        </button>
-      </MicroAppPanel>
+            <div>
+              <h2 className="font-ui-display text-2xl">Member experience</h2>
+              <p className={micro.mutedXs}>
+                These settings appear inside the private member space.
+              </p>
+            </div>
+          </div>
+          <label className="mt-6 block">
+            <span className="text-sm font-semibold">Welcome message</span>
+            <span className={`mt-1 block ${micro.mutedXs}`}>
+              Set expectations when members first arrive.
+            </span>
+            <textarea
+              value={welcomeMessage}
+              onChange={(event) => setWelcomeMessage(event.target.value)}
+              disabled={locked}
+              maxLength={2_000}
+              className={`${inputClass} mt-3 min-h-28`}
+            />
+          </label>
+          <label className="mt-5 block">
+            <span className="text-sm font-semibold">Community guidelines</span>
+            <span className={`mt-1 block ${micro.mutedXs}`}>
+              Keep this short, warm, and easy to understand.
+            </span>
+            <textarea
+              value={rules}
+              onChange={(event) => setRules(event.target.value)}
+              disabled={locked}
+              maxLength={5_000}
+              className={`${inputClass} mt-3 min-h-36`}
+              placeholder="Be generous, stay on topic, and respect member privacy."
+            />
+          </label>
+          <label
+            className={`mt-5 flex items-center gap-4 border border-black/[0.06] p-4 ${micro.soft}`}
+          >
+            <span className={`${micro.iconWell} size-10`}>
+              <MessageCircle className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold">Allow member posts</span>
+              <span className={`mt-1 block leading-5 ${micro.mutedXs}`}>
+                Turn this off for a creator-only announcement feed.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={allowMemberPosts}
+              onChange={(event) => setAllowMemberPosts(event.target.checked)}
+              disabled={locked}
+              className="size-5 accent-current"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => save.mutate()}
+            disabled={locked || !welcomeMessage.trim() || save.isPending}
+            className={`${micro.btnPrimary} mt-6`}
+          >
+            {save.isPending ? (
+              <LoaderCircle className="size-4 animate-spin" />
+            ) : (
+              <Check className="size-4" />
+            )}
+            Save settings
+          </button>
+        </MicroAppPanel>
+      </div>
       <div className="space-y-5">
         <MicroAppPanel>
           <ShieldCheck className="size-5 text-emerald-600" />
@@ -1232,7 +1242,7 @@ function CommunitySettings({
         <MicroAppPanel>
           <h3 className="font-ui-display text-2xl">Product details</h3>
           <p className={`mt-2 ${micro.muted}`}>
-            Price, billing cadence, cover, description, and publication status are managed with the
+            Price, billing cadence, description, and publication status are managed with the
             product.
           </p>
           <button

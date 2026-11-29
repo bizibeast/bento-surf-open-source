@@ -22,3 +22,12 @@ describe("public page route topology", () => {
     expect(storeRoute).toContain("getParentRoute: () => rootRouteImport");
   });
 });
+
+it("registers the custom-domain app target as a public root sibling", () => {
+  const routeTree = readFileSync(resolve(process.cwd(), "src/routeTree.gen.ts"), "utf8");
+  const definition = routeTree.match(
+    /const CreatorAppPageSlugRoute = CreatorAppPageSlugRouteImport\.update\(\{[\s\S]*?\n\} as any\)/,
+  )?.[0];
+  expect(definition).toContain("path: '/creator-app/$pageSlug'");
+  expect(definition).toContain("getParentRoute: () => rootRouteImport");
+});

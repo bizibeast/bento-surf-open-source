@@ -21,6 +21,9 @@ it("clears both profile data and rendered documents for a creator's pages", asyn
     "insights",
     "newsletter",
     "newsletters",
+    "courses",
+    "priority-dm",
+    "community",
     "about",
   ]) {
     const suffix = slug ? [slug] : [];
@@ -28,8 +31,14 @@ it("clears both profile data and rendered documents for a creator's pages", asyn
     expect(urls).toContain(publicProfileCacheKey("app.example.com", ["Creator", ...suffix]));
     expect(urls).toContain(publicProfileCacheKey("creator.example", suffix));
     expect(urls).toContain(
-      `https://example.com/@creator${slug ? `/${slug}` : ""}?__bento_public_page_cache=creator-v3`,
+      `https://example.com/@creator${slug ? `/${slug}` : ""}?__bento_public_page_cache=creator-v4`,
     );
-    expect(urls).toContain(`https://creator.example/${slug}?__bento_public_page_cache=creator-v3`);
+    expect(urls).toContain(`https://creator.example/${slug}?__bento_public_page_cache=creator-v4`);
   }
+});
+
+it("uses a fresh data namespace for public DTO privacy changes", () => {
+  expect(publicProfileCacheKey("creator.example", ["community"])).toBe(
+    "https://profile-cache.bento.internal/v3/host/creator.example/community",
+  );
 });

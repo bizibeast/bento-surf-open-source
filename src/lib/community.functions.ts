@@ -5,9 +5,11 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Json, Tables } from "@/integrations/supabase/types";
 import { normalizeCommunityResources } from "./community-member";
+import { communityImageUrlSchema } from "./community-branding";
 import { enqueueEmail, enqueueEmailBatch } from "./email.server";
 import { getPlan, requirePlanEntitlement } from "./plan.server";
 import { planHasEntitlement } from "./plans";
+import { invalidateCreatorPageCaches } from "./pages.functions";
 
 const uuidSchema = z.string().uuid();
 const communityProductKinds = ["paid_community", "membership"] as const;
@@ -695,6 +697,53 @@ export const moderateCommunityContent = createServerFn({ method: "POST" })
     return updated;
   });
 
+/** Appearance is independent of the private welcome-message editor. */
+export const saveCommunityBranding = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input) =>
+    z
+      .object({
+        productId: uuidSchema,
+        communityAvatarUrl: communityImageUrlSchema,
+        coverUrl: communityImageUrlSchema,
+        expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data, context }) => {
+    await requirePlanEntitlement(
+      context.userId,
+      "communities",
+      "Community management is included with the Store plan.",
+    );
+    const product = await creatorCommunityProduct(context.userId, data.productId);
+    const changedMessage = "This community changed while you were editing. Refresh and try again.";
+    if (
+      data.expectedUpdatedAt &&
+      new Date(data.expectedUpdatedAt).getTime() !== new Date(product.updated_at).getTime()
+    ) {
+      throw new Error(changedMessage);
+    }
+    const { data: updated, error } = await supabaseAdmin
+      .from("commerce_products")
+      .update({
+        cover_url: data.coverUrl,
+        settings: {
+          ...jsonObject(product.settings),
+          communityAvatarUrl: data.communityAvatarUrl,
+        },
+      })
+      .eq("id", product.id)
+      .eq("creator_id", context.userId)
+      .eq("updated_at", data.expectedUpdatedAt || product.updated_at)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message || "Appearance could not be saved.");
+    if (!updated) throw new Error(changedMessage);
+    await invalidateCreatorPageCaches(supabaseAdmin, context.userId);
+    return updated;
+  });
+
 export const saveCommunitySettings = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input) =>
@@ -726,9 +775,12 @@ export const saveCommunitySettings = createServerFn({ method: "POST" })
       })
       .eq("id", product.id)
       .eq("creator_id", context.userId)
+      .eq("updated_at", product.updated_at)
       .select("*")
-      .single();
-    if (error || !updated) throw new Error(error?.message || "Settings could not be saved.");
+      .maybeSingle();
+    if (error) throw new Error(error.message || "Settings could not be saved.");
+    if (!updated)
+      throw new Error("This community changed while you were editing. Refresh and try again.");
     return updated;
   });
 

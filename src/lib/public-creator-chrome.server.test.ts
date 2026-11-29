@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Test doubles model Supabase query chains and server function context. */
 import { beforeEach, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
@@ -219,3 +220,35 @@ it("supports raw Worker image requests without a TanStack request context", asyn
   const chrome = await loadPublicCreatorChrome("owner", undefined, undefined, "bento.surf");
   expect(chrome?.creator.username).toBe("creator");
 });
+
+it.each(["localhost", "creator.example"])(
+  "uses canonical app slugs and manual visibility independently of profile flags on %s",
+  async (host) => {
+    db.host = host;
+    db.tables.custom_domains = [
+      { user_id: "owner", hostname: "creator.example", status: "active", ssl_status: "active" },
+    ];
+    Object.assign(db.tables.profiles[0], {
+      calendar_page_enabled: false,
+      store_page_enabled: false,
+      social_insights_enabled: false,
+    });
+    db.tables.pages = [
+      "calendar",
+      "store",
+      "insights",
+      "newsletter",
+      "courses",
+      "priority_dm",
+      "community",
+    ].map((system, i) => page(system, system, i, { visibility_source: "manual" }));
+    expect((await loadPublicCreatorChrome("owner"))?.pages.map((p) => p.href)).toEqual(
+      ["calendar", "store", "insights", "newsletters", "courses", "priority-dm", "community"].map(
+        (slug) => (host === "creator.example" ? `/${slug}` : `/@creator/${slug}`),
+      ),
+    );
+    db.tables.profiles[0].plan_id = "free";
+    db.tables.profiles[0].is_pro = false;
+    expect((await loadPublicCreatorChrome("owner"))?.pages).toEqual([]);
+  },
+);

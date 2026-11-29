@@ -136,6 +136,8 @@ describe("MCP owned-page behavior", () => {
     id: "11111111-1111-4111-8111-111111111111",
     user_id: context.userId,
     system: "calendar",
+    visibility_source: "auto",
+    is_visible: true,
     slug: "__system_calendar",
     name: "Calendar",
     position: 3,
@@ -194,6 +196,55 @@ describe("MCP owned-page behavior", () => {
     await mutateCalendar(test.ctx, { action: "rename_public_page", name: "Office hours" });
     expect(test.rows.pages[0]).toMatchObject({ name: "Office hours", slug: "__system_calendar" });
   });
+
+  it("honors deliberate MCP Calendar visibility after a manual Link choice", async () => {
+    const test = clientFor([{ ...systemRow(), visibility_source: "manual", is_visible: false }]);
+    adminFrom.mockImplementation(test.ctx.supabase.from);
+    await mutateCalendar(test.ctx, { action: "set_public_page", enabled: true });
+    expect(test.rows.pages[0]).toMatchObject({ is_visible: true, visibility_source: "manual" });
+    await mutateCalendar(test.ctx, { action: "set_public_page", enabled: false });
+    expect(test.rows.pages[0]).toMatchObject({ is_visible: false, visibility_source: "manual" });
+  });
+
+  it("renames an MCP Calendar label without changing manual Link visibility", async () => {
+    const test = clientFor([{ ...systemRow(), visibility_source: "manual", is_visible: true }]);
+    adminFrom.mockImplementation(test.ctx.supabase.from);
+    expect(test.rows.profiles[0].calendar_page_enabled).toBe(false);
+    await mutateCalendar(test.ctx, { action: "rename_public_page", name: "Book time" });
+    expect(test.rows.pages[0]).toMatchObject({
+      name: "Book time",
+      is_visible: true,
+      visibility_source: "manual",
+    });
+  });
+
+  it.each([true, false])(
+    "keeps manual Newsletter visibility %s while MCP signup blocks change",
+    async (visible) => {
+      const test = clientFor([
+        {
+          ...systemRow(),
+          system: "newsletter",
+          slug: "__system_newsletter",
+          visibility_source: "manual",
+          is_visible: visible,
+        },
+      ]);
+      test.rows.newsletter_publications.push({
+        id: systemRow().id,
+        creator_id: context.userId,
+        status: "published",
+      });
+      const block = (await mutateBlock(test.ctx, {
+        action: "create",
+        type: "email_capture",
+        content: { newsletterPublicationId: systemRow().id },
+      })) as { id: string };
+      expect(test.rows.pages[0].is_visible).toBe(visible);
+      await mutateBlock(test.ctx, { action: "delete", id: block.id });
+      expect(test.rows.pages[0].is_visible).toBe(visible);
+    },
+  );
 
   it.each(["update", "delete"])(
     "reconciles MCP homepage signup creation and %s",
