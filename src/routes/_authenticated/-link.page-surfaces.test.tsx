@@ -32,6 +32,7 @@ vi.mock("@/lib/pages.functions", () => ({
   renamePage: vi.fn(),
   deletePage: vi.fn(),
   reorderMyPages: vi.fn(),
+  setLinkAppPageVisibility: vi.fn(),
 }));
 vi.mock("@/lib/page-system-layout.functions", () => ({
   getMySystemPageCanvas: vi.fn(),
@@ -67,7 +68,7 @@ vi.mock("react-grid-layout/legacy", async (importOriginal) => {
 
 import { getMyProfile } from "@/lib/profile.functions";
 import { getMyNewsletter } from "@/lib/newsletter.functions";
-import { getMyPages } from "@/lib/pages.functions";
+import { getMyPages, setLinkAppPageVisibility } from "@/lib/pages.functions";
 import { getMySetupBlocks } from "@/lib/blocks.functions";
 import { Route } from "./link";
 
@@ -80,6 +81,9 @@ const systems = [
   ["store", "Manage Store", "/store"],
   ["insights", "Manage Insights", "/social-insights"],
   ["newsletter", "Manage Newsletters", "/email-marketing"],
+  ["courses", "Manage E-courses", "/courses"],
+  ["priority_dm", "Manage Priority DM", "/priority-dm"],
+  ["community", "Manage Community", "/community"],
 ] as const;
 
 function page(system: (typeof systems)[number][0] | null = "calendar", overrides = {}) {
@@ -533,3 +537,42 @@ describe("Link internal page canvases", () => {
     },
   );
 });
+
+it("adds a Newsletter page without publishing a publication", async () => {
+  vi.mocked(getMyPages).mockResolvedValue([] as never);
+  vi.mocked(setLinkAppPageVisibility).mockResolvedValue(page("newsletter") as never);
+  await renderEditor(["/link"]);
+  fireEvent.click(screen.getByRole("button", { name: "Add page, link or app" }));
+  fireEvent.click(screen.getByRole("button", { name: "Newsletter page" }));
+  await waitFor(() =>
+    expect(setLinkAppPageVisibility).toHaveBeenCalledWith({
+      data: { system: "newsletter", visible: true },
+    }),
+  );
+  const { saveNewsletterPublication } = await import("@/lib/newsletter.functions");
+  expect(saveNewsletterPublication).not.toHaveBeenCalled();
+});
+
+it.each(["newsletter", "calendar", "store"] as const)(
+  "hides the %s Link page without disabling its app",
+  async (system) => {
+    vi.mocked(getMyPages).mockResolvedValue([page(system)] as never);
+    vi.mocked(getMySystemPageCanvas).mockResolvedValue(canvas(system));
+    vi.mocked(setLinkAppPageVisibility).mockResolvedValue(
+      page(system, { is_visible: false }) as never,
+    );
+    await renderEditor();
+    const remove = screen.getByRole("button", { name: "Delete page" });
+    fireEvent.click(remove);
+    fireEvent.click(remove);
+    await waitFor(() =>
+      expect(setLinkAppPageVisibility).toHaveBeenCalledWith({ data: { system, visible: false } }),
+    );
+    const { saveNewsletterPublication } = await import("@/lib/newsletter.functions");
+    const { updateProfile } = await import("@/lib/profile.functions");
+    const { setPublicCalendarPage } = await import("@/lib/booking.functions");
+    expect(saveNewsletterPublication).not.toHaveBeenCalled();
+    expect(updateProfile).not.toHaveBeenCalled();
+    expect(setPublicCalendarPage).not.toHaveBeenCalled();
+  },
+);

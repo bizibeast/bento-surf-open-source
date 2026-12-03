@@ -1284,6 +1284,27 @@ function mediaHeaders(object: R2Object) {
   return headers;
 }
 
+export function mediaByteRange(requestedRange: string, size: number, maxLength = size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(requestedRange);
+  const start = match?.[1]
+    ? Number(match[1])
+    : match?.[2]
+      ? Math.max(0, size - Number(match[2]))
+      : NaN;
+  const requestedEnd = match?.[1] && match[2] ? Number(match[2]) : size - 1;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(requestedEnd) ||
+    start < 0 ||
+    start >= size ||
+    requestedEnd < start
+  ) {
+    return null;
+  }
+  const end = Math.min(requestedEnd, size - 1, start + maxLength - 1);
+  return { start, end };
+}
+
 async function serveMedia(request: Request, env: StorageEnv, context: StorageContext) {
   const url = new URL(request.url);
   let decodedKey: string;
@@ -1309,26 +1330,14 @@ async function serveMedia(request: Request, env: StorageEnv, context: StorageCon
   if (requestedRange) {
     const head = await env.MEDIA_BUCKET.head(key);
     if (!head) return new Response("Not found", { status: 404 });
-    const match = /^bytes=(\d*)-(\d*)$/.exec(requestedRange);
-    const start = match?.[1]
-      ? Number(match[1])
-      : match?.[2]
-        ? Math.max(0, head.size - Number(match[2]))
-        : NaN;
-    const requestedEnd = match?.[1] && match[2] ? Number(match[2]) : head.size - 1;
-    if (
-      !Number.isSafeInteger(start) ||
-      !Number.isSafeInteger(requestedEnd) ||
-      start < 0 ||
-      start >= head.size ||
-      requestedEnd < start
-    ) {
+    const range = mediaByteRange(requestedRange, head.size, 1024 * 1024);
+    if (!range) {
       return new Response(null, {
         status: 416,
         headers: { "content-range": `bytes */${head.size}` },
       });
     }
-    const end = Math.min(requestedEnd, head.size - 1, start + 1024 * 1024 - 1);
+    const { start, end } = range;
     const object = await env.MEDIA_BUCKET.get(key, {
       range: { offset: start, length: end - start + 1 },
     });

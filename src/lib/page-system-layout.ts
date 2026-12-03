@@ -1,5 +1,6 @@
 import { collides } from "react-grid-layout/core";
 import { z } from "zod";
+import type { AppPageSystem } from "./page-systems";
 import type { Json } from "@/integrations/supabase/types";
 
 export const MAX_SYSTEM_PAGE_ITEMS = 200;
@@ -13,7 +14,7 @@ export const SYSTEM_PAGE_NO_SPACE_ERROR =
 export type SystemPageItem = {
   key: string;
   pageId: string;
-  system: "calendar" | "store" | "insights" | "newsletter";
+  system: AppPageSystem;
   kind: "intro" | "session" | "review" | "product" | "summary" | "account" | "publication";
   title: string;
   data: Record<string, Json | undefined>;

@@ -4,6 +4,17 @@ const mocks = vi.hoisted(() => ({
   row: {} as Record<string, unknown>,
   generate: vi.fn(),
   activateRpc: vi.fn(),
+  hasSession: true,
+  profile: {} as Record<string, unknown>,
+  postingSchedule: null as { timezone: string } | null,
+  request: { cf: {} as { timezone?: string }, headers: new Headers() },
+}));
+vi.mock("@tanstack/react-start/server", () => ({ getRequest: () => mocks.request }));
+vi.mock("../billing-checkout.server", () => ({
+  checkoutEligibility: async () => ({ trialEligible: false }),
+}));
+vi.mock("../billing-availability.functions", () => ({
+  fullyManagedCheckoutAvailable: () => false,
 }));
 vi.mock("@tanstack/react-start", () => ({
   createServerOnlyFn: (handler: unknown) => handler,
@@ -48,10 +59,10 @@ vi.mock("./session.server", async (importOriginal) => {
   return {
     ...actual,
     requireOnboardingPreview: async () => mocks.row,
-    readOnboardingSession: async () => mocks.row,
+    readOnboardingSession: async () => (mocks.hasSession ? mocks.row : null),
     onboardingDb: {
       rpc: mocks.activateRpc,
-      from: () => {
+      from: (table: string) => {
         let patch: Record<string, unknown> = {};
         const query = {
           update: (value: Record<string, unknown>) => {
@@ -60,7 +71,23 @@ vi.mock("./session.server", async (importOriginal) => {
           },
           eq: () => query,
           select: () => query,
+          single: async () => ({ data: mocks.profile, error: null }),
+          limit: async () => ({ data: [], error: null }),
+          upsert: async (value: Record<string, unknown>) => {
+            mocks.row = {
+              ...value,
+              revision: 0,
+              step: 0,
+              status: "draft",
+              job_status: "idle",
+              generation_count: 0,
+            };
+            mocks.hasSession = true;
+            return { error: null };
+          },
           maybeSingle: async () => {
+            if (table === "social_posting_schedules")
+              return { data: mocks.postingSchedule, error: null };
             Object.assign(mocks.row, patch);
             return { data: mocks.row, error: null };
           },
@@ -77,6 +104,7 @@ import {
   editOnboardingCandidates,
   exportOnboardingContent,
   activateOnboarding,
+  getOnboarding,
 } from "./functions";
 it("retains server-owned media and personalization when a client spoofs draft fields", async () => {
   const candidates = buildManualCandidates(onboardingBriefSchema.parse({}));
@@ -147,6 +175,14 @@ it("does not show or activate unsupported legacy Brain as confirmed onboarding e
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.hasSession = true;
+  mocks.profile = {
+    username: "ari_studio",
+    account_timezone: null,
+    analytics_timezone: "Asia/Calcutta",
+  };
+  mocks.postingSchedule = null;
+  mocks.request = { cf: {}, headers: new Headers() };
   const brief = onboardingBriefSchema.parse({
     displayName: "Ari",
     username: "ari_studio",
@@ -169,6 +205,31 @@ beforeEach(() => {
     generation_count: 2,
     job_error: null,
   };
+});
+
+it("initializes setup with the saved India timezone instead of a server UTC default", async () => {
+  mocks.hasSession = false;
+  const result = await getOnboarding({ data: { browserTimeZone: "UTC" } });
+  expect(result.timezone).toBe("Asia/Calcutta");
+  expect(result.session.brief.timezone).toBe("Asia/Calcutta");
+});
+
+it("returns the current workspace timezone when a legacy setup brief contains UTC", async () => {
+  expect((mocks.row.brief as { timezone: string }).timezone).toBe("UTC");
+  const result = await getOnboarding({ data: { browserTimeZone: "UTC" } });
+  expect(result.timezone).toBe("Asia/Calcutta");
+  expect(result.session.brief.timezone).toBe("UTC");
+});
+
+it("detects a new workspace timezone from the browser and falls back to the edge location", async () => {
+  mocks.hasSession = false;
+  mocks.profile = { username: "ari_studio" };
+  expect(
+    (await getOnboarding({ data: { browserTimeZone: "Asia/Kolkata" } })).session.brief.timezone,
+  ).toBe("Asia/Kolkata");
+  mocks.hasSession = false;
+  mocks.request.cf.timezone = "Asia/Kolkata";
+  expect((await getOnboarding()).session.brief.timezone).toBe("Asia/Kolkata");
 });
 it("lets an exhausted legacy preparation explicitly continue without applying or deleting its draft copy", async () => {
   const earlier = structuredClone(mocks.row.candidates);

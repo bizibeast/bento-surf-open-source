@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- Test doubles model Supabase query chains and server function context. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -76,6 +77,9 @@ import {
   renamePage,
   reorderMyPages,
   setSystemPageVisibility,
+  setLinkAppPageVisibility,
+  reconcileNewsletterPageVisibility,
+  uniquePageSlug,
 } from "./pages.functions";
 
 const calendarId = "11111111-1111-4111-8111-111111111111";
@@ -128,12 +132,12 @@ describe("owned pages", () => {
       if (action === "rename") await renamePage({ data: { id: aboutId, name: "New about" } });
       else await deletePage({ data: { id: aboutId } });
       const urls = remove.mock.calls.map(([request]) => request.url);
-      expect(urls).toContain("https://profile-cache.bento.internal/v2/bento/creator/old-about");
+      expect(urls).toContain("https://profile-cache.bento.internal/v3/bento/creator/old-about");
       expect(urls).toContain(
-        "https://profile-cache.bento.internal/v2/host/creator.example/old-about",
+        "https://profile-cache.bento.internal/v3/host/creator.example/old-about",
       );
       if (action === "rename")
-        expect(urls).toContain("https://profile-cache.bento.internal/v2/bento/creator/new-about");
+        expect(urls).toContain("https://profile-cache.bento.internal/v3/bento/creator/new-about");
     },
   );
   it("invalidates the public profile and calendar caches after a visibility update", async () => {
@@ -148,8 +152,8 @@ describe("owned pages", () => {
     );
     await setSystemPageVisibility(client, "creator", "calendar", false);
     const urls = remove.mock.calls.map(([request]) => request.url);
-    expect(urls).toContain("https://profile-cache.bento.internal/v2/bento/creator/about");
-    expect(urls).toContain("https://profile-cache.bento.internal/v2/host/creator.example/calendar");
+    expect(urls).toContain("https://profile-cache.bento.internal/v3/bento/creator/about");
+    expect(urls).toContain("https://profile-cache.bento.internal/v3/host/creator.example/calendar");
     expect(urls).toContain("https://booking-calendar-cache.bento.internal/v2/creator");
   });
   it("reorders the complete visible owned list through the atomic RPC", async () => {
@@ -213,6 +217,7 @@ describe("owned pages", () => {
       slug: "__system_calendar",
       name: "Book time",
       is_visible: true,
+      visibility_source: "auto",
       position: 10,
     });
   });
@@ -240,6 +245,7 @@ describe("owned pages", () => {
       filters: [
         ["user_id", "creator"],
         ["system", "calendar"],
+        ["visibility_source", "auto"],
       ],
     });
   });
@@ -269,4 +275,121 @@ describe("owned pages", () => {
     ]);
     expect(mocks.queries.find((q) => q.action === "insert")?.value.position).toBe(9);
   });
+});
+
+describe("explicit Link app visibility", () => {
+  it.each(["calendar", "store", "insights", "newsletter", "courses", "priority_dm", "community"])(
+    "changes only the %s page, recording the manual choice",
+    async (system) => {
+      mocks.responses.push(
+        { data: { ...calendar, system }, error: null },
+        {
+          data: { ...calendar, system, is_visible: false, visibility_source: "manual" },
+          error: null,
+        },
+      );
+      expect(await setLinkAppPageVisibility({ data: { system, visible: false } })).toMatchObject({
+        is_visible: false,
+      });
+      expect(mocks.queries.filter((q) => q.action === "update")).toEqual([
+        expect.objectContaining({
+          value: { is_visible: false, visibility_source: "manual" },
+          filters: [
+            ["user_id", "creator"],
+            ["id", calendarId],
+          ],
+        }),
+      ]);
+      expect(mocks.from.mock.calls.flat()).not.toContain("newsletter_publications");
+      expect(mocks.from.mock.calls.flat()).not.toContain("profiles");
+    },
+  );
+  it.each(["courses", "priority_dm", "community", "newsletter"])(
+    "gates enabling %s by plan",
+    async (system) => {
+      mocks.getPlan.mockResolvedValue("free");
+      await expect(setLinkAppPageVisibility({ data: { system, visible: true } })).rejects.toThrow(
+        "Upgrade",
+      );
+      expect(mocks.from).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps manual Newsletter hiding during signup reconciliation", async () => {
+    mocks.responses.push({
+      data: { ...calendar, system: "newsletter", is_visible: false, visibility_source: "manual" },
+      error: null,
+    });
+    expect(await reconcileNewsletterPageVisibility(client, "creator", [])).toMatchObject({
+      is_visible: false,
+    });
+    expect(mocks.queries.some((q) => q.action === "update")).toBe(false);
+  });
+  it.each([false, true])(
+    "guards auto writes when a manual choice wins a concurrent %s insertion/update",
+    async (insert) => {
+      const manual = { ...calendar, visibility_source: "manual", is_visible: false };
+      mocks.responses.push({ data: insert ? null : calendar, error: null });
+      if (insert)
+        mocks.responses.push(
+          { data: { position: 5 }, error: null },
+          { data: null, error: { code: "23505" } },
+        );
+      mocks.responses.push({ data: null, error: null }, { data: manual, error: null });
+      expect(await setSystemPageVisibility(client, "creator", "calendar", true)).toEqual(manual);
+      expect(mocks.queries.find((q) => q.action === "update")?.filters).toContainEqual([
+        "visibility_source",
+        "auto",
+      ]);
+    },
+  );
+  it.each(["courses", "priority-dm", "community"])(
+    "reserves the canonical %s slug",
+    async (slug) => {
+      mocks.responses.push({ data: null, error: null });
+      expect(await uniquePageSlug(client, "creator", slug)).toBe(`${slug}-page`);
+    },
+  );
+});
+
+it.each([
+  ["courses", "courses"],
+  ["priority_dm", "priority-dm"],
+  ["community", "community"],
+] as const)(
+  "preserves an existing custom %s URL by rejecting app addition before any mutation",
+  async (system, slug) => {
+    mocks.responses.push({ data: { id: aboutId }, error: null });
+    await expect(setLinkAppPageVisibility({ data: { system, visible: true } })).rejects.toThrow(
+      `Rename your existing "${slug}" page`,
+    );
+    expect(mocks.queries).toEqual([
+      expect.objectContaining({
+        action: "select",
+        filters: [
+          ["user_id", "creator"],
+          ["system", null],
+          ["slug", slug],
+        ],
+      }),
+    ]);
+  },
+);
+
+it("invalidates Home after an automatic signup edit even when manual Newsletter visibility wins", async () => {
+  const remove = vi.fn().mockResolvedValue(true);
+  vi.stubGlobal("caches", { default: { delete: remove } });
+  mocks.responses.push(
+    {
+      data: { ...calendar, system: "newsletter", visibility_source: "manual", is_visible: false },
+      error: null,
+    },
+    { data: { username: "creator" }, error: null },
+    { data: [], error: null },
+    { data: [{ hostname: "creator.example" }], error: null },
+  );
+  await setSystemPageVisibility(client, "creator", "newsletter", true);
+  expect(mocks.queries.some((query) => query.action === "update")).toBe(false);
+  const urls = remove.mock.calls.map(([request]) => request.url);
+  expect(urls).toContain("https://profile-cache.bento.internal/v3/bento/creator");
+  expect(urls).toContain("https://profile-cache.bento.internal/v3/host/creator.example/");
 });

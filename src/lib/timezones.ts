@@ -7,6 +7,24 @@ export function isValidTimeZone(value: string) {
   }
 }
 
+/** Saved workspace choices win over location signals; UTC is only a last resort. */
+export function resolveWorkspaceTimeZone(
+  profile: { account_timezone?: string | null; analytics_timezone?: string | null } | null,
+  postingTimeZone?: string | null,
+  browserTimeZone?: string | null,
+  ipTimeZone?: string | null,
+) {
+  return (
+    [
+      profile?.account_timezone,
+      profile?.analytics_timezone,
+      postingTimeZone,
+      browserTimeZone,
+      ipTimeZone,
+    ].find((value) => typeof value === "string" && isValidTimeZone(value)) || "UTC"
+  );
+}
+
 const ACCOUNT_TIME_ZONE_KEY = "bento.account-timezone";
 
 export function detectedBrowserTimeZone() {

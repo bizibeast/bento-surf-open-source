@@ -70,6 +70,7 @@ describe("safe URL handling", () => {
     ["/payments/razorpay/session-id", "/payments/razorpay/[redacted]"],
     ["/library/receipts/order-id", "/library/receipts/[redacted]"],
     ["/api/commerce/download/token/file", "/api/commerce/download/[redacted]/file"],
+    ["/api/commerce/course-video/token/lesson", "/api/commerce/course-video/[redacted]/lesson"],
     ["/p/product", "/p/product"],
   ])("redacts capability path %s", (input, expected) => {
     expect(redactSensitivePathname(input)).toBe(expected);

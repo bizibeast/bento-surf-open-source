@@ -1,3 +1,4 @@
+import { CommunityIdentity } from "@/components/community/CommunityIdentity";
 import { BentoBrand } from "@/components/BentoBrand";
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -122,6 +123,7 @@ function PublicProductPage() {
   const website = productWebsite(product.settings?.website);
   const brand = website.brand || creator.display_name || creator.username;
   const definition = commerceKind(product.kind);
+  const isCommunity = product.kind === "paid_community" || product.kind === "membership";
   const Icon = PRODUCT_ICONS[product.kind as CommerceProductKind];
   const coverUrl = safeMediaUrl(product.cover_url);
   const lessons = useMemo(() => (Array.isArray(data.lessons) ? data.lessons : []), [data.lessons]);
@@ -218,26 +220,37 @@ function PublicProductPage() {
       <main className="mx-auto grid w-full min-w-0 max-w-7xl gap-10 px-5 py-12 sm:px-10 sm:py-20 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-16">
         <div className="min-w-0">
           <section className={website.layout === "centered" ? "text-center" : "text-left"}>
-            <p
-              className="mb-5 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold uppercase tracking-[0.18em]"
-              style={{ background: "var(--product-accent)", color: "var(--product-on-accent)" }}
-            >
-              <Icon className="size-4" />
-              {definition.label}
-            </p>
-            <h1 className="text-balance text-5xl font-semibold leading-[1.04] tracking-[-0.055em] sm:text-6xl xl:text-7xl">
-              {product.title}
-            </h1>
-            {product.subtitle && (
-              <p className="mt-6 text-xl leading-8 text-muted-foreground">{product.subtitle}</p>
-            )}
-            {coverUrl && (
-              <DecodedImage
-                src={coverUrl}
-                alt={product.title}
-                loading="eager"
-                className="mt-9 max-h-[540px] w-full rounded-2xl object-cover shadow-[0_24px_70px_-40px_rgba(23,33,58,.5)]"
+            {isCommunity ? (
+              <CommunityIdentity
+                product={product}
+                headingLevel={1}
+                subtitle={product.subtitle}
+                className="text-left"
               />
+            ) : (
+              <>
+                <p
+                  className="mb-5 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold uppercase tracking-[0.18em]"
+                  style={{ background: "var(--product-accent)", color: "var(--product-on-accent)" }}
+                >
+                  <Icon className="size-4" />
+                  {definition.label}
+                </p>
+                <h1 className="text-balance text-5xl font-semibold leading-[1.04] tracking-[-0.055em] sm:text-6xl xl:text-7xl">
+                  {product.title}
+                </h1>
+                {product.subtitle && (
+                  <p className="mt-6 text-xl leading-8 text-muted-foreground">{product.subtitle}</p>
+                )}
+                {coverUrl && (
+                  <DecodedImage
+                    src={coverUrl}
+                    alt={product.title}
+                    loading="eager"
+                    className="mt-9 max-h-[540px] w-full rounded-2xl object-cover shadow-[0_24px_70px_-40px_rgba(23,33,58,.5)]"
+                  />
+                )}
+              </>
             )}
             {product.description && (
               <div className="mt-8 whitespace-pre-wrap text-base leading-8 text-muted-foreground">
@@ -310,6 +323,16 @@ function PublicProductPage() {
                     className="mt-3 rounded-2xl border border-emerald-100 bg-emerald-50/55 p-4"
                   >
                     <div className="text-xs font-semibold text-emerald-800">{lesson.title}</div>
+                    {lesson.hasVideo && (
+                      <video
+                        src={`/api/commerce/course-video/preview/${lesson.id}`}
+                        controls
+                        playsInline
+                        preload="none"
+                        aria-label={lesson.title}
+                        className="mt-3 aspect-video w-full rounded-xl bg-black"
+                      />
+                    )}
                     {(lesson.body || lesson.summary) && (
                       <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
                         {lesson.body || lesson.summary}
@@ -402,8 +425,13 @@ function PublicProductPage() {
       </a>
       <footer className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 border-t border-border px-5 py-8 text-xs text-muted-foreground sm:px-10">
         <span>{brand}</span>
-        <a href={publicProfileUrl(creator.username, "store", import.meta.env.VITE_PUBLIC_URL)}>More from {brand}</a>
-        <a href={import.meta.env.VITE_PUBLIC_URL || "http://localhost:8080"} aria-label="Made with bento.surf">
+        <a href={publicProfileUrl(creator.username, "store", import.meta.env.VITE_PUBLIC_URL)}>
+          More from {brand}
+        </a>
+        <a
+          href={import.meta.env.VITE_PUBLIC_URL || "http://localhost:8080"}
+          aria-label="Made with bento.surf"
+        >
           <BentoBrand iconClassName="size-5" textClassName="text-sm" />
         </a>
       </footer>

@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  BookOpen,
   CalendarDays,
   Clock3,
   Eye,
@@ -12,7 +13,6 @@ import {
 import { BookingReviewCard } from "@/components/bookings/BookingReviewCard";
 import { CommerceTile } from "@/components/blocks/CommerceTile";
 import { DecodedImage } from "@/components/DecodedImage";
-import { pricingLabel, type CommercePricingType } from "@/lib/commerce";
 import type { SystemPageItem } from "@/lib/page-system-layout";
 import { findPlatform } from "@/lib/platforms";
 import { safeMediaUrl } from "@/lib/safe-url";
@@ -24,6 +24,9 @@ export const systemPageManagement = {
   calendar: { label: "Manage Calendar", href: "/calendar", icon: CalendarDays },
   store: { label: "Manage Store", href: "/store", icon: ShoppingBag },
   insights: { label: "Manage Insights", href: "/social-insights", icon: BarChart3 },
+  courses: { label: "Manage E-courses", href: "/courses", icon: BookOpen },
+  priority_dm: { label: "Manage Priority DM", href: "/priority-dm", icon: MessageCircle },
+  community: { label: "Manage Community", href: "/community", icon: UsersRound },
   newsletter: { label: "Manage Newsletters", href: "/email-marketing", icon: Mail },
 } as const;
 
@@ -80,10 +83,7 @@ export function SystemPageTile({
         : text(data.ctaLabel ?? data.cta_label) ||
           (kind === "session" ? "Book session" : "View product");
 
-  if (
-    (item.system === "store" && kind === "product") ||
-    (item.system === "calendar" && kind === "session")
-  ) {
+  if (kind === "product" || (item.system === "calendar" && kind === "session")) {
     return (
       <article aria-label={item.title} className="size-full min-w-0">
         <CommerceTile
@@ -158,7 +158,7 @@ export function SystemPageTile({
                 {text(data.description)}
               </p>
             )}
-            {(kind === "session" || kind === "product" || kind === "publication") && (
+            {(kind === "session" || kind === "publication") && (
               <p
                 className={`${isPublic ? "mt-2 line-clamp-1" : "mt-3 line-clamp-2"} text-sm text-muted-foreground`}
               >
@@ -178,16 +178,6 @@ export function SystemPageTile({
                 </span>
                 {data.soldOut === true && <span>Sold out</span>}
               </div>
-            )}
-            {kind === "product" && (
-              <p className={`${isPublic ? "mt-2" : "mt-3"} text-sm font-semibold`}>
-                {pricingLabel(
-                  (text(data.pricing_type) || "free") as CommercePricingType,
-                  typeof data.price_amount === "number" ? data.price_amount : 0,
-                  text(data.currency) || "usd",
-                  text(data.billing_interval) || null,
-                )}
-              </p>
             )}
             {kind === "summary" && (
               <>

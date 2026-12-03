@@ -9,11 +9,17 @@ const state = vi.hoisted(() => ({
   membershipError: null as { message: string } | null,
   authLookups: [] as string[],
   filters: [] as unknown[][],
+  failCompletionSave: false,
 }));
 vi.mock("./plan.server", () => ({ getPlan: async () => "creator_plus" }));
 vi.mock("./plans", () => ({ planHasEntitlement: () => true }));
 vi.mock("./secret-crypto.server", () => ({ decryptServerSecret: async () => "token" }));
 vi.mock("./social-token-refresh.server", () => ({ withSocialTokenRefresh: async () => "token" }));
+vi.mock("./provider-budget.server", () => ({
+  withProviderBudgetWorkspace: async (_workspace: string, work: () => Promise<unknown>) => work(),
+  reserveProviderUsage: async () => {},
+  ProviderBudgetError: class extends Error {},
+}));
 vi.mock("./email.server", () => ({ enqueueEmail: state.email }));
 vi.mock("./scheduled-instagram-auto-dm.server", () => ({
   activateScheduledInstagramAutoDm: async () => {},
@@ -60,12 +66,21 @@ vi.mock("@/integrations/supabase/client.server", () => ({
               : values
                 ? { id: "target" }
                 : { ...state.target },
-          error: table === "workspace_memberships" ? state.membershipError : null,
+          error:
+            table === "workspace_memberships"
+              ? state.membershipError
+              : state.failCompletionSave && values?.status === "published"
+                ? { message: "Database unavailable" }
+                : null,
         }),
         then: (resolve: any) =>
-          Promise.resolve({ data: values ? [] : [{ status: "failed" }], error: null }).then(
-            resolve,
-          ),
+          Promise.resolve({
+            data: values ? [] : [{ status: "failed" }],
+            error:
+              state.failCompletionSave && values?.status === "published"
+                ? { message: "Database unavailable" }
+                : null,
+          }).then(resolve),
       };
       return chain;
     },
@@ -80,6 +95,7 @@ beforeEach(() => {
   state.membershipError = null;
   state.authLookups = [];
   state.filters = [];
+  state.failCompletionSave = false;
   state.email.mockReset().mockResolvedValue({ id: "email" });
   vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-22T13:04:00Z"));
   state.target = {
@@ -113,6 +129,305 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("social publishing recovery", () => {
+  it.each([
+    { config_issue: "CAPTION_NOT_ATTACHED" },
+    { config_issue: "USER_TAGGING_FAILURE" },
+    { caption_add_on_attachment_status: "POLL_CREATION_FAILURE" },
+  ])(
+    "flags Instagram partial success and retains the published ID without retrying",
+    async (issue) => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(Response.json({ status_code: "FINISHED" }))
+          .mockResolvedValueOnce(Response.json({ id: "partially-published", ...issue })),
+      );
+      await processSocialPublishMessage(message);
+      expect(state.changes).toContainEqual(
+        expect.objectContaining({
+          status: "outcome_unknown",
+          remote_post_id: "partially-published",
+          last_error_code: "published_incomplete",
+          next_attempt_at: null,
+          last_error_message: expect.stringMatching(/published.*without|published.*missing/i),
+        }),
+      );
+      expect(state.attempts.some((attempt) => attempt.outcome === "published")).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("does not build an Instagram carousel when a child upload has no valid ID", async () => {
+    state.target.remote_post_id = null;
+    state.target.post.body = "Both videos belong in this carousel";
+    const video = {
+      key: "video.mp4",
+      url: "https://bento.surf/video.mp4",
+      name: "video.mp4",
+      mimeType: "video/mp4",
+      size: 3,
+    };
+    state.target.post.media = [video, video];
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ id: "child-1" }))
+        .mockResolvedValueOnce(Response.json({ id: {} }))
+        .mockResolvedValueOnce(Response.json({ id: "incomplete-carousel" })),
+    );
+    await processSocialPublishMessage(message);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(
+      state.changes.some(
+        (change) => change.status === "processing" || change.status === "published",
+      ),
+    ).toBe(false);
+  });
+
+  it("requires review instead of resuming a prematurely completed YouTube upload", async () => {
+    const total = 3 * 1024 ** 2;
+    state.target.provider = "youtube";
+    state.target.connection.provider = "youtube";
+    state.target.remote_post_id = null;
+    state.target.post.body = "Full description";
+    state.target.post.media = [
+      {
+        key: "video.mp4",
+        url: "https://bento.surf/video.mp4",
+        name: "video.mp4",
+        mimeType: "video/mp4",
+        size: total,
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "https://bento.surf/video.mp4")
+          return new Response(new Uint8Array(total), {
+            headers: { "content-type": "video/mp4", "content-length": String(total) },
+          });
+        if (url.includes("uploadType=resumable"))
+          return new Response(null, {
+            headers: { location: "https://www.googleapis.com/upload/session" },
+          });
+        return Response.json({ id: "premature-video" });
+      }),
+    );
+    await processSocialPublishMessage(message);
+    expect(state.changes).toContainEqual(
+      expect.objectContaining({
+        status: "outcome_unknown",
+        last_error_code: "upload_completion_unconfirmed",
+        next_attempt_at: null,
+      }),
+    );
+    expect(state.changes.some((change) => change.status === "published")).toBe(false);
+  });
+
+  it.each(["instagram", "facebook", "threads", "tiktok", "linkedin", "twitter", "youtube"])(
+    "sends the entire destination-specific %s copy through its actual API encoding",
+    async (provider) => {
+      const caption =
+        "First (full) [paragraph] & #topic @literal <3 + 100%\n\nहिन्दी 🙂 https://example.com/?a=1&b=2\nFINAL PARAGRAPH";
+      const linkedInCaption =
+        "First \\(full\\) \\[paragraph\\] & \\#topic \\@literal \\<3 + 100%\n\nहिन्दी 🙂 https://example.com/?a=1&b=2\nFINAL PARAGRAPH";
+      // YouTube disallows angle brackets; the other providers receive them literally.
+      const destinationCaption = provider === "youtube" ? caption.replace("<3", "love") : caption;
+      const video = {
+        key: "video.mp4",
+        url: "https://bento.surf/video.mp4",
+        name: "video.mp4",
+        mimeType: "video/mp4",
+        size: 3,
+      };
+      state.target.provider = provider;
+      state.target.connection.provider = provider;
+      state.target.remote_post_id = null;
+      state.target.post.body = "Shared copy must not replace the destination copy";
+      state.target.post.media = ["instagram", "tiktok", "youtube"].includes(provider)
+        ? [video]
+        : [];
+      state.target.provider_settings = {
+        bodyOverride: destinationCaption,
+        privacyLevel: "SELF_ONLY",
+      };
+      const requests: { url: string; init?: RequestInit }[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          requests.push({ url, init });
+          if (url === video.url)
+            return new Response(new Uint8Array([1, 2, 3]), {
+              headers: { "content-type": "video/mp4", "content-length": "3" },
+            });
+          if (url.includes("creator_info/query"))
+            return Response.json({ data: { privacy_level_options: ["SELF_ONLY"] } });
+          if (url.includes("uploadType=resumable"))
+            return new Response(null, {
+              headers: { location: "https://www.googleapis.com/upload/session" },
+            });
+          return Response.json({
+            id: "accepted",
+            data: { id: "accepted", publish_id: "accepted" },
+          });
+        }),
+      );
+      await processSocialPublishMessage(message);
+      const request = requests.find(({ url }) =>
+        provider === "youtube"
+          ? url.includes("uploadType=resumable")
+          : provider === "tiktok"
+            ? url.includes("/video/init/")
+            : provider === "linkedin"
+              ? url.endsWith("/rest/posts")
+              : provider === "twitter"
+                ? url.endsWith("/2/tweets")
+                : url.endsWith(
+                    provider === "instagram"
+                      ? "/media"
+                      : provider === "threads"
+                        ? "/threads"
+                        : "/feed",
+                  ),
+      );
+      expect(request).toBeDefined();
+      if (["instagram", "facebook", "threads"].includes(provider)) {
+        const form = new URLSearchParams(request!.init!.body as URLSearchParams);
+        expect(
+          form.get(
+            provider === "instagram" ? "caption" : provider === "threads" ? "text" : "message",
+          ),
+        ).toBe(destinationCaption);
+      } else {
+        const payload = JSON.parse(request!.init!.body as string);
+        expect(
+          provider === "linkedin"
+            ? payload.commentary
+            : provider === "twitter"
+              ? payload.text
+              : provider === "tiktok"
+                ? payload.post_info.title
+                : payload.snippet.description,
+        ).toBe(provider === "linkedin" ? linkedInCaption : destinationCaption);
+      }
+      expect(state.changes).toContainEqual(
+        expect.objectContaining({
+          status: ["instagram", "threads", "tiktok"].includes(provider)
+            ? "processing"
+            : "published",
+          remote_post_id: "accepted",
+        }),
+      );
+    },
+  );
+
+  it("preserves the accepted post ID when recording completion fails", async () => {
+    state.failCompletionSave = true;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ status_code: "FINISHED" }))
+        .mockResolvedValueOnce(Response.json({ id: "accepted-post" })),
+    );
+    await processSocialPublishMessage(message);
+    expect(state.changes).toContainEqual(
+      expect.objectContaining({
+        status: "outcome_unknown",
+        remote_post_id: "accepted-post",
+      }),
+    );
+    expect(state.attempts.some((attempt) => attempt.outcome === "published")).toBe(false);
+  });
+
+  it.each([
+    ["facebook", 2, "image/jpeg"],
+    ["threads", 2, "image/jpeg"],
+    ["instagram", 11, "image/jpeg"],
+    ["youtube", 2, "video/mp4"],
+    ["linkedin", 1, "audio/mpeg"],
+    ["twitter", 1, "audio/mpeg"],
+    ["tiktok", 1, "audio/mpeg"],
+  ])(
+    "stops invalid queued %s media before any provider request",
+    async (provider, count, mimeType) => {
+      state.target.provider = provider;
+      state.target.connection.provider = provider;
+      state.target.remote_post_id = null;
+      state.target.provider_settings = { privacyLevel: "SELF_ONLY" };
+      state.target.post.body = "Keep my entire caption";
+      state.target.post.media = Array.from({ length: Number(count) }, () => ({
+        key: "users/owner/image/file.jpg",
+        url: "https://bento.surf/file.jpg",
+        name: "file.jpg",
+        mimeType,
+        size: 100,
+      }));
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ id: "would-publish" })));
+      await processSocialPublishMessage(message);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(state.changes).toContainEqual(
+        expect.objectContaining({
+          status: "failed",
+          last_error_code: "invalid_content",
+        }),
+      );
+    },
+  );
+
+  it.each(["instagram", "threads"])(
+    "waits for explicit %s readiness before publishing",
+    async (provider) => {
+      state.target.provider = provider;
+      state.target.connection.provider = provider;
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({})));
+      await processSocialPublishMessage(message);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(state.changes).toContainEqual(expect.objectContaining({ status: "processing" }));
+      expect(state.attempts.some((attempt) => attempt.outcome === "published")).toBe(false);
+    },
+  );
+
+  it.each([{}, { id: {} }, { id: "   " }])(
+    "never reports an empty or malformed publish receipt as success",
+    async (receipt) => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(Response.json({ status_code: "FINISHED" }))
+          .mockResolvedValueOnce(Response.json(receipt)),
+      );
+      await processSocialPublishMessage(message);
+      expect(state.changes).toContainEqual(
+        expect.objectContaining({
+          status: "outcome_unknown",
+          last_error_code: "outcome_unknown",
+        }),
+      );
+      expect(state.changes.some((change) => change.status === "published")).toBe(false);
+      expect(state.attempts.some((attempt) => attempt.outcome === "published")).toBe(false);
+    },
+  );
+
+  it.each(["network", "server"])(
+    "does not automatically repeat an ambiguous %s publish",
+    async (failure) => {
+      const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ status_code: "FINISHED" }));
+      if (failure === "network") fetcher.mockRejectedValueOnce(new TypeError("fetch failed"));
+      else
+        fetcher.mockResolvedValueOnce(
+          Response.json({ error: { message: "Upstream failed" } }, { status: 503 }),
+        );
+      vi.stubGlobal("fetch", fetcher);
+      await processSocialPublishMessage(message);
+      expect(state.changes).toContainEqual(expect.objectContaining({ status: "outcome_unknown" }));
+      expect(state.changes.some((change) => change.status === "retrying")).toBe(false);
+    },
+  );
+
   it("delivers secondary-workspace failures to the active owner's auth account and preserves workspace context", async () => {
     state.target.post.user_id = "secondary-workspace";
     state.target.connection.user_id = "secondary-workspace";

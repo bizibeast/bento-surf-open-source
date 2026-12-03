@@ -26,13 +26,15 @@ describe("public page cache boundary", () => {
       }),
       undefined,
     );
-    expect(put.mock.calls[0][0].url).toContain("__bento_public_page_cache=creator-v3");
+    expect(put.mock.calls[0][0].url).toContain("__bento_public_page_cache=creator-v4");
     expect(response.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
     const [key, cachedResponse] = put.mock.calls[0];
     expect(cachedResponse.headers.get("cache-control")).toBe("public, max-age=30");
     const match = vi.fn().mockResolvedValue(cachedResponse);
     vi.stubGlobal("caches", { default: { match } });
-    const hit = await readPublicPageCache(documentRequest("http://localhost:8080/@bizibeast/store"));
+    const hit = await readPublicPageCache(
+      documentRequest("http://localhost:8080/@bizibeast/store"),
+    );
     expect(hit?.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
     expect(hit?.headers.get("x-bento-cache")).toBe("HIT");
     expect(match.mock.calls[0][0].url).toBe(key.url);
@@ -140,3 +142,18 @@ describe("public page cache boundary", () => {
     vi.unstubAllGlobals();
   });
 });
+
+it.each(["http://localhost:8080/p/community", "http://localhost:8080/@creator/products/community"])(
+  "isolates old product DTO HTML at %s without expiring blog fallback",
+  async (url) => {
+    const put = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("caches", { default: { put } });
+    await storePublicPageCache(
+      documentRequest(url),
+      new Response("<html>Offer</html>", { headers: { "content-type": "text/html" } }),
+      undefined,
+    );
+    expect(put.mock.calls[0][0].url).toContain("__bento_public_page_cache=commerce-v3");
+    vi.unstubAllGlobals();
+  },
+);

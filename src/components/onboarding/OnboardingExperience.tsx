@@ -1,5 +1,6 @@
 import { configuredPublicOrigin } from "@/lib/application-urls";
 import { toast } from "sonner";
+import { detectedBrowserTimeZone } from "@/lib/timezones";
 import {
   answeredFields,
   createOnboardingFunnel,
@@ -181,7 +182,7 @@ export function OnboardingExperience() {
       : null;
   const query = useQuery({
     queryKey: ["onboarding"],
-    queryFn: () => getOnboarding(),
+    queryFn: () => getOnboarding({ data: { browserTimeZone: detectedBrowserTimeZone() } }),
     refetchInterval: (current) =>
       watchingPreparation ||
       ["queued", "running"].includes(current.state.data?.session.jobStatus || "") ||
@@ -333,7 +334,7 @@ export function OnboardingExperience() {
                 getPendingUsername(window.sessionStorage),
               )
             : next.brief.username,
-        timezone: next.brief.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+        timezone: query.data?.timezone || next.brief.timezone || detectedBrowserTimeZone(),
       };
       accept(
         {

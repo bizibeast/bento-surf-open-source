@@ -19,6 +19,10 @@ import {
   publicNewsletterIssueHead,
 } from "@/lib/open-graph";
 
+vi.mock("@tanstack/react-start/server", async (original) => ({
+  ...(await original<typeof import("@tanstack/react-start/server")>()),
+  getRequestHost: () => "localhost",
+}));
 vi.mock("@/components/patterns/PatternBackdrop", () => ({ PatternBackdrop: () => null }));
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(680);
@@ -291,6 +295,7 @@ describe("public newsletter routes", () => {
                 slug: "newsletters",
                 url: null,
                 system: "newsletter",
+                visibility_source: "auto",
               },
               {
                 id: "about",
@@ -301,6 +306,7 @@ describe("public newsletter routes", () => {
                 slug: "about",
                 url: null,
                 system: null,
+                visibility_source: "auto",
               },
             ],
             customDomain: null,
@@ -369,8 +375,8 @@ describe("public newsletter routes", () => {
       "/@ari/newsletters/studio-notes/launch-day",
       "/$username/newsletters/$publicationSlug/$postSlug",
     ],
-  ])("matches %s without the archive head", (path, expectedFullPath) => {
-    const router = getRouter();
+  ])("matches %s without the archive head", async (path, expectedFullPath) => {
+    const router = await getRouter();
     const matches = router.matchRoutes(path);
     const leaf = router.routesById[matches.at(-1)!.routeId];
     const pageHeadMatches = matches.filter(
@@ -431,6 +437,7 @@ describe("public newsletter routes", () => {
       slug: "newsletters",
       url: null,
       system: "newsletter" as const,
+      visibility_source: "auto",
     };
     const chrome = {
       creator: {
@@ -461,6 +468,7 @@ describe("public newsletter routes", () => {
           slug: "about",
           url: null,
           system: null,
+          visibility_source: "auto",
         },
         newsletterPage,
       ],

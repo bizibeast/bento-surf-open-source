@@ -1,3 +1,5 @@
+import { CommunityIdentity } from "@/components/community/CommunityIdentity";
+import { CommunityBrandingEditor } from "@/components/community/CommunityBrandingEditor";
 import { WorkspaceProductComposer } from "@/components/commerce/WorkspaceProductComposer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
@@ -49,6 +51,13 @@ import {
   updateCommunityMember,
 } from "@/lib/community.functions";
 import { micro } from "@/lib/micro-app-ui";
+import type { CommunityChannel } from "@/lib/community-channels";
+import {
+  createCommunityChannel,
+  getCreatorCommunityChannels,
+  getCreatorCommunityFeed,
+  saveCommunityChannel,
+} from "@/lib/community-channels.functions";
 import { publicProductPath, publicProductUrl } from "@/lib/application-urls";
 
 const searchSchema = z.object({
@@ -80,7 +89,10 @@ type CommunityProduct = {
   kind: "paid_community" | "membership";
   status: string;
   sales_count: number;
+  cover_url?: string | null;
+  updated_at?: string;
   settings?: {
+    communityAvatarUrl?: string | null;
     welcomeMessage?: string;
     rules?: string;
     allowMemberPosts?: boolean;
@@ -253,6 +265,7 @@ function CommunityWorkspace() {
                 <Overview data={data} onOpenTab={selectTab} />
               ) : search.tab === "content" ? (
                 <Content
+                  key={data.selected.id}
                   product={data.selected}
                   posts={data.posts}
                   comments={data.comments}
@@ -347,52 +360,47 @@ function CommunityTopbar({
     toast.success("Community link copied");
   };
   return (
-    <section
-      className={`${micro.panel} ${micro.panelPad} flex flex-col gap-4 sm:flex-row sm:items-center`}
-    >
-      <span className={`${micro.iconWellMint} size-12 shrink-0 rounded-[19px]`}>
-        <UsersRound className="size-5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        {products.length > 1 ? (
-          <select
-            value={selected.id}
-            onChange={(event) => onSelect(event.target.value)}
-            className="max-w-full appearance-none bg-transparent pr-8 font-ui-display text-2xl outline-none"
-            aria-label="Select community"
-          >
-            {products.map((product) => (
-              <option key={product.id} value={product.id}>
-                {product.title}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <h2 className="truncate font-ui-display text-2xl">{selected.title}</h2>
-        )}
-        <div className={`mt-1 flex items-center gap-2 ${micro.mutedXs}`}>
+    <CommunityIdentity
+      product={selected}
+      subtitle={
+        <span className="inline-flex items-center gap-2">
           <span
             className={`size-1.5 rounded-full ${selected.status === "published" ? "bg-emerald-500" : "bg-amber-500"}`}
           />
-          {selected.status === "published" ? "Live" : "Draft"} ·{" "}
-          {selected.kind === "membership" ? "Membership" : "Paid community"}
-        </div>
-      </div>
-      <div className="flex gap-2">
-        <button type="button" onClick={() => void copyLink()} className={micro.btnOutline}>
-          <Copy className="size-4" /> Copy link
-        </button>
-        <a
-          href={publicProductPath(creatorUsername, selected.public_slug)}
-          target="_blank"
-          rel="noreferrer"
-          className={`${micro.btnOutline} size-10 !px-0`}
-          aria-label="Open community sales page"
-        >
-          <ExternalLink className="size-4" />
-        </a>
-      </div>
-    </section>
+          {selected.status === "published" ? "Live" : "Draft"}
+        </span>
+      }
+      actions={
+        <>
+          {products.length > 1 && (
+            <select
+              value={selected.id}
+              onChange={(event) => onSelect(event.target.value)}
+              className="w-full min-w-0 max-w-56 rounded-xl border border-border bg-card text-sm text-foreground outline-none sm:w-44"
+              aria-label="Select community"
+            >
+              {products.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.title}
+                </option>
+              ))}
+            </select>
+          )}
+          <button type="button" onClick={() => void copyLink()} className={micro.btnOutline}>
+            <Copy className="size-4" /> Copy link
+          </button>
+          <a
+            href={publicProductPath(creatorUsername, selected.public_slug)}
+            target="_blank"
+            rel="noreferrer"
+            className={`${micro.btnOutline} size-10 !px-0`}
+            aria-label="Open community sales page"
+          >
+            <ExternalLink className="size-4" />
+          </a>
+        </>
+      }
+    />
   );
 }
 
@@ -466,10 +474,10 @@ function Overview({
 
 function Content({
   product,
-  posts,
-  comments,
+  posts: initialPosts,
+  comments: initialComments,
   locked,
-  refresh,
+  refresh: refreshWorkspace,
 }: {
   product: CommunityProduct;
   posts: CommunityPost[];
@@ -477,6 +485,31 @@ function Content({
   locked: boolean;
   refresh: () => Promise<void>;
 }) {
+  const queryClient = useQueryClient();
+  const [selectedChannelId, setSelectedChannelId] = useState<string>();
+  const [channelEditor, setChannelEditor] = useState<"create" | "edit" | null>(null);
+  const channelQuery = useQuery({
+    queryKey: ["community-channels", product.id],
+    queryFn: () => getCreatorCommunityChannels({ data: { productId: product.id } }),
+  });
+  const channels = channelQuery.data ?? [];
+  const channel = channels.find((item) => item.id === selectedChannelId) ?? channels[0];
+  const feed = useQuery({
+    queryKey: ["community-channel-feed", product.id, channel?.id],
+    queryFn: () =>
+      getCreatorCommunityFeed({ data: { productId: product.id, channelId: channel!.id } }),
+    enabled: !!channel,
+  });
+  const posts = channel ? ((feed.data?.posts ?? []) as CommunityPost[]) : initialPosts;
+  const comments = channel ? ((feed.data?.comments ?? []) as CommunityComment[]) : initialComments;
+  const publishingLocked = locked || !channel || !!channel.archived_at;
+  const refresh = async () => {
+    await Promise.all([
+      refreshWorkspace(),
+      queryClient.invalidateQueries({ queryKey: ["community-channels", product.id] }),
+      queryClient.invalidateQueries({ queryKey: ["community-channel-feed", product.id] }),
+    ]);
+  };
   const [body, setBody] = useState("");
   const [pinned, setPinned] = useState(false);
   const [resourceLabel, setResourceLabel] = useState("");
@@ -487,6 +520,7 @@ function Content({
       createCreatorCommunityPost({
         data: {
           productId: product.id,
+          channelId: channel?.id,
           body,
           pinned,
           resources:
@@ -559,21 +593,78 @@ function Content({
   });
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
-      <MicroAppPanel className="h-fit lg:sticky lg:top-28">
+    <div className="space-y-5">
+      <MicroAppPanel>
+        <div className="flex flex-wrap items-center gap-2" aria-label="Community channels">
+          {channels.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={item.id === channel?.id}
+              onClick={() => setSelectedChannelId(item.id)}
+              className={item.id === channel?.id ? micro.btnPrimary : micro.btnSoft}
+            >
+              {item.name}
+              {item.archived_at ? " (archived)" : ""}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setChannelEditor("create")}
+            disabled={locked || channels.length >= 20}
+            className={micro.btnSoft}
+          >
+            <Plus className="size-4" /> New channel
+          </button>
+          <button
+            type="button"
+            onClick={() => setChannelEditor("edit")}
+            disabled={locked || !channel}
+            className={`${micro.btnSoft} sm:ml-auto`}
+          >
+            <Settings2 className="size-4" /> Channel settings
+          </button>
+        </div>
+        {channel?.description && <p className={`mt-3 ${micro.mutedXs}`}>{channel.description}</p>}
+        {channel?.archived_at && (
+          <p className={`mt-3 ${micro.mutedXs}`}>
+            This channel is archived and hidden from members. Restore it in channel settings to
+            publish again.
+          </p>
+        )}
+        {(channelQuery.error || feed.error) && (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            {(channelQuery.error || feed.error)?.message}
+          </p>
+        )}
+      </MicroAppPanel>
+      {channelEditor && (
+        <ChannelEditor
+          key={channelEditor === "edit" ? channel?.id : "new"}
+          productId={product.id}
+          channel={channelEditor === "edit" ? channel : undefined}
+          onClose={() => setChannelEditor(null)}
+          onSaved={async (saved) => {
+            setSelectedChannelId(saved.id);
+            setChannelEditor(null);
+            await refresh();
+          }}
+        />
+      )}
+      <MicroAppPanel>
         <div className="flex items-center gap-3">
           <span className={`${micro.iconWellMint} size-10`}>
             <Send className="size-4" />
           </span>
           <div>
             <h2 className="font-ui-display text-2xl">New update</h2>
-            <p className={micro.mutedXs}>Published to every active member.</p>
+            <p className={micro.mutedXs}>Publish to {channel?.name || "the selected channel"}.</p>
           </div>
         </div>
         <textarea
           value={body}
           onChange={(event) => setBody(event.target.value)}
-          disabled={locked}
+          disabled={publishingLocked}
           placeholder="Share an update, resource, prompt, or announcement…"
           className={`${inputClass} mt-5 min-h-44 resize-y`}
           maxLength={10_000}
@@ -583,7 +674,7 @@ function Content({
             type="checkbox"
             checked={pinned}
             onChange={(event) => setPinned(event.target.checked)}
-            disabled={locked}
+            disabled={publishingLocked}
             className="size-4 accent-current"
           />
           Pin this update to the top
@@ -598,7 +689,7 @@ function Content({
               onChange={(event) => setResourceLabel(event.target.value)}
               placeholder="Resource label"
               maxLength={80}
-              disabled={locked}
+              disabled={publishingLocked}
               className={inputClass}
             />
             <input
@@ -607,7 +698,7 @@ function Content({
               onChange={(event) => setResourceUrl(event.target.value)}
               placeholder="https://…"
               maxLength={2_000}
-              disabled={locked}
+              disabled={publishingLocked}
               className={inputClass}
             />
           </div>
@@ -615,7 +706,7 @@ function Content({
         <button
           type="button"
           onClick={() => publish.mutate()}
-          disabled={locked || !body.trim() || publish.isPending}
+          disabled={publishingLocked || !body.trim() || publish.isPending}
           className={`${micro.btnPrimary} mt-4 w-full`}
         >
           {publish.isPending ? (
@@ -772,12 +863,14 @@ function Content({
                       }
                       placeholder="Reply as the creator…"
                       maxLength={3_000}
-                      disabled={locked}
+                      disabled={publishingLocked}
                       className={`${inputClass} min-w-0 flex-1`}
                     />
                     <button
                       type="submit"
-                      disabled={locked || !commentBodies[post.id]?.trim() || comment.isPending}
+                      disabled={
+                        publishingLocked || !commentBodies[post.id]?.trim() || comment.isPending
+                      }
                       className={`${micro.btnPrimary} size-11 shrink-0 !px-0`}
                       aria-label="Publish reply"
                     >
@@ -793,6 +886,119 @@ function Content({
         </div>
       </MicroAppPanel>
     </div>
+  );
+}
+
+function ChannelEditor({
+  productId,
+  channel,
+  onClose,
+  onSaved,
+}: {
+  productId: string;
+  channel?: CommunityChannel;
+  onClose: () => void;
+  onSaved: (channel: CommunityChannel) => Promise<void>;
+}) {
+  const [name, setName] = useState(channel?.name || "");
+  const [description, setDescription] = useState(channel?.description || "");
+  const [postingMode, setPostingMode] = useState<"members" | "creator">(
+    channel?.posting_mode || "members",
+  );
+  const [archived, setArchived] = useState(!!channel?.archived_at);
+  const save = useMutation({
+    mutationFn: () =>
+      channel
+        ? saveCommunityChannel({
+            data: {
+              productId,
+              channelId: channel.id,
+              name,
+              description,
+              postingMode,
+              archived,
+              expectedUpdatedAt: channel.updated_at,
+            },
+          })
+        : createCommunityChannel({ data: { productId, name, description, postingMode } }),
+    onSuccess: onSaved,
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : "Channel could not be saved"),
+  });
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !save.isPending) onClose();
+      }}
+    >
+      <DialogContent className="max-w-md rounded-[26px] bg-white">
+        <DialogTitle>{channel ? "Channel settings" : "New channel"}</DialogTitle>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            save.mutate();
+          }}
+        >
+          <label className="block text-sm font-medium">
+            Channel name
+            <input
+              autoFocus
+              required
+              maxLength={60}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              className={`${inputClass} mt-1.5`}
+            />
+          </label>
+          <label className="block text-sm font-medium">
+            Description
+            <textarea
+              maxLength={500}
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              className={`${inputClass} mt-1.5 min-h-24`}
+            />
+          </label>
+          <label className="block text-sm font-medium">
+            Who can publish posts?
+            <select
+              value={postingMode}
+              onChange={(event) => setPostingMode(event.target.value as "members" | "creator")}
+              className={`${inputClass} mt-1.5`}
+            >
+              <option value="members">Members and creator</option>
+              <option value="creator">Creator only</option>
+            </select>
+          </label>
+          {channel && (
+            <label className="flex items-start gap-3 text-sm">
+              <input
+                type="checkbox"
+                checked={archived}
+                onChange={(event) => setArchived(event.target.checked)}
+                className="mt-1 size-4"
+              />
+              <span>
+                Archive channel
+                <span className={`mt-1 block ${micro.mutedXs}`}>
+                  Hide from members and stop new posts and comments. Existing content is preserved.
+                </span>
+              </span>
+            </label>
+          )}
+          <button
+            type="submit"
+            disabled={!name.trim() || save.isPending}
+            className={`${micro.btnPrimary} w-full`}
+          >
+            {save.isPending && <LoaderCircle className="size-4 animate-spin" />}
+            {channel ? "Save channel" : "Create channel"}
+          </button>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -1110,11 +1316,14 @@ function CommunitySettings({
   const [allowMemberPosts, setAllowMemberPosts] = useState(
     product.settings?.allowMemberPosts !== false,
   );
+  const savedWelcomeMessage = product.settings?.welcomeMessage || "";
+  const savedRules = product.settings?.rules || "";
+  const savedAllowMemberPosts = product.settings?.allowMemberPosts !== false;
   useEffect(() => {
-    setWelcomeMessage(product.settings?.welcomeMessage || "");
-    setRules(product.settings?.rules || "");
-    setAllowMemberPosts(product.settings?.allowMemberPosts !== false);
-  }, [product]);
+    setWelcomeMessage(savedWelcomeMessage);
+    setRules(savedRules);
+    setAllowMemberPosts(savedAllowMemberPosts);
+  }, [product.id, savedWelcomeMessage, savedRules, savedAllowMemberPosts]);
   const save = useMutation({
     mutationFn: () =>
       saveCommunitySettings({
@@ -1148,77 +1357,84 @@ function CommunitySettings({
 
   return (
     <div className="grid gap-5 lg:grid-cols-[1fr_330px]">
-      <MicroAppPanel>
-        <div className="flex items-center gap-3">
-          <span className={`${micro.iconWellLavender} size-11 rounded-[18px]`}>
-            <Settings2 className="size-5" />
-          </span>
-          <div>
-            <h2 className="font-ui-display text-2xl">Member experience</h2>
-            <p className={micro.mutedXs}>These settings appear inside the private member space.</p>
-          </div>
-        </div>
-        <label className="mt-6 block">
-          <span className="text-sm font-semibold">Welcome message</span>
-          <span className={`mt-1 block ${micro.mutedXs}`}>
-            Set expectations when members first arrive.
-          </span>
-          <textarea
-            value={welcomeMessage}
-            onChange={(event) => setWelcomeMessage(event.target.value)}
-            disabled={locked}
-            maxLength={2_000}
-            className={`${inputClass} mt-3 min-h-28`}
-          />
-        </label>
-        <label className="mt-5 block">
-          <span className="text-sm font-semibold">Community guidelines</span>
-          <span className={`mt-1 block ${micro.mutedXs}`}>
-            Keep this short, warm, and easy to understand.
-          </span>
-          <textarea
-            value={rules}
-            onChange={(event) => setRules(event.target.value)}
-            disabled={locked}
-            maxLength={5_000}
-            className={`${inputClass} mt-3 min-h-36`}
-            placeholder="Be generous, stay on topic, and respect member privacy."
-          />
-        </label>
-        <label
-          className={`mt-5 flex items-center gap-4 border border-black/[0.06] p-4 ${micro.soft}`}
-        >
-          <span className={`${micro.iconWell} size-10`}>
-            <MessageCircle className="size-4" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold">Allow member posts</span>
-            <span className={`mt-1 block leading-5 ${micro.mutedXs}`}>
-              Turn this off for a creator-only announcement feed.
+      <div className="space-y-5">
+        <MicroAppPanel>
+          <CommunityBrandingEditor product={product} locked={locked} onSaved={refresh} />
+        </MicroAppPanel>
+        <MicroAppPanel>
+          <div className="flex items-center gap-3">
+            <span className={`${micro.iconWellLavender} size-11 rounded-[18px]`}>
+              <Settings2 className="size-5" />
             </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={allowMemberPosts}
-            onChange={(event) => setAllowMemberPosts(event.target.checked)}
-            disabled={locked}
-            className="size-5 accent-current"
-          />
-        </label>
-        <button
-          type="button"
-          onClick={() => save.mutate()}
-          disabled={locked || !welcomeMessage.trim() || save.isPending}
-          className={`${micro.btnPrimary} mt-6`}
-        >
-          {save.isPending ? (
-            <LoaderCircle className="size-4 animate-spin" />
-          ) : (
-            <Check className="size-4" />
-          )}
-          Save settings
-        </button>
-      </MicroAppPanel>
+            <div>
+              <h2 className="font-ui-display text-2xl">Member experience</h2>
+              <p className={micro.mutedXs}>
+                These settings appear inside the private member space.
+              </p>
+            </div>
+          </div>
+          <label className="mt-6 block">
+            <span className="text-sm font-semibold">Welcome message</span>
+            <span className={`mt-1 block ${micro.mutedXs}`}>
+              Set expectations when members first arrive.
+            </span>
+            <textarea
+              value={welcomeMessage}
+              onChange={(event) => setWelcomeMessage(event.target.value)}
+              disabled={locked}
+              maxLength={2_000}
+              className={`${inputClass} mt-3 min-h-28`}
+            />
+          </label>
+          <label className="mt-5 block">
+            <span className="text-sm font-semibold">Community guidelines</span>
+            <span className={`mt-1 block ${micro.mutedXs}`}>
+              Keep this short, warm, and easy to understand.
+            </span>
+            <textarea
+              value={rules}
+              onChange={(event) => setRules(event.target.value)}
+              disabled={locked}
+              maxLength={5_000}
+              className={`${inputClass} mt-3 min-h-36`}
+              placeholder="Be generous, stay on topic, and respect member privacy."
+            />
+          </label>
+          <label
+            className={`mt-5 flex items-center gap-4 border border-black/[0.06] p-4 ${micro.soft}`}
+          >
+            <span className={`${micro.iconWell} size-10`}>
+              <MessageCircle className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold">Allow member posts</span>
+              <span className={`mt-1 block leading-5 ${micro.mutedXs}`}>
+                Turn this off for a creator-only announcement feed.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={allowMemberPosts}
+              onChange={(event) => setAllowMemberPosts(event.target.checked)}
+              disabled={locked}
+              className="size-5 accent-current"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => save.mutate()}
+            disabled={locked || !welcomeMessage.trim() || save.isPending}
+            className={`${micro.btnPrimary} mt-6`}
+          >
+            {save.isPending ? (
+              <LoaderCircle className="size-4 animate-spin" />
+            ) : (
+              <Check className="size-4" />
+            )}
+            Save settings
+          </button>
+        </MicroAppPanel>
+      </div>
       <div className="space-y-5">
         <MicroAppPanel>
           <ShieldCheck className="size-5 text-emerald-600" />
@@ -1232,7 +1448,7 @@ function CommunitySettings({
         <MicroAppPanel>
           <h3 className="font-ui-display text-2xl">Product details</h3>
           <p className={`mt-2 ${micro.muted}`}>
-            Price, billing cadence, cover, description, and publication status are managed with the
+            Price, billing cadence, description, and publication status are managed with the
             product.
           </p>
           <button

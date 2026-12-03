@@ -17,6 +17,7 @@ import { nextEmptyGridRow } from "./grid-geometry";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { enforceRequestRateLimit } from "./request-security.server";
 import { parsePublicHttpUrl } from "./safe-url";
+import { communityImageUrlSchema } from "./community-branding";
 import {
   enqueueBookingCancellationEmails,
   enqueueBookingConfirmationEmails,
@@ -68,12 +69,24 @@ import {
   resolveCommerceCheckoutGrowth,
   secondaryCommerceIntakeError,
 } from "./commerce-growth.server";
-import { resolveCommerceGrantByToken } from "./commerce-access.server";
+import { commerceTokenHash, resolveCommerceGrantByToken } from "./commerce-access.server";
+import {
+  communitySessionCookieName,
+  communitySessionMatchesGrant,
+  resolveVerifiedCommunityGrant,
+} from "./community-auth.server";
+import {
+  listCommunityChannels,
+  requireCommunityChannel,
+  assertCommunityChannelWritable,
+} from "./community-channels.server";
+import { cleanupCommunityAvatarObjects } from "./community-avatar-cleanup.server";
 import {
   resolveBundleDeliveryProductIds,
   resolveBundleDigitalDeliveryFiles,
   resolveDigitalDeliveryFiles,
-  verifyDigitalProductAssets,
+  courseLessonAtPosition,
+  verifyCommerceProductAssets,
 } from "./commerce-assets.server";
 import { communityMemberName } from "./community-member";
 import { resolvePublicUsername } from "./username-alias.server";
@@ -85,6 +98,21 @@ import { decryptServerSecret, encryptServerSecret } from "./secret-crypto.server
 
 const uuidSchema = z.string().uuid();
 const pageIdSchema = uuidSchema.nullable().optional();
+// Member uploads may use the same-origin CDN gateway in local environments.
+// Saving still requires an exact current/pending grant pointer in the SQL RPC.
+const communityMemberAvatarUrlSchema = z.union([
+  communityImageUrlSchema,
+  z
+    .string()
+    .trim()
+    .max(2_048)
+    .refine(
+      (value) =>
+        /^\/cdn\/[A-Za-z0-9/_@.~-]+(?:\?[A-Za-z0-9_=&%.,~-]+)?$/.test(value) &&
+        !value.includes(".."),
+      "Use an uploaded community avatar.",
+    ),
+]);
 
 export async function commerceAccessTokenFromConfirmation(
   state: ReturnType<typeof commerceOrderConfirmationState>,
@@ -183,6 +211,16 @@ export const productDraftSchema = z
     noindex: z.boolean().optional(),
   })
   .superRefine((value, context) => {
+    if (
+      value.settings.communityAvatarUrl !== undefined &&
+      !communityImageUrlSchema.safeParse(value.settings.communityAvatarUrl).success
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["settings", "communityAvatarUrl"],
+        message: "Use a public HTTP or HTTPS community image URL.",
+      });
+    }
     if (JSON.stringify(value.settings).length > 100_000) {
       context.addIssue({ code: "custom", message: "Product settings are too large." });
     }
@@ -379,7 +417,18 @@ export const productDraftSchema = z
         }
       });
     }
-  });
+  })
+  .transform((value) =>
+    value.settings.communityAvatarUrl === undefined
+      ? value
+      : {
+          ...value,
+          settings: {
+            ...value.settings,
+            communityAvatarUrl: communityImageUrlSchema.parse(value.settings.communityAvatarUrl),
+          },
+        },
+  );
 
 export function resolveProductNoindex(value: boolean | undefined, existing = true) {
   return value ?? existing;
@@ -610,7 +659,7 @@ function publicAppUrl() {
   return (process.env.VITE_PUBLIC_URL || "http://localhost:8080").replace(/\/$/, "");
 }
 
-function deliveredCourseLesson(row: any) {
+function deliveredCourseLesson(row: any, settings: unknown) {
   const content =
     row?.content && typeof row.content === "object" && !Array.isArray(row.content)
       ? row.content
@@ -624,6 +673,7 @@ function deliveredCourseLesson(row: any) {
     contentType: ["video", "file", "link"].includes(row.content_type) ? row.content_type : "text",
     body: String(content.body || ""),
     url: String(content.url || ""),
+    hasVideo: Boolean(courseLessonAtPosition(settings, row.position)?.video?.key),
     isPreview: Boolean(row.is_preview),
   };
 }
@@ -981,7 +1031,7 @@ export const createCommerceProduct = createServerFn({ method: "POST" })
     ) {
       await requireCreatorStorePaymentSetup(context.userId);
     }
-    await verifyDigitalProductAssets(context.userId, data.product.kind, data.product.settings);
+    await verifyCommerceProductAssets(context.userId, data.product.kind, data.product.settings);
     const db = commerceDb(context.supabase);
     if (data.product.kind === "coaching_call" && data.addToBento) {
       await requireCalendarBlockSetup(db, context.userId);
@@ -1113,7 +1163,7 @@ export async function validateCommerceProductPublication(
   await requireCommerceKind(creatorId, product.kind);
   const reason = commerceProductPublishabilityError(product);
   if (reason) throw new Error(reason);
-  await verifyDigitalProductAssets(creatorId, product.kind, product.settings);
+  await verifyCommerceProductAssets(creatorId, product.kind, product.settings);
   const bundledProducts = await requireCommerceDeliveryIntegrations(product);
 
   const recordingAddonAmount =
@@ -1252,7 +1302,27 @@ export async function validateCommerceProductPublication(
 
 export const updateCommerceProduct = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((input) => z.object({ id: uuidSchema, product: productDraftSchema }).parse(input))
+  .validator((input) =>
+    z
+      .object({
+        id: uuidSchema,
+        product: productDraftSchema,
+        expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+      })
+      .superRefine((value, context) => {
+        if (
+          ["paid_community", "membership"].includes(value.product.kind) &&
+          !value.expectedUpdatedAt
+        ) {
+          context.addIssue({
+            code: "custom",
+            path: ["expectedUpdatedAt"],
+            message: "Reopen the community editor to load its current version before saving.",
+          });
+        }
+      })
+      .parse(input),
+  )
   .handler(async ({ data, context }) => {
     assertGenericCommerceProductMutationAllowed(data.product.kind);
     const db = commerceDb(context.supabase);
@@ -1269,8 +1339,17 @@ export const updateCommerceProduct = createServerFn({ method: "POST" })
     if (current.kind !== data.product.kind) {
       throw new Error("An existing item cannot be changed into a different type.");
     }
+    const versionedCommunity = ["paid_community", "membership"].includes(current.kind);
+    const changedMessage =
+      "This community changed while you were editing. Reopen the editor and try again.";
+    if (
+      versionedCommunity &&
+      new Date(data.expectedUpdatedAt!).getTime() !== new Date(current.updated_at).getTime()
+    ) {
+      throw new Error(changedMessage);
+    }
     await requireCommerceKind(context.userId, current.kind);
-    await verifyDigitalProductAssets(context.userId, data.product.kind, data.product.settings);
+    await verifyCommerceProductAssets(context.userId, data.product.kind, data.product.settings);
     const patch = {
       ...data.product,
       noindex:
@@ -1287,16 +1366,17 @@ export const updateCommerceProduct = createServerFn({ method: "POST" })
         ...patch,
       });
     }
-    const { data: updated, error } = await db
+    let update = db
       .from("commerce_products")
       .update(patch)
       .eq("id", data.id)
-      .eq("creator_id", context.userId)
-      .select("*")
-      .single();
-    if (error || !updated) {
-      throw new Error(error?.message || "Product could not be updated.");
-    }
+      .eq("creator_id", context.userId);
+    // Let PostgreSQL compare the full timestamp, including microseconds and offsets.
+    if (versionedCommunity) update = update.eq("updated_at", data.expectedUpdatedAt);
+    const { data: updated, error } = await update.select("*").maybeSingle();
+    if (error) throw new Error(error.message || "Product could not be updated.");
+    if (!updated)
+      throw new Error(versionedCommunity ? changedMessage : "Product could not be updated.");
     await invalidateCreatorPageCaches(supabaseAdmin, context.userId);
     return updated;
   });
@@ -1694,8 +1774,10 @@ export const getPublicCommerceProduct = createServerFn({ method: "GET" })
         !product.settings?.recordingAddonEnabled ||
         bookingReadiness.fathom,
       lessons: (lessons ?? []).map((lesson: any) => {
-        const delivered = deliveredCourseLesson(lesson);
-        return delivered.isPreview ? delivered : { ...delivered, body: "", url: "" };
+        const delivered = deliveredCourseLesson(lesson, product.settings);
+        return delivered.isPreview
+          ? delivered
+          : { ...delivered, body: "", url: "", hasVideo: false };
       }),
       bundleProducts: publicBundleProducts,
       orderBump,
@@ -2429,45 +2511,69 @@ export const createCommerceCheckout = createServerFn({ method: "POST" })
   });
 
 export const getCommerceAccess = createServerFn({ method: "GET" })
-  .validator((input) => z.object({ token: z.string().min(1).max(200) }).parse(input))
+  .validator((input) =>
+    z.object({ token: z.string().min(1).max(200), channelId: uuidSchema.optional() }).parse(input),
+  )
   .handler(async ({ data }) => {
     await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "commerce-access");
     if (!isPlausibleCommerceAccessToken(data.token)) return null;
     const db = commerceDb(supabaseAdmin);
     const grant = await resolveCommerceGrantByToken(db, data.token);
     if (!grant) return null;
+    // Resolve ownership and verification before querying any member content.
+    const { data: product, error: productError } = await db
+      .from("commerce_products")
+      .select("*")
+      .eq("id", grant.product_id)
+      .eq("creator_id", grant.creator_id)
+      .single();
+    if (productError) throw new Error(productError.message);
+    if (!product) return null;
+    const isCommunity = ["paid_community", "membership"].includes(product.kind);
+    if (isCommunity && !(await communitySessionMatchesGrant(db, grant))) {
+      return { requiresCommunityVerification: true as const };
+    }
+    const communityChannels = isCommunity
+      ? await listCommunityChannels(db, grant.product_id, grant.creator_id)
+      : [];
+    const selectedChannel = isCommunity
+      ? data.channelId
+        ? communityChannels.find((channel) => channel.id === data.channelId)
+        : (communityChannels.find((channel) => channel.name === "General") ?? communityChannels[0])
+      : undefined;
+    if (isCommunity && data.channelId && !selectedChannel)
+      throw new Error("Channel is not available.");
+    let postQuery = db
+      .from("commerce_community_posts")
+      .select(
+        isCommunity
+          ? "id, channel_id, access_grant_id, author_kind, author_name, body, is_pinned, resources, moderation_status, created_at"
+          : "id, author_kind, author_name, body, is_pinned, resources, moderation_status, created_at",
+      )
+      .eq("product_id", grant.product_id)
+      .eq("creator_id", grant.creator_id)
+      .eq("moderation_status", "published");
+    if (selectedChannel) postQuery = postQuery.eq("channel_id", selectedChannel.id);
     const [
-      { data: product, error: productError },
       { data: lessons, error: lessonsError },
       { data: posts, error: postsError },
       { data: bookings, error: bookingsError },
       { data: webinarRegistration, error: webinarRegistrationError },
       { data: progress, error: progressError },
       { data: subscription, error: subscriptionError },
-      { data: comments, error: commentsError },
       { data: communityNotifications, error: communityNotificationsError },
     ] = await Promise.all([
-      db
-        .from("commerce_products")
-        .select("*")
-        .eq("id", grant.product_id)
-        .eq("creator_id", grant.creator_id)
-        .single(),
       db
         .from("commerce_course_lessons")
         .select("*")
         .eq("product_id", grant.product_id)
         .order("position", { ascending: true }),
-      db
-        .from("commerce_community_posts")
-        .select(
-          "id, author_kind, author_name, body, is_pinned, resources, moderation_status, created_at",
-        )
-        .eq("product_id", grant.product_id)
-        .eq("moderation_status", "published")
-        .order("is_pinned", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(100),
+      isCommunity && !selectedChannel
+        ? Promise.resolve({ data: [], error: null })
+        : postQuery
+            .order("is_pinned", { ascending: false })
+            .order("created_at", { ascending: false })
+            .limit(100),
       grant.order_id
         ? db
             .from("commerce_bookings")
@@ -2491,29 +2597,41 @@ export const getCommerceAccess = createServerFn({ method: "GET" })
         )
         .eq("access_grant_id", grant.id)
         .maybeSingle(),
-      db
-        .from("commerce_community_comments")
-        .select("id, post_id, author_kind, author_name, body, moderation_status, created_at")
-        .eq("product_id", grant.product_id)
-        .eq("moderation_status", "published")
-        .order("created_at", { ascending: true })
-        .limit(1_000),
-      db
-        .from("commerce_community_notifications")
-        .select("id, post_id, comment_id, kind, title, body, is_read, created_at")
-        .eq("access_grant_id", grant.id)
-        .order("created_at", { ascending: false })
-        .limit(30),
+      isCommunity && !selectedChannel
+        ? Promise.resolve({ data: [], error: null })
+        : db
+            .from("commerce_community_notifications")
+            .select("id, post_id, comment_id, kind, title, body, is_read, created_at")
+            .eq("access_grant_id", grant.id)
+            .eq("product_id", grant.product_id)
+            .eq("creator_id", grant.creator_id)
+            .order("created_at", { ascending: false })
+            .limit(30),
     ]);
-    if (productError) throw new Error(productError.message);
     if (lessonsError) throw new Error(lessonsError.message);
     if (postsError) throw new Error(postsError.message);
     if (bookingsError) throw new Error(bookingsError.message);
     if (webinarRegistrationError) throw new Error(webinarRegistrationError.message);
     if (progressError) throw new Error(progressError.message);
     if (subscriptionError) throw new Error(subscriptionError.message);
-    if (commentsError) throw new Error(commentsError.message);
     if (communityNotificationsError) throw new Error(communityNotificationsError.message);
+    const visiblePostIds = (posts ?? []).map((post: any) => post.id);
+    let commentQuery = db
+      .from("commerce_community_comments")
+      .select(
+        isCommunity
+          ? "id, post_id, access_grant_id, author_kind, author_name, body, moderation_status, created_at"
+          : "id, post_id, author_kind, author_name, body, moderation_status, created_at",
+      )
+      .eq("product_id", grant.product_id)
+      .eq("creator_id", grant.creator_id)
+      .eq("moderation_status", "published");
+    if (isCommunity) commentQuery = commentQuery.in("post_id", visiblePostIds);
+    const { data: comments, error: commentsError } =
+      !isCommunity || visiblePostIds.length
+        ? await commentQuery.order("created_at", { ascending: true }).limit(1_000)
+        : { data: [], error: null };
+    if (commentsError) throw new Error(commentsError.message);
     const { error: accessTouchError } = await db
       .from("commerce_access_grants")
       .update({ last_accessed_at: new Date().toISOString() })
@@ -2523,11 +2641,63 @@ export const getCommerceAccess = createServerFn({ method: "GET" })
     }
     const { data: creator, error: creatorError } = await db
       .from("profiles")
-      .select("username, display_name, avatar_url, primary_font, secondary_font")
+      .select(
+        "username, display_name, avatar_url, primary_font, secondary_font, theme, accent_color, pattern, pattern_settings",
+      )
       .eq("id", grant.creator_id)
       .single();
     if (creatorError) throw new Error(creatorError.message);
-    const deliveredLessons = (lessons ?? []).map(deliveredCourseLesson);
+    const authorGrantIds = [
+      ...new Set<string>(
+        [...(posts ?? []), ...(comments ?? [])]
+          .filter((row: any) => row.author_kind === "member" && row.access_grant_id)
+          .map((row: any) => row.access_grant_id),
+      ),
+    ];
+    const authors = new Map<string, any>();
+    // GET filters must fit gateway URL limits. Existing feed limits bound this
+    // sequential enrichment to eleven requests of at most one hundred UUIDs.
+    if (isCommunity) {
+      for (let start = 0; start < authorGrantIds.length; start += 100) {
+        const { data: authorGrants, error: authorError } = await db
+          .from("commerce_access_grants")
+          .select("id, member_name, member_avatar_url")
+          .eq("product_id", grant.product_id)
+          .eq("creator_id", grant.creator_id)
+          .in("id", authorGrantIds.slice(start, start + 100));
+        if (authorError) throw new Error(authorError.message);
+        for (const author of authorGrants ?? []) authors.set(author.id, author);
+      }
+    }
+    const memberContent = (row: any) => {
+      const { access_grant_id: authorGrantId, ...content } = row;
+      const author = authors.get(authorGrantId);
+      return {
+        ...content,
+        ...(row.author_kind === "member" && author?.member_name?.trim()
+          ? { author_name: author.member_name.trim().slice(0, 120) }
+          : {}),
+        author_avatar_url:
+          row.author_kind === "creator"
+            ? (creator.avatar_url ?? null)
+            : (author?.member_avatar_url ?? null),
+      };
+    };
+    const visiblePosts = new Set(visiblePostIds);
+    const visibleComments = new Set((comments ?? []).map((comment: any) => comment.id));
+    const visibleNotifications = (communityNotifications ?? []).flatMap((notification: any) => {
+      if (notification.post_id && !visiblePosts.has(notification.post_id)) return [];
+      if (notification.comment_id && !visibleComments.has(notification.comment_id)) return [];
+      if (!notification.post_id && !notification.comment_id) {
+        return notification.kind === "moderation"
+          ? [{ ...notification, title: "Community moderation update", body: "" }]
+          : [];
+      }
+      return [notification];
+    });
+    const deliveredLessons = (lessons ?? []).map((row: any) =>
+      deliveredCourseLesson(row, product.settings),
+    );
     const bundleProductIds =
       product.kind === "bundle"
         ? resolveBundleDeliveryProductIds(grant.delivery_snapshot, product.settings)
@@ -2567,7 +2737,7 @@ export const getCommerceAccess = createServerFn({ method: "GET" })
         if (!included) return [];
         const productLessons = (includedLessons ?? [])
           .filter((item: any) => item.product_id === productId)
-          .map(deliveredCourseLesson);
+          .map((row: any) => deliveredCourseLesson(row, included.settings));
         const settings =
           included.kind === "digital_product"
             ? {
@@ -2603,18 +2773,34 @@ export const getCommerceAccess = createServerFn({ method: "GET" })
             }
           : product;
     return {
-      grant,
+      grant: isCommunity
+        ? {
+            id: grant.id,
+            product_id: grant.product_id,
+            creator_id: grant.creator_id,
+            buyer_email: grant.buyer_email,
+            status: grant.status,
+            expires_at: grant.expires_at,
+            member_name: grant.member_name,
+            member_avatar_url: grant.member_avatar_url ?? null,
+            community_role: grant.community_role,
+            community_notifications_enabled: grant.community_notifications_enabled,
+            community_last_read_at: grant.community_last_read_at,
+          }
+        : grant,
       product: deliveredProduct,
       bundleProducts,
       creator,
       lessons: deliveredLessons,
       progress: progress ?? [],
-      posts: posts ?? [],
+      posts: isCommunity ? (posts ?? []).map(memberContent) : (posts ?? []),
       bookings: bookings ?? [],
       webinarRegistration: webinarRegistration ?? null,
       subscription: subscription ?? null,
-      comments: comments ?? [],
-      communityNotifications: communityNotifications ?? [],
+      comments: isCommunity ? (comments ?? []).map(memberContent) : (comments ?? []),
+      communityNotifications: isCommunity ? visibleNotifications : (communityNotifications ?? []),
+      communityChannels,
+      selectedCommunityChannelId: selectedChannel?.id ?? null,
       serverNow: new Date().toISOString(),
     };
   });
@@ -2933,6 +3119,7 @@ export const createCommerceCommunityPost = createServerFn({ method: "POST" })
       .object({
         token: z.string().min(20).max(200),
         name: z.string().trim().max(120).optional(),
+        channelId: uuidSchema.optional(),
         body: z.string().trim().min(1).max(10_000),
       })
       .parse(input),
@@ -2940,7 +3127,7 @@ export const createCommerceCommunityPost = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "commerce-community-post");
     const db = commerceDb(supabaseAdmin);
-    const grant = await resolveCommerceGrantByToken(db, data.token);
+    const grant = await resolveVerifiedCommunityGrant(db, data.token);
     if (!grant) {
       throw new Error("This access link is not active.");
     }
@@ -2948,16 +3135,27 @@ export const createCommerceCommunityPost = createServerFn({ method: "POST" })
       .from("commerce_products")
       .select("id, creator_id, kind, settings")
       .eq("id", grant.product_id)
+      .eq("creator_id", grant.creator_id)
       .in("kind", ["paid_community", "membership"])
       .single();
     if (productError || !product) throw new Error("This product does not include a community.");
     if (product.settings?.allowMemberPosts === false) {
       throw new Error("Only the creator can publish in this community.");
     }
+    const channel = await requireCommunityChannel(db, {
+      productId: product.id,
+      creatorId: grant.creator_id,
+      channelId: data.channelId,
+    });
+    assertCommunityChannelWritable(channel, {
+      member: true,
+      allowMemberPosts: product.settings?.allowMemberPosts !== false,
+    });
     const { data: post, error: postError } = await db
       .from("commerce_community_posts")
       .insert({
         product_id: product.id,
+        channel_id: channel.id,
         creator_id: product.creator_id,
         access_grant_id: grant.id,
         author_kind: "member",
@@ -2965,11 +3163,11 @@ export const createCommerceCommunityPost = createServerFn({ method: "POST" })
         body: data.body,
       })
       .select(
-        "id, author_kind, author_name, body, is_pinned, resources, moderation_status, created_at",
+        "id, channel_id, author_kind, author_name, body, is_pinned, resources, moderation_status, created_at",
       )
       .single();
     if (postError) throw new Error(postError.message);
-    return post;
+    return { ...post, author_avatar_url: grant.member_avatar_url ?? null };
   });
 
 export const createCommerceCommunityComment = createServerFn({ method: "POST" })
@@ -2985,24 +3183,32 @@ export const createCommerceCommunityComment = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "commerce-community-comment");
     const db = commerceDb(supabaseAdmin);
-    const grant = await resolveCommerceGrantByToken(db, data.token);
+    const grant = await resolveVerifiedCommunityGrant(db, data.token);
     if (!grant) throw new Error("This access link is not active.");
     const { data: product, error: productError } = await db
       .from("commerce_products")
       .select("id, creator_id, kind")
       .eq("id", grant.product_id)
+      .eq("creator_id", grant.creator_id)
       .in("kind", ["paid_community", "membership"])
       .single();
     if (productError || !product) throw new Error("This product does not include a community.");
     const { data: parentPost, error: postError } = await db
       .from("commerce_community_posts")
-      .select("id, access_grant_id, author_name")
+      .select("id, channel_id, access_grant_id, author_name")
       .eq("id", data.postId)
       .eq("product_id", product.id)
+      .eq("creator_id", grant.creator_id)
       .eq("moderation_status", "published")
       .maybeSingle();
     if (postError) throw new Error(postError.message);
     if (!parentPost) throw new Error("This post is no longer available.");
+    if (!parentPost.channel_id) throw new Error("Channel is not available.");
+    await requireCommunityChannel(db, {
+      productId: product.id,
+      creatorId: grant.creator_id,
+      channelId: parentPost.channel_id,
+    });
     const authorName = communityMemberName(grant);
     const { data: comment, error } = await db
       .from("commerce_community_comments")
@@ -3036,7 +3242,11 @@ export const createCommerceCommunityComment = createServerFn({ method: "POST" })
         console.error("[commerce] community comment notification was deferred", notificationError);
       }
     }
-    return comment;
+    return {
+      ...comment,
+      channel_id: parentPost.channel_id,
+      author_avatar_url: grant.member_avatar_url ?? null,
+    };
   });
 
 export const moderateCommerceCommunityContent = createServerFn({ method: "POST" })
@@ -3053,7 +3263,7 @@ export const moderateCommerceCommunityContent = createServerFn({ method: "POST" 
   .handler(async ({ data }) => {
     await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "commerce-community-moderation");
     const db = commerceDb(supabaseAdmin);
-    const grant = await resolveCommerceGrantByToken(
+    const grant = await resolveVerifiedCommunityGrant(
       db,
       data.token,
       "id, product_id, creator_id, community_role",
@@ -3065,7 +3275,11 @@ export const moderateCommerceCommunityContent = createServerFn({ method: "POST" 
     const table = data.kind === "post" ? "commerce_community_posts" : "commerce_community_comments";
     const { data: content, error: contentError } = await db
       .from(table)
-      .select("id, access_grant_id, author_kind, body")
+      .select(
+        data.kind === "post"
+          ? "id, channel_id, access_grant_id, author_kind, body"
+          : "id, post_id, access_grant_id, author_kind, body",
+      )
       .eq("id", data.contentId)
       .eq("product_id", grant.product_id)
       .eq("creator_id", grant.creator_id)
@@ -3074,6 +3288,26 @@ export const moderateCommerceCommunityContent = createServerFn({ method: "POST" 
     if (!content || content.author_kind !== "member") {
       throw new Error(`${data.kind === "post" ? "Post" : "Comment"} is not available.`);
     }
+    let channelId = content.channel_id;
+    if (data.kind === "comment") {
+      const { data: parent, error: parentError } = await db
+        .from("commerce_community_posts")
+        .select("id, channel_id")
+        .eq("id", content.post_id)
+        .eq("product_id", grant.product_id)
+        .eq("creator_id", grant.creator_id)
+        .eq("moderation_status", "published")
+        .maybeSingle();
+      if (parentError) throw new Error(parentError.message);
+      if (!parent) throw new Error("This post is no longer available.");
+      channelId = parent.channel_id;
+    }
+    if (!channelId) throw new Error("Channel is not available.");
+    await requireCommunityChannel(db, {
+      productId: grant.product_id,
+      creatorId: grant.creator_id,
+      channelId,
+    });
     const { data: updated, error } = await db
       .from(table)
       .update({
@@ -3121,26 +3355,43 @@ export const saveCommerceCommunityPreferences = createServerFn({ method: "POST" 
         token: z.string().min(20).max(200),
         displayName: z.string().trim().min(1).max(120),
         notificationsEnabled: z.boolean(),
+        avatarUrl: communityMemberAvatarUrlSchema.optional(),
       })
       .parse(input),
   )
   .handler(async ({ data }) => {
     await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "commerce-community-preferences");
     const db = commerceDb(supabaseAdmin);
-    const grant = await resolveCommerceGrantByToken(db, data.token, "id, product_id");
+    const grant = await resolveVerifiedCommunityGrant(db, data.token, "id, product_id");
     if (!grant) throw new Error("This access link is not active.");
-    const { data: updated, error } = await db
-      .from("commerce_access_grants")
-      .update({
-        member_name: data.displayName,
-        community_notifications_enabled: data.notificationsEnabled,
-      })
-      .eq("id", grant.id)
-      .select("id, member_name, community_notifications_enabled")
-      .maybeSingle();
+    const { getCookie } = await import("@tanstack/react-start/server");
+    const sessionToken = getCookie(communitySessionCookieName(grant.id));
+    if (!sessionToken) throw new Error("This access link is not active.");
+    const { data: updated, error } = await db.rpc("save_commerce_community_preferences", {
+      p_grant_id: grant.id,
+      p_email: grant.buyer_email,
+      p_session_token_hash: await commerceTokenHash(sessionToken),
+      p_display_name: data.displayName,
+      p_notifications_enabled: data.notificationsEnabled,
+      p_avatar_url: data.avatarUrl ?? null,
+      p_update_avatar: data.avatarUrl !== undefined,
+    });
     if (error) throw new Error(error.message);
-    if (!updated) throw new Error("Member preferences could not be saved.");
-    return updated;
+    if (!updated?.saved) {
+      if (updated?.avatarDenied) throw new Error("Upload this avatar before saving your profile.");
+      throw new Error("This access link is not active.");
+    }
+    await cleanupCommunityAvatarObjects({
+      keys: updated.cleanupKeys ?? [],
+      creatorId: grant.creator_id,
+      env: globalThis.__env__,
+    });
+    return {
+      id: grant.id,
+      member_name: updated.member_name,
+      member_avatar_url: updated.member_avatar_url,
+      community_notifications_enabled: updated.community_notifications_enabled,
+    };
   });
 
 export const markCommerceCommunityNotificationsRead = createServerFn({ method: "POST" })
@@ -3152,7 +3403,7 @@ export const markCommerceCommunityNotificationsRead = createServerFn({ method: "
   .handler(async ({ data }) => {
     await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "commerce-community-notifications");
     const db = commerceDb(supabaseAdmin);
-    const grant = await resolveCommerceGrantByToken(db, data.token, "id");
+    const grant = await resolveVerifiedCommunityGrant(db, data.token, "id");
     if (!grant) throw new Error("This access link is not active.");
     if (!data.notificationIds.length) return { marked: 0 };
     const { data: updated, error } = await db

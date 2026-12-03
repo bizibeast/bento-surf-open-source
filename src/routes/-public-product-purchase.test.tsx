@@ -141,6 +141,32 @@ afterEach(() => {
 });
 
 describe("rendered public product purchase", () => {
+  it.each(["paid_community", "membership"])(
+    "shows the public %s identity with checkout and Link styling",
+    (kind) => {
+      const data = productData();
+      Object.assign(data.product, {
+        kind,
+        cover_url: "https://cdn.example.com/community-cover.jpg",
+        settings: { communityAvatarUrl: "https://cdn.example.com/community-avatar.jpg" },
+      });
+      mocks.loaderData = data;
+      const { container } = mount();
+      expect(
+        screen.getByRole("img", { name: `${data.product.title} profile picture` }),
+      ).toHaveAttribute("src", "https://cdn.example.com/community-avatar.jpg");
+      expect(screen.getByRole("img", { name: `${data.product.title} cover` })).toHaveAttribute(
+        "src",
+        "https://cdn.example.com/community-cover.jpg",
+      );
+      expect(screen.getByRole("heading", { level: 1, name: data.product.title })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Buy course" })).toBeVisible();
+      expect(container.querySelector("[data-product-website]")).toHaveAttribute(
+        "data-theme",
+        "dark",
+      );
+    },
+  );
   it("inherits the creator's current dark Link palette and fonts instead of stale standalone website overrides", () => {
     const { container } = mount();
     const root = container.querySelector<HTMLElement>("[data-product-website]")!;

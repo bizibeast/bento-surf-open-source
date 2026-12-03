@@ -37,8 +37,10 @@ export function resendMinIntervalMs(raw = process.env.RESEND_MIN_INTERVAL_MS) {
 }
 
 export function compareEmailDeliveryPriority(
-  left: { category: string },
-  right: { category: string },
+  left: { category: string; event_type?: string },
+  right: { category: string; event_type?: string },
 ) {
-  return Number(left.category !== "transactional") - Number(right.category !== "transactional");
+  const priority = (row: typeof left) =>
+    row.event_type === "community_email_otp" ? 0 : row.category === "transactional" ? 1 : 2;
+  return priority(left) - priority(right);
 }

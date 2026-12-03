@@ -28,6 +28,8 @@ import {
   parseRetryAfterSeconds,
   socialRetryDelaySeconds,
   SOCIAL_PROVIDER_DEFINITIONS,
+  schedulerMediaSchema,
+  validatePostForProviders,
   parseSchedulerMediaSetting,
   instagramReelAudioFor,
   instagramCatalogAudioFor,
@@ -85,7 +87,7 @@ export type SocialPublishMessage = {
   idempotencyKey: string;
 };
 
-type PublishResult = { id: string; url?: string; pending?: boolean };
+type PublishResult = { id: string; url?: string; pending?: boolean; incomplete?: string };
 
 export type RedditCommunity = {
   name: string;
@@ -105,7 +107,36 @@ import {
 import { withSocialTokenRefresh } from "./social-token-refresh.server";
 export { ProviderError } from "./social-provider-error";
 
-export async function providerJson(url: string, init: RequestInit, provider: SocialProvider) {
+function unconfirmedPublication(provider: SocialProvider) {
+  return new ProviderError(
+    `${SOCIAL_PROVIDER_DEFINITIONS[provider].name} did not confirm the complete post. Check the platform before retrying to avoid a duplicate.`,
+    "outcome_unknown",
+    false,
+  );
+}
+
+function publicationId(value: unknown, provider: SocialProvider): string {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim())
+    throw unconfirmedPublication(provider);
+  return value;
+}
+
+function mediaReceiptId(value: unknown, provider: SocialProvider): string {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim())
+    throw new ProviderError(
+      `${SOCIAL_PROVIDER_DEFINITIONS[provider].name} did not confirm the media upload.`,
+      "invalid_response",
+      false,
+    );
+  return value;
+}
+
+export async function providerJson(
+  url: string,
+  init: RequestInit,
+  provider: SocialProvider,
+  publication = false,
+) {
   if (
     provider === "twitter" &&
     init.method === "POST" &&
@@ -119,17 +150,36 @@ export async function providerJson(url: string, init: RequestInit, provider: Soc
       throw error;
     }
   }
-  const response = await fetch(url, {
-    ...init,
-    signal: init.signal ?? AbortSignal.timeout(120_000),
-  });
-  const text = await response.text();
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(url, {
+      ...init,
+      signal: init.signal ?? AbortSignal.timeout(120_000),
+    });
+    text = await response.text();
+  } catch (error) {
+    if (publication) throw unconfirmedPublication(provider);
+    throw error;
+  }
+  if (publication && (response.status === 408 || response.status >= 500))
+    throw unconfirmedPublication(provider);
   let data: any = {};
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
+    if (publication && response.ok) throw unconfirmedPublication(provider);
     data = { raw: text.slice(0, 500) };
   }
+  if (
+    publication &&
+    response.ok &&
+    (!data ||
+      typeof data !== "object" ||
+      Array.isArray(data) ||
+      (Array.isArray(data.errors) && data.errors.length > 0))
+  )
+    throw unconfirmedPublication(provider);
   const providerErrorCode = data.error?.code;
   const providerReportedError = Boolean(data.error) && !["ok", "0", 0].includes(providerErrorCode);
   if (!response.ok || providerReportedError) {
@@ -219,9 +269,7 @@ async function publishThreads(
     },
     "threads",
   );
-  const containerId = String(created.data.id || "");
-  if (!containerId)
-    throw new ProviderError("Threads did not create the post.", "invalid_response", false);
+  const containerId = mediaReceiptId(created.data.id, "threads");
   return { id: containerId, pending: true };
 }
 
@@ -248,7 +296,7 @@ async function finishThreads(userId: string, containerId: string, token: string)
       false,
     );
   }
-  if (status && status !== "FINISHED") {
+  if (status !== "FINISHED") {
     return { id: containerId, pending: true };
   }
   const published = await providerJson(
@@ -259,8 +307,9 @@ async function finishThreads(userId: string, containerId: string, token: string)
       body: new URLSearchParams({ access_token: token, creation_id: containerId }),
     },
     "threads",
+    true,
   );
-  return { id: String(published.data.id || "") };
+  return { id: publicationId(published.data.id, "threads") };
 }
 
 export function buildInstagramMediaParams(
@@ -344,14 +393,12 @@ async function publishInstagram(
       },
       "instagram",
     );
-    const containerId = String(created.data.id || "");
-    if (!containerId)
-      throw new ProviderError("Instagram did not create the post.", "invalid_response", false);
+    const containerId = mediaReceiptId(created.data.id, "instagram");
     return { id: containerId, pending: true };
   }
 
   const childIds: string[] = [];
-  for (const item of media.slice(0, 10)) {
+  for (const item of media) {
     const childParams = new URLSearchParams({
       access_token: token,
       is_carousel_item: "true",
@@ -371,14 +418,7 @@ async function publishInstagram(
       },
       "instagram",
     );
-    const childId = String(child.data.id || "");
-    if (!childId) {
-      throw new ProviderError(
-        "Instagram did not create a carousel item.",
-        "invalid_response",
-        false,
-      );
-    }
+    const childId = mediaReceiptId(child.data.id, "instagram");
     childIds.push(childId);
   }
 
@@ -396,9 +436,7 @@ async function publishInstagram(
     },
     "instagram",
   );
-  const containerId = String(created.data.id || "");
-  if (!containerId)
-    throw new ProviderError("Instagram did not create the carousel.", "invalid_response", false);
+  const containerId = mediaReceiptId(created.data.id, "instagram");
   return { id: containerId, pending: true };
 }
 
@@ -432,7 +470,7 @@ async function finishInstagram(
       false,
     );
   }
-  if (status && status !== "FINISHED") {
+  if (status !== "FINISHED") {
     return { id: containerId, pending: true };
   }
   const published = await providerJson(
@@ -443,8 +481,25 @@ async function finishInstagram(
       body: new URLSearchParams({ access_token: token, creation_id: containerId }),
     },
     "instagram",
+    true,
   );
-  return { id: String(published.data.id || "") };
+  const id = publicationId(published.data.id, "instagram");
+  // Instagram can publish successfully while dropping the caption or tags.
+  // Keep its real media ID, but never report that partial result as complete.
+  const issue = published.data.config_issue || published.data.caption_add_on_attachment_status;
+  return {
+    id,
+    ...(issue
+      ? {
+          incomplete:
+            issue === "CAPTION_NOT_ATTACHED"
+              ? "Instagram published the media without its caption. Edit the existing post in Instagram; do not repost it automatically."
+              : issue === "USER_TAGGING_FAILURE"
+                ? "Instagram published the media without its user tags. Review the existing post in Instagram before taking further action."
+                : "Instagram published the media with a missing caption add-on or other requested content. Review the existing post in Instagram before taking further action.",
+        }
+      : {}),
+  };
 }
 
 async function publishFacebook(
@@ -467,8 +522,9 @@ async function publishFacebook(
       body: params,
     },
     "facebook",
+    true,
   );
-  const id = String(result.data.post_id || result.data.id || "");
+  const id = publicationId(result.data.post_id || result.data.id, "facebook");
   return { id, url: id ? `https://www.facebook.com/${id.replace("_", "/posts/")}` : undefined };
 }
 
@@ -536,8 +592,9 @@ export async function publishLinkedIn(
               }),
             },
             "linkedin",
+            true,
           );
-          return { id: response.headers.get("x-restli-id") || String(data.id || "") };
+          return { id: publicationId(response.headers.get("x-restli-id") || data.id, "linkedin") };
         },
       ],
       sequenceCheckpoint(target),
@@ -627,8 +684,9 @@ export async function publishLinkedIn(
       }),
     },
     "linkedin",
+    true,
   );
-  const id = response.headers.get("x-restli-id") || String(data.id || "");
+  const id = publicationId(response.headers.get("x-restli-id") || data.id, "linkedin");
   return {
     id,
     url: id ? `https://www.linkedin.com/feed/update/${encodeURIComponent(id)}` : undefined,
@@ -1028,7 +1086,12 @@ async function waitForXMediaProcessing(token: string, mediaId: string) {
       );
     }
     const info = data.data?.processing_info || data.processing_info;
-    if (!info) return;
+    if (!info || !info.state)
+      throw new ProviderError(
+        "X has not confirmed that the media finished processing. Bento will retry before publishing.",
+        "media_processing_unconfirmed",
+        true,
+      );
     const state = String(info.state || "");
     if (state === "succeeded") return;
     if (state === "failed") {
@@ -1068,8 +1131,7 @@ async function uploadXMediaSimple(
       filename: item.name || (category === "tweet_gif" ? "media.gif" : "media.jpg"),
     },
   );
-  const mediaId = String(data.data?.id || data.id || data.media_id_string || "");
-  if (!mediaId) throw new ProviderError("X did not return a media ID.", "invalid_response", false);
+  const mediaId = mediaReceiptId(data.data?.id || data.id || data.media_id_string, "twitter");
   const processing = data.data?.processing_info || data.processing_info;
   if (processing) await waitForXMediaProcessing(token, mediaId);
   return mediaId;
@@ -1109,9 +1171,7 @@ export async function uploadXMediaChunked(
       },
       "twitter",
     );
-    const mediaId = String(init.data?.id || init.id || init.media_id_string || "");
-    if (!mediaId)
-      throw new ProviderError("X did not open a media upload.", "invalid_response", false);
+    const mediaId = mediaReceiptId(init.data?.id || init.id || init.media_id_string, "twitter");
 
     let segmentIndex = 0;
     for await (const chunk of providerMediaChunks(
@@ -1239,6 +1299,7 @@ async function publishXArticle(
       `https://api.x.com/2/articles/${articleId}/publish`,
       { method: "POST", headers: { Authorization: `Bearer ${token}` } },
       "twitter",
+      true,
     );
     const id = String(published.data.data?.post_id || "");
     if (!/^\d{1,19}$/.test(id)) throw new Error("X did not confirm the Article post ID.");
@@ -1282,8 +1343,9 @@ export async function publishX(
               }),
             },
             "twitter",
+            true,
           );
-          return { id: String(data.data?.id || data.id || "") };
+          return { id: publicationId(data.data?.id || data.id, "twitter") };
         }),
       ],
       sequenceCheckpoint(target),
@@ -1386,8 +1448,9 @@ export async function publishX(
       body: JSON.stringify(payload),
     },
     "twitter",
+    true,
   );
-  const id = String(result.data.data?.id || result.data.id || "");
+  const id = publicationId(result.data.data?.id || result.data.id, "twitter");
   return { id, url: id ? `https://x.com/i/web/status/${id}` : undefined };
 }
 
@@ -1426,6 +1489,7 @@ async function publishReddit(
       body: new URLSearchParams(fields),
     },
     "reddit",
+    true,
   );
   const errors = result.data.json?.errors;
   if (Array.isArray(errors) && errors.length > 0) {
@@ -1436,10 +1500,9 @@ async function publishReddit(
       false,
     );
   }
-  const id = String(result.data.json?.data?.id || result.data.json?.data?.name || "");
+  const id = publicationId(result.data.json?.data?.id || result.data.json?.data?.name, "reddit");
   const rawUrl = String(result.data.json?.data?.url || "");
   const url = rawUrl.startsWith("/") ? `https://www.reddit.com${rawUrl}` : rawUrl || undefined;
-  if (!id) throw new ProviderError("Reddit did not return a post ID.", "invalid_response", false);
   return { id, url };
 }
 
@@ -1450,7 +1513,15 @@ async function setYouTubeThumbnail(
   format: YouTubePostFormat,
 ) {
   const thumbnail = parseSchedulerMediaSetting(settings.thumbnail);
-  if (!thumbnail?.url) return;
+  if (!thumbnail) {
+    if (settings.thumbnail != null)
+      throw new ProviderError(
+        "YouTube thumbnail is invalid. Upload it again before publishing.",
+        "invalid_content",
+        false,
+      );
+    return;
+  }
   let downloaded: Awaited<ReturnType<typeof downloadProviderMedia>>;
   try {
     downloaded = await downloadProviderMedia(thumbnail.url, {
@@ -1494,6 +1565,24 @@ async function setYouTubeThumbnail(
       uploaded.status,
     );
   }
+  const receipt = (await uploaded.json().catch(() => null)) as {
+    items?: Record<string, { url?: unknown }>[];
+  } | null;
+  if (
+    !Array.isArray(receipt?.items) ||
+    !receipt.items.some(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        Object.values(item).some((size) => size && typeof size.url === "string" && size.url.trim()),
+    )
+  ) {
+    throw new ProviderError(
+      "YouTube accepted the video but did not confirm its custom thumbnail. Bento will retry the thumbnail on the same video.",
+      "thumbnail_unconfirmed",
+      true,
+    );
+  }
 }
 
 export async function publishYouTube(
@@ -1510,6 +1599,10 @@ export async function publishYouTube(
     await setYouTubeThumbnail(token, existingId, settings, format);
     return { id: existingId, url: youtubePublishedUrl(existingId, format) };
   }
+  const contentError = validatePostForProviders(body, media, ["youtube"], title, {
+    youtube: settings,
+  }).youtube;
+  if (contentError) throw new ProviderError(contentError, "invalid_content", false);
   const video = media.find((item) => item.mimeType.startsWith("video/"));
   if (!video) throw new ProviderError("YouTube needs a video.", "video_required", false);
   const requestedPrivacy = String(settings.youtubePrivacy || "private");
@@ -1551,7 +1644,7 @@ export async function publishYouTube(
   };
   const finish = async (response: Response) => {
     const result = (await response.json().catch(() => null)) as { id?: string } | null;
-    const id = String(result?.id || "");
+    const id = typeof result?.id === "string" ? result.id.trim() : "";
     if (!id)
       throw new ProviderError(
         "YouTube has not confirmed the completed video. Bento will check again.",
@@ -1639,7 +1732,7 @@ export async function publishYouTube(
           },
           body: JSON.stringify({
             snippet: {
-              title: title.trim() || description.slice(0, 100) || "Untitled video",
+              title: title.trim(),
               description,
               categoryId: "22",
             },
@@ -1717,6 +1810,12 @@ export async function publishYouTube(
         continue;
       }
       if (!uploaded.ok) throw rejectUpload(uploaded);
+      if (end !== total)
+        throw new ProviderError(
+          "YouTube reported completion before the whole video was uploaded. Check the video in YouTube Studio before retrying.",
+          "upload_completion_unconfirmed",
+          false,
+        );
       return await finish(uploaded);
     }
     throw new ProviderError(
@@ -1914,8 +2013,9 @@ export async function publishTikTok(
       ),
     },
     "tiktok",
+    true,
   );
-  const id = String(result.data.data?.publish_id || "");
+  const id = publicationId(result.data.data?.publish_id, "tiktok");
   return { id, pending: true };
 }
 
@@ -2225,11 +2325,47 @@ async function publish(
   post: any,
   target: any,
 ): Promise<PublishResult> {
+  // Saved drafts and legacy queue entries must pass the same content checks as
+  // the composer before any upload or publication can omit part of the post.
+  if (
+    typeof post.body !== "string" ||
+    !Array.isArray(post.media) ||
+    post.media.some((item: unknown) => !schedulerMediaSchema.safeParse(item).success)
+  )
+    throw new ProviderError(
+      "This post contains invalid text or media. Edit it before publishing.",
+      "invalid_content",
+      false,
+    );
+  let media = post.media as SchedulerMedia[];
+  let settings = target.provider_settings || {};
+  if (
+    typeof settings !== "object" ||
+    Array.isArray(settings) ||
+    ["bodyOverride", "titleOverride", "description"].some(
+      (key) => settings[key] != null && typeof settings[key] !== "string",
+    )
+  )
+    throw new ProviderError(
+      "This post contains invalid platform text. Edit it before publishing.",
+      "invalid_content",
+      false,
+    );
+  const copy = targetPostCopy(post, settings);
+  const contentError = validatePostForProviders(
+    copy.body,
+    media,
+    [provider],
+    copy.title || "",
+    { [provider]: settings },
+    undefined,
+    tiktokDirectPostAudited(),
+    "delivery",
+  )[provider];
+  if (contentError) throw new ProviderError(contentError, "invalid_content", false);
   if (socialProviderUsesMock(provider)) {
     return { id: `staging-${target.id}` };
   }
-  let media = (Array.isArray(post.media) ? post.media : []) as SchedulerMedia[];
-  let settings = target.provider_settings || {};
   if (provider === "instagram" && settings.reelAudio != null) {
     const reelAudio = instagramReelAudioFor(media, settings.reelAudio);
     if (!reelAudio)
@@ -2438,8 +2574,17 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
       : await withProviderBudgetWorkspace(target.connection.user_id, () =>
           publish(target.provider, target.connection, target.post, target),
         );
+    // Only YouTube can safely resume without a post ID: its durable upload
+    // session is the receipt until Google finishes the last chunk.
+    if (!(result.pending && target.provider === "youtube" && target.upload_session_url))
+      publicationId(result.id, target.provider);
+    // Keep an accepted receipt even if the following database write fails.
+    if (result.id) target.remote_post_id = result.id;
+    if (result.url) target.remote_post_url = result.url;
+    if (result.incomplete)
+      throw new ProviderError(result.incomplete, "published_incomplete", false);
     if (result.pending) {
-      await db
+      const saved = await db
         .from("social_post_targets")
         .update({
           status: "processing",
@@ -2454,7 +2599,11 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
           last_error_code: null,
           last_error_message: null,
         })
-        .eq("id", target.id);
+        .eq("id", target.id)
+        .eq("idempotency_key", message.idempotencyKey)
+        .select("id")
+        .maybeSingle();
+      if (saved.error || !saved.data) throw unconfirmedPublication(target.provider);
       await db.from("social_publish_attempts").insert({
         target_id: target.id,
         attempt,
@@ -2464,7 +2613,7 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
       return;
     }
     const publishedAt = new Date().toISOString();
-    await db
+    const saved = await db
       .from("social_post_targets")
       .update({
         status: "published",
@@ -2476,7 +2625,11 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
         last_error_code: null,
         last_error_message: null,
       })
-      .eq("id", target.id);
+      .eq("id", target.id)
+      .eq("idempotency_key", message.idempotencyKey)
+      .select("id")
+      .maybeSingle();
+    if (saved.error || !saved.data) throw unconfirmedPublication(target.provider);
     try {
       await activateScheduledInstagramAutoDm({
         ...target,
@@ -2550,28 +2703,26 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
       }
     }
 
-    if (
-      providerError.code === "outcome_unknown" ||
-      providerError.code === "upload_session_expired" ||
-      timedOut
-    ) {
+    const requiresReview = [
+      "upload_session_expired",
+      "upload_completion_unconfirmed",
+      "published_incomplete",
+    ].includes(providerError.code);
+    if (providerError.code === "outcome_unknown" || requiresReview || timedOut) {
       await db
         .from("social_post_targets")
         .update({
           status: "outcome_unknown",
-          next_attempt_at:
-            providerError.code === "upload_session_expired"
-              ? null
-              : new Date(Date.now() + 5 * 60_000).toISOString(),
+          remote_post_id: target.remote_post_id || null,
+          remote_post_url: target.remote_post_url || null,
+          next_attempt_at: requiresReview ? null : new Date(Date.now() + 5 * 60_000).toISOString(),
           lease_expires_at: null,
-          last_error_code:
-            providerError.code === "upload_session_expired"
-              ? "upload_session_expired"
-              : "outcome_unknown",
+          last_error_code: requiresReview ? providerError.code : "outcome_unknown",
           last_error_message: providerError.message,
           last_reconcile_at: new Date().toISOString(),
         })
-        .eq("id", target.id);
+        .eq("id", target.id)
+        .eq("idempotency_key", message.idempotencyKey);
       await db.from("social_publish_attempts").insert({
         target_id: target.id,
         attempt,

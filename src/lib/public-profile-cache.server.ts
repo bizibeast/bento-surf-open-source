@@ -1,7 +1,7 @@
 import { publicProfilePath } from "./application-urls";
 import { clearPublicPageCache } from "./public-page-cache.server";
 
-const PUBLIC_PROFILE_CACHE_VERSION = "v2";
+const PUBLIC_PROFILE_CACHE_VERSION = "v3";
 const PUBLIC_PROFILE_TTL_SECONDS = 30;
 const MISSING_PROFILE_TTL_SECONDS = 10;
 
@@ -64,6 +64,9 @@ export async function clearPublicProfileCache(
     "insights",
     "newsletter",
     "newsletters",
+    "courses",
+    "priority-dm",
+    "community",
     ...pageSlugs,
   ]);
   try {

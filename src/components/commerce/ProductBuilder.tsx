@@ -1,3 +1,5 @@
+import { CommunityBrandingFields } from "@/components/community/CommunityBrandingFields";
+import { CourseLessonEditor } from "./CourseLessonEditor";
 import { STORE_TEMPLATE_DRAFTS } from "@/lib/product-website";
 import { ProductWebsiteEditor } from "@/components/commerce/ProductWebsiteEditor";
 import { DEFAULT_COMMERCE_CURRENCY, type CommerceCurrency } from "@/lib/commerce-currency";
@@ -6,8 +8,6 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
   BadgePercent,
-  ArrowDown,
-  ArrowUp,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -48,7 +48,6 @@ import {
   commerceKind,
   commerceProductRequiresPayment,
   type CommerceAsset,
-  type CommerceLesson,
   type CommercePricingType,
   type CommerceProductKind,
   type CommerceProductRecord,
@@ -237,7 +236,10 @@ export function ProductBuilder({
   const [draft, setDraft] = useState<ProductDraft | null>(() =>
     kind ? draftFor(kind, product, bookingAvailability, defaultCurrency) : null,
   );
+  const [draftUpdatedAt, setDraftUpdatedAt] = useState(product?.updated_at);
   const [stepIndex, setStepIndex] = useState(0);
+  const [brandingUploading, setBrandingUploading] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
   const initializedDraftKey = useRef<string | null>(null);
   useEffect(() => {
     if (kind === "coaching_call" && bookingAvailabilityLoading) return;
@@ -245,6 +247,7 @@ export function ProductBuilder({
     if (initializedDraftKey.current === initialKey) return;
     initializedDraftKey.current = initialKey;
     setDraft(kind ? draftFor(kind, product, bookingAvailability, defaultCurrency) : null);
+    setDraftUpdatedAt(product?.updated_at);
     setStepIndex(0);
   }, [
     initialKey,
@@ -261,7 +264,15 @@ export function ProductBuilder({
       if (!draft) throw new Error("Product is not ready.");
       const productDraft = productDraftForSave(draft);
       if (product)
-        return updateCommerceProduct({ data: { id: product.id, product: productDraft } });
+        return updateCommerceProduct({
+          data: {
+            id: product.id,
+            product: productDraft,
+            ...(["paid_community", "membership"].includes(productDraft.kind)
+              ? { expectedUpdatedAt: draftUpdatedAt }
+              : {}),
+          },
+        });
       const created = await createCommerceProduct({
         data: { product: productDraft, addToBento: true, pageId: null },
       });
@@ -289,7 +300,7 @@ export function ProductBuilder({
     value: CommerceProductSettings[K],
   ) => set("settings", { ...draft.settings, [key]: value });
   const paid = !["lead_form", "bento_affiliate"].includes(draft.kind);
-  const steps = productBuilderSteps(paid);
+  const steps = productBuilderSteps(paid, draft.kind === "course");
   const activeStepIndex = clampProductBuilderStep(stepIndex, steps.length);
   const activeStep = steps[activeStepIndex];
   const isLastStep = activeStepIndex === steps.length - 1;
@@ -312,13 +323,15 @@ export function ProductBuilder({
           ? "Enter a price greater than zero."
           : null;
   const canContinue =
-    activeStep.id === "basics"
-      ? Boolean(draft.title.trim() && draft.description.trim())
-      : activeStep.id === "page"
-        ? Boolean(draft.cta_label.trim())
-        : activeStep.id === "pricing"
-          ? !pricingError
-          : true;
+    activeStep.id === "details" && draft.kind === "course"
+      ? (!enforcesPublication || Boolean(draft.settings.lessons?.length)) && !uploadingVideo
+      : activeStep.id === "basics"
+        ? Boolean(draft.title.trim() && draft.description.trim())
+        : activeStep.id === "page"
+          ? Boolean(draft.cta_label.trim())
+          : activeStep.id === "pricing"
+            ? !pricingError
+            : true;
   const canSave = Boolean(
     draft.title.trim() && draft.description.trim() && draft.cta_label.trim() && !pricingError,
   );
@@ -352,6 +365,7 @@ export function ProductBuilder({
           <form
             onSubmit={(event) => {
               event.preventDefault();
+              if (save.isPending || brandingUploading) return;
               if (!isLastStep) {
                 if (canContinue) setStepIndex((current) => current + 1);
                 return;
@@ -423,13 +437,24 @@ export function ProductBuilder({
                         placeholder="Tell buyers exactly what they get and who it is for."
                       />
                     </Field>
-                    <FileDropzone
-                      kind="cover"
-                      value={draft.cover_url || ""}
-                      onChange={(url) => set("cover_url", url || null)}
-                      label="Product cover"
-                      className="max-w-sm"
-                    />
+                    {draft.kind === "paid_community" || draft.kind === "membership" ? (
+                      <CommunityBrandingFields
+                        avatarUrl={draft.settings.communityAvatarUrl || null}
+                        coverUrl={draft.cover_url}
+                        onAvatarChange={(value) => setSetting("communityAvatarUrl", value)}
+                        onCoverChange={(value) => set("cover_url", value)}
+                        disabled={save.isPending}
+                        onUploadStateChange={setBrandingUploading}
+                      />
+                    ) : (
+                      <FileDropzone
+                        kind="cover"
+                        value={draft.cover_url || ""}
+                        onChange={(url) => set("cover_url", url || null)}
+                        label="Product cover"
+                        className="max-w-sm"
+                      />
+                    )}
                   </FormSection>
                 )}
 
@@ -519,7 +544,29 @@ export function ProductBuilder({
                   </FormSection>
                 )}
 
-                {activeStep.id === "details" && (
+                {activeStep.id === "details" && draft.kind === "course" && (
+                  <FormSection eyebrow="Course" title="Video lessons">
+                    <CourseLessonEditor
+                      key={initialKey}
+                      lessons={draft.settings.lessons || []}
+                      onBusyChange={setUploadingVideo}
+                      onChange={(change) =>
+                        setDraft((current) =>
+                          current
+                            ? {
+                                ...current,
+                                settings: {
+                                  ...current.settings,
+                                  lessons: change(current.settings.lessons || []),
+                                },
+                              }
+                            : current,
+                        )
+                      }
+                    />
+                  </FormSection>
+                )}
+                {activeStep.id === "details" && draft.kind !== "course" && (
                   <SpecificProductFields
                     draft={draft}
                     setSetting={setSetting}
@@ -619,7 +666,9 @@ export function ProductBuilder({
                 </button>
                 <button
                   type="submit"
-                  disabled={save.isPending || (isLastStep ? !canSave : !canContinue)}
+                  disabled={
+                    save.isPending || brandingUploading || (isLastStep ? !canSave : !canContinue)
+                  }
                   className="inline-flex min-w-28 items-center justify-center gap-2 rounded-lg bg-[#3478f6] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#2168e5] disabled:opacity-50"
                 >
                   {save.isPending && <Loader2 className="size-4 animate-spin" />}
@@ -845,15 +894,6 @@ export function SpecificProductFields({
             placeholder="https://meet.google.com/..."
           />
         </Field>
-      </FormSection>
-    );
-  if (draft.kind === "course")
-    return (
-      <FormSection eyebrow="Course" title="Build the first lessons">
-        <CourseLessonEditor
-          lessons={draft.settings.lessons || []}
-          onChange={(lessons) => setSetting("lessons", lessons)}
-        />
       </FormSection>
     );
   if (draft.kind === "webinar")
@@ -1121,137 +1161,6 @@ function ListEditor({
         className="inline-flex items-center gap-2 rounded-xl bg-[#f2f5fb] px-3 py-2 text-xs font-semibold text-[#3478f6]"
       >
         <Plus className="size-3.5" /> {addLabel}
-      </button>
-    </div>
-  );
-}
-
-function CourseLessonEditor({
-  lessons,
-  onChange,
-}: {
-  lessons: CommerceLesson[];
-  onChange: (lessons: CommerceLesson[]) => void;
-}) {
-  const update = (index: number, patch: Partial<CommerceLesson>) =>
-    onChange(
-      lessons.map((lesson, lessonIndex) =>
-        lessonIndex === index ? { ...lesson, ...patch } : lesson,
-      ),
-    );
-  const move = (index: number, direction: -1 | 1) => {
-    const destination = index + direction;
-    if (destination < 0 || destination >= lessons.length) return;
-    const next = [...lessons];
-    [next[index], next[destination]] = [next[destination], next[index]];
-    onChange(next);
-  };
-  return (
-    <div className="space-y-3">
-      {lessons.map((lesson, index) => (
-        <article
-          key={lesson.id}
-          className="rounded-[22px] border border-black/[0.06] bg-[#f7f8fc] p-4"
-        >
-          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 sm:flex">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-[#fff3c6] text-xs font-semibold text-[#7b5800]">
-              {index + 1}
-            </span>
-            <input
-              required
-              value={lesson.title}
-              maxLength={180}
-              onChange={(event) => update(index, { title: event.target.value })}
-              className={inputClass}
-              placeholder="Lesson title"
-            />
-            <div className="col-span-2 flex justify-end gap-1 sm:col-span-1 sm:justify-start">
-              <button
-                type="button"
-                onClick={() => move(index, -1)}
-                disabled={index === 0}
-                className="inline-flex size-9 items-center justify-center rounded-xl bg-white text-[#17213a]/55 disabled:opacity-25"
-                aria-label={`Move lesson ${index + 1} up`}
-              >
-                <ArrowUp className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => move(index, 1)}
-                disabled={index === lessons.length - 1}
-                className="inline-flex size-9 items-center justify-center rounded-xl bg-white text-[#17213a]/55 disabled:opacity-25"
-                aria-label={`Move lesson ${index + 1} down`}
-              >
-                <ArrowDown className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onChange(lessons.filter((_, lessonIndex) => lessonIndex !== index))}
-                className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-white text-[#17213a]/40"
-                aria-label={`Remove lesson ${index + 1}`}
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-          </div>
-          <div className="mt-3 grid gap-3">
-            <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
-              <input
-                value={lesson.moduleTitle || ""}
-                onChange={(event) => update(index, { moduleTitle: event.target.value })}
-                className={inputClass}
-                placeholder="Module name, e.g. Getting started"
-              />
-              <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-2xl bg-white px-4 text-xs font-semibold text-[#17213a]/65">
-                <input
-                  type="checkbox"
-                  checked={Boolean(lesson.isPreview)}
-                  onChange={(event) => update(index, { isPreview: event.target.checked })}
-                  className="size-4 accent-emerald-600"
-                />
-                Free preview
-              </label>
-            </div>
-            <input
-              value={lesson.summary || ""}
-              onChange={(event) => update(index, { summary: event.target.value })}
-              className={inputClass}
-              placeholder="Short lesson summary"
-            />
-            <textarea
-              value={lesson.body || ""}
-              onChange={(event) => update(index, { body: event.target.value, contentType: "text" })}
-              className={`${inputClass} min-h-28 resize-y`}
-              placeholder="Write the lesson content. You can also add a resource link below."
-            />
-            <input
-              type="url"
-              value={lesson.url || ""}
-              onChange={(event) => update(index, { url: event.target.value })}
-              className={inputClass}
-              placeholder="Optional video, file, or resource URL"
-            />
-          </div>
-        </article>
-      ))}
-      <button
-        type="button"
-        onClick={() =>
-          onChange([
-            ...lessons,
-            {
-              id: crypto.randomUUID(),
-              moduleTitle: "Course",
-              title: "",
-              summary: "",
-              contentType: "text",
-              body: "",
-            },
-          ])
-        }
-        className="inline-flex items-center gap-2 rounded-xl bg-[#fff3c6] px-3 py-2 text-xs font-semibold text-[#7b5800]"
-      >
-        <Plus className="size-3.5" /> Add lesson
       </button>
     </div>
   );

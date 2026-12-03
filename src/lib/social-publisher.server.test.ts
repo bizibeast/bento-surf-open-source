@@ -137,6 +137,17 @@ describe("provider queue routing", () => {
       ).body,
     ).toBe("With @[Acme](urn:li:organization:42)");
   });
+  it("keeps a long LinkedIn post intact through escaping and per-destination overrides", () => {
+    const body =
+      "Intro (details)\n" +
+      "Complete paragraph with [notes] and #tags. ".repeat(60) +
+      "\nFinal paragraph 🚀";
+    const copy = targetPostCopy({ body: "Shared copy" }, { bodyOverride: body }, "linkedin");
+    // Decode little-text escapes as LinkedIn does; the entire visible copy must survive.
+    expect(copy.body.replace(/\\([\\|{}@[\]()<>#*_~])/g, "$1")).toBe(body);
+    expect(copy.body).toContain("Final paragraph 🚀");
+    expect(copy.body).toContain("\\(details\\)");
+  });
   it("routes providers onto isolated queue bindings", () => {
     expect(socialPublishQueueBinding("instagram")).toBe("SOCIAL_PUBLISH_QUEUE_META");
     expect(socialPublishQueueBinding("linkedin")).toBe("SOCIAL_PUBLISH_QUEUE_LINKEDIN");

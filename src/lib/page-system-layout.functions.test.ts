@@ -99,7 +99,11 @@ vi.mock("./social-analytics.functions", () => ({
   }),
 }));
 
-import { getMySystemPageCanvas, saveMySystemPageLayout } from "./page-system-layout.functions";
+import {
+  getMySystemPageCanvas,
+  saveMySystemPageLayout,
+  loadSystemPageItems,
+} from "./page-system-layout.functions";
 
 const calendarId = "11111111-1111-4111-8111-111111111111";
 const sessionId = "22222222-2222-4222-8222-222222222222";
@@ -421,3 +425,79 @@ describe("owned system canvas", () => {
     expect(mocks.adminFrom).toHaveBeenCalledWith("social_connections");
   });
 });
+
+it.each([
+  ["courses", ["course"]],
+  ["priority_dm", ["priority_dm"]],
+  ["community", ["paid_community", "membership"]],
+] as const)(
+  "projects only published eligible %s offers without private app data",
+  async (system, kinds) => {
+    const settings = {
+      lessons: [
+        {
+          id: "lesson",
+          title: "Public title",
+          body: "PRIVATE_BODY",
+          url: "https://private.example/lesson",
+        },
+      ],
+      priorityPrompt: "Ask me",
+      accessToken: "PRIVATE_TOKEN",
+      memberEmails: ["PRIVATE_EMAIL"],
+    };
+    mocks.rows.commerce_products = [
+      "course",
+      "priority_dm",
+      "paid_community",
+      "membership",
+      "digital_product",
+    ].flatMap((kind) => [
+      { id: kind, creator_id: "creator", kind, status: "published", title: kind, settings },
+      { id: `draft-${kind}`, creator_id: "creator", kind, status: "draft", title: kind, settings },
+      {
+        id: `foreign-${kind}`,
+        creator_id: "foreign",
+        kind,
+        status: "published",
+        title: kind,
+        settings,
+      },
+    ]);
+    const items = await loadSystemPageItems(
+      { from: mocks.from } as never,
+      "creator",
+      { id: calendarId, name: system, system },
+      undefined,
+      true,
+    );
+    expect(items.map((item) => item.data.kind)).toEqual(kinds);
+    expect(JSON.stringify(items)).not.toMatch(/PRIVATE_/);
+    mocks.getPlan.mockResolvedValue("free");
+    expect(
+      await loadSystemPageItems(
+        { from: mocks.from } as never,
+        "creator",
+        { id: calendarId, name: system, system },
+        undefined,
+        true,
+      ),
+    ).toEqual([]);
+  },
+);
+
+it.each(["calendar", "store", "insights"] as const)(
+  "loads a manually added %s canvas when its old profile flag is false",
+  async (system) => {
+    Object.assign(mocks.rows.profiles[0], {
+      calendar_page_enabled: false,
+      store_page_enabled: false,
+      social_insights_enabled: false,
+    });
+    Object.assign(mocks.rows.pages[0], { system, visibility_source: "manual" });
+    mocks.rows.social_connections = [];
+    mocks.analytics.mockResolvedValue({ accounts: [], displayPeriodDays: 30 });
+    const result = await getMySystemPageCanvas({ data: { pageId: calendarId } });
+    expect(result.items.length).toBeGreaterThan(0);
+  },
+);

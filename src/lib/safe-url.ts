@@ -174,7 +174,9 @@ export function redactSensitivePathname(pathname: string) {
         ? 3
         : segments[1] === "library" && segments[2] === "receipts"
           ? 3
-          : segments[1] === "api" && segments[2] === "commerce" && segments[3] === "download"
+          : segments[1] === "api" &&
+              segments[2] === "commerce" &&
+              ["download", "course-video"].includes(segments[3])
             ? 4
             : -1;
   if (sensitiveIndex > 0 && segments[sensitiveIndex]) segments[sensitiveIndex] = "[redacted]";

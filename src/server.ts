@@ -22,8 +22,10 @@ import {
   handleInstagramDataRequest,
 } from "./integrations/meta/data-requests.server";
 import { handleR2StorageRequest } from "./lib/r2-storage.server";
+import { COMMUNITY_AVATAR_PATH, handleCommunityAvatarRequest } from "./lib/community-avatar.server";
 import { OPEN_GRAPH_IMAGE_PATH, handleOpenGraphImageRequest } from "./lib/open-graph-image.server";
 import { GOOGLE_MAP_EMBED_PATH, handleGoogleMapEmbedRequest } from "./lib/google-map.server";
+import { COURSE_VIDEO_PATH, handleCourseVideoRequest } from "./lib/course-video.server";
 import {
   COMMERCE_DOWNLOAD_PATH,
   handleCommerceDownloadRequest,
@@ -1103,6 +1105,7 @@ export default {
       if (mapResponse) return withDeploymentHeaders(mapResponse, env, request);
     }
     if (
+      path === COMMUNITY_AVATAR_PATH ||
       path === "/api/storage/upload" ||
       path === "/api/storage/manage" ||
       path.startsWith("/cdn/")
@@ -1114,10 +1117,14 @@ export default {
           request,
         );
       }
+      if (path === COMMUNITY_AVATAR_PATH) {
+        const avatarResponse = await handleCommunityAvatarRequest(request, env, ctx);
+        if (avatarResponse) return withDeploymentHeaders(avatarResponse, env, request);
+      }
       const storageResponse = await handleR2StorageRequest(request, env, ctx);
       if (storageResponse) return withDeploymentHeaders(storageResponse, env, request);
     }
-    if (path.startsWith(COMMERCE_DOWNLOAD_PATH)) {
+    if (path.startsWith(COMMERCE_DOWNLOAD_PATH) || path.startsWith(COURSE_VIDEO_PATH)) {
       if (!env?.MEDIA_BUCKET) {
         return withDeploymentHeaders(
           Response.json({ error: "Cloudflare R2 is not configured" }, { status: 503 }),
@@ -1125,7 +1132,9 @@ export default {
           request,
         );
       }
-      const downloadResponse = await handleCommerceDownloadRequest(request, env, ctx);
+      const downloadResponse = path.startsWith(COURSE_VIDEO_PATH)
+        ? await handleCourseVideoRequest(request, env)
+        : await handleCommerceDownloadRequest(request, env, ctx);
       if (downloadResponse) return withDeploymentHeaders(downloadResponse, env, request);
     }
 

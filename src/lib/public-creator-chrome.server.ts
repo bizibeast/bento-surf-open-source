@@ -11,6 +11,7 @@ import {
 import { getPlan, isSelfHostedEdition } from "./plan.server";
 import { safeNavigationHref } from "./safe-url";
 import type { PageSystem } from "./pages.functions";
+import { APP_PAGE_DEFINITIONS } from "./page-systems";
 import { billingAllows } from "./billing-lifecycle";
 
 const publicCreatorColumns =
@@ -28,7 +29,7 @@ export const loadPublicCreatorChrome = createServerOnlyFn(
       supabaseAdmin.from("profiles").select(publicCreatorColumns).eq("id", userId).maybeSingle(),
       supabaseAdmin
         .from("pages")
-        .select("id, name, slug, position, url, system, updated_at")
+        .select("id, name, slug, position, url, system, visibility_source, updated_at")
         .eq("user_id", userId)
         .eq("is_visible", true)
         .order("position", { ascending: true }),
@@ -70,15 +71,32 @@ export const loadPublicCreatorChrome = createServerOnlyFn(
       insights:
         Boolean(creator.social_insights_enabled) && planHasEntitlement(plan, "socialAnalytics"),
       newsletter: planHasEntitlement(plan, "emailMarketing"),
+      courses: planHasEntitlement(plan, "courses"),
+      priority_dm: planHasEntitlement(plan, "storeCards"),
+      community:
+        planHasEntitlement(plan, "communities") || planHasEntitlement(plan, "subscriptions"),
     };
     const customDomain = planHasEntitlement(plan, "customDomain")
       ? (domainResult.data?.hostname ?? null)
       : null;
     const pages = (pagesResult.data ?? []).flatMap((page) => {
-      if (page.system && !available[page.system as PageSystem]) return [];
+      if (page.system) {
+        const definition = APP_PAGE_DEFINITIONS[page.system as PageSystem];
+        if (!definition) return [];
+        const entitled =
+          planHasEntitlement(plan, definition.entitlement) ||
+          (page.system === "community" && planHasEntitlement(plan, "subscriptions"));
+        if (
+          !entitled ||
+          (page.visibility_source !== "manual" && !available[page.system as PageSystem])
+        )
+          return [];
+      }
       const url = page.url ? safeNavigationHref(page.url) : null;
       if (page.url && !url) return [];
-      const slug = page.system === "newsletter" ? "newsletters" : page.system || page.slug;
+      const slug = page.system
+        ? APP_PAGE_DEFINITIONS[page.system as PageSystem].publicSlug
+        : page.slug;
       return [
         {
           ...page,
@@ -108,6 +126,7 @@ export const loadPublicCreatorChrome = createServerOnlyFn(
           slug: "store",
           position: pages.length,
           system: "store",
+          visibility_source: "auto",
           url: href,
           href,
           updated_at: creator.updated_at,

@@ -18,6 +18,22 @@ vi.mock("@/components/blocks/FileDropzone", () => ({ FileDropzone: () => null })
 vi.mock("@/components/commerce/ProductWebsiteEditor", () => ({
   ProductWebsiteEditor: () => <div>Sales page editor</div>,
 }));
+vi.mock("@/lib/upload", () => ({
+  uploadFileResult: vi.fn(async (file: File) => ({
+    key: "private/users/creator/store/lesson.mp4",
+    name: file.name,
+    size: file.size,
+    mimeType: file.type,
+  })),
+}));
+async function uploadLessonAndContinue() {
+  const file = new File(["video"], "Getting started.mp4", { type: "video/mp4" });
+  fireEvent.change(await screen.findByLabelText("Upload lesson videos"), {
+    target: { files: [file] },
+  });
+  await screen.findByDisplayValue("Getting started");
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+}
 const onSaved = vi.fn();
 const onOpenChange = vi.fn();
 beforeEach(() => {
@@ -61,6 +77,7 @@ function renderComposer(props: Partial<Parameters<typeof WorkspaceProductCompose
 }
 it("creates a free course with its lessons using the workspace currency and reports the saved product", async () => {
   renderComposer();
+  await uploadLessonAndContinue();
   fireEvent.change(await screen.findByRole("textbox", { name: "Title" }), {
     target: { value: "My course" },
   });
@@ -73,17 +90,6 @@ it("creates a free course with its lessons using the workspace currency and repo
     target: { value: "free" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
-  fireEvent.click(screen.getByRole("button", { name: "Add lesson" }));
-  fireEvent.change(screen.getByPlaceholderText("Lesson title"), {
-    target: { value: "Getting started" },
-  });
-  fireEvent.change(
-    screen.getByPlaceholderText(
-      "Write the lesson content. You can also add a resource link below.",
-    ),
-    { target: { value: "Your first lesson" } },
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Next" }));
   fireEvent.click(screen.getByRole("button", { name: "Create product" }));
   await waitFor(() =>
     expect(onSaved).toHaveBeenCalledWith(
@@ -93,7 +99,11 @@ it("creates a free course with its lessons using the workspace currency and repo
         currency: "inr",
         settings: expect.objectContaining({
           lessons: [
-            expect.objectContaining({ title: "Getting started", body: "Your first lesson" }),
+            expect.objectContaining({
+              title: "Getting started",
+              contentType: "video",
+              video: expect.objectContaining({ name: "Getting started.mp4" }),
+            }),
           ],
         }),
       }),
@@ -146,6 +156,8 @@ it("allows archived paid course edits without a connected gateway and preserves 
     storeSetup: { selectedProvider: null },
   } as never);
   renderComposer({ productId: product.id });
+  await screen.findByLabelText("Upload lesson videos");
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
   await screen.findByRole("textbox", { name: "Title" });
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   expect(screen.getByRole("combobox", { name: "Currency" })).toHaveValue("eur");
@@ -155,6 +167,7 @@ it("allows archived paid course edits without a connected gateway and preserves 
 
 it("preserves unsaved draft fields when a background data refresh fails", async () => {
   const { client } = renderComposer();
+  await uploadLessonAndContinue();
   const title = await screen.findByRole("textbox", { name: "Title" });
   fireEvent.change(title, { target: { value: "Keep my unsaved course" } });
   vi.mocked(getMyCommerce).mockRejectedValueOnce(new Error("Temporary network failure"));
@@ -173,6 +186,7 @@ it("preserves unsaved draft fields when a background data refresh fails", async 
 
 it("keeps an in-progress new product when the workspace currency preference refreshes", async () => {
   const { client } = renderComposer();
+  await uploadLessonAndContinue();
   const title = await screen.findByRole("textbox", { name: "Title" });
   fireEvent.change(title, { target: { value: "Keep my lesson plan" } });
   await act(async () => {

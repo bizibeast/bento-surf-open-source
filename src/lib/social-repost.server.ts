@@ -104,9 +104,10 @@ export async function createNativeRepost(
       }),
     },
     "linkedin",
+    true,
   );
-  const repostId = String(response.headers.get("x-restli-id") || data.id || "");
-  if (!repostId) {
+  const repostId = response.headers.get("x-restli-id") || data.id;
+  if (typeof repostId !== "string" || !repostId.trim() || repostId !== repostId.trim()) {
     throw new ProviderError(
       "LinkedIn may have reposted this post, but did not return its ID. Check LinkedIn before retrying.",
       "outcome_unknown",

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import twitterText from "twitter-text";
 import { X_STANDARD_POST_LIMIT, xPostTextLength } from "./x-account";
+import { normalizeDashes } from "./text/dashes";
 
 export const X_THREAD_MAX_POSTS = 25;
 export const LINKEDIN_FIRST_COMMENT_LIMIT = 1_250;
@@ -20,7 +21,7 @@ export function xThreadError(body: string, settings: Record<string, unknown>): s
   if (!replies) return "X threads support up to 25 posts with text in each part.";
   if (settings.kind === "article") return "X Articles cannot be published as threads.";
   if (!replies.length) return "Add a reply to create an X thread.";
-  const parts = [body, ...replies];
+  const parts = [body, ...replies].map(normalizeDashes);
   for (let index = 0; index < parts.length; index++) {
     if (!parts[index].trim()) return `Add text to thread post ${index + 1}.`;
     if (xPostTextLength(parts[index]) > X_STANDARD_POST_LIMIT)

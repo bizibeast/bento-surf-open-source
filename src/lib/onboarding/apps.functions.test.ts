@@ -3,6 +3,7 @@ const mocks = vi.hoisted(() => ({
   completed: false,
   dismissed: false,
   resultCount: 0,
+  profile: {} as Record<string, unknown>,
   from: vi.fn(),
   upsert: vi.fn(),
   filter: vi.fn(),
@@ -34,6 +35,7 @@ beforeEach(() => {
   mocks.completed = false;
   mocks.dismissed = false;
   mocks.resultCount = 0;
+  mocks.profile = { display_name: "Ari" };
   mocks.upsert.mockImplementation(async () => {
     mocks.completed = true;
     return { error: null };
@@ -42,7 +44,7 @@ beforeEach(() => {
     const read = () => ({
       data:
         table === "profiles"
-          ? { display_name: "Ari" }
+          ? mocks.profile
           : table === "app_onboarding_progress"
             ? {
                 completed_at: mocks.completed ? "2026-10-16T00:00:00Z" : null,
@@ -66,6 +68,12 @@ beforeEach(() => {
     };
     return query;
   });
+});
+it("recognizes an automatically detected timezone without requiring a manual override", async () => {
+  mocks.profile = { display_name: "Ari", analytics_timezone: "Asia/Kolkata" };
+  const guide = await getAppGuide({ data: { appId: "settings" } });
+  expect(guide.context.timezone).toBe("Asia/Kolkata");
+  expect(guide.readiness.timezone).toBe(true);
 });
 it("keeps completed setup hidden after example records are removed and skips proof queries", async () => {
   mocks.completed = true;

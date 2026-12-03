@@ -26,6 +26,9 @@ export function FileDropzone({
   label,
   className = "",
   rounded = "2xl",
+  disabled = false,
+  aspectRatio = "default",
+  onUploadStateChange,
 }: {
   kind: Kind;
   value?: string;
@@ -33,6 +36,9 @@ export function FileDropzone({
   label?: string;
   className?: string;
   rounded?: "xl" | "2xl" | "3xl" | "full";
+  disabled?: boolean;
+  aspectRatio?: "default" | "square" | "wide";
+  onUploadStateChange?: (uploading: boolean) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -45,6 +51,7 @@ export function FileDropzone({
   const maxMb = uploadLimitMb(kind, plan);
 
   const upload = async (file: File) => {
+    if (disabled || busy) return;
     if (!["avatar", "image", "cover"].includes(kind) && file.size > maxMb * 1024 * 1024) {
       toast.error(
         `File is larger than the ${maxMb} MB limit on ${planName(plan)}${plan === "store" ? "" : ". Upgrade for larger uploads"}`,
@@ -52,6 +59,7 @@ export function FileDropzone({
       return;
     }
     setBusy(true);
+    onUploadStateChange?.(true);
     try {
       const publicUrl = await uploadFile(file, kind);
       onChange(publicUrl);
@@ -60,6 +68,7 @@ export function FileDropzone({
       toast.error(errorMessage(error, "Upload failed"));
     } finally {
       setBusy(false);
+      onUploadStateChange?.(false);
     }
   };
 
@@ -69,54 +78,63 @@ export function FileDropzone({
     <div className={className}>
       {label && <div className="mb-1.5 text-xs font-medium text-muted-foreground">{label}</div>}
       <div
-        onClick={() => inputRef.current?.click()}
+        data-dropzone
         onDragOver={(e) => {
           e.preventDefault();
-          setDrag(true);
+          if (!disabled && !busy) setDrag(true);
         }}
         onDragLeave={() => setDrag(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDrag(false);
           const f = e.dataTransfer.files?.[0];
-          if (f) upload(f);
+          if (f && !disabled && !busy) void upload(f);
         }}
-        className={`group relative flex aspect-[3/2] cursor-pointer items-center justify-center overflow-hidden border-2 border-dashed transition ${r} ${
+        className={`group relative flex ${aspectRatio === "square" ? "aspect-square" : aspectRatio === "wide" ? "aspect-[3/1]" : "aspect-[3/2]"} items-center justify-center overflow-hidden border-2 border-dashed transition ${r} ${
           drag ? "border-foreground bg-accent" : "border-border bg-muted/40 hover:bg-muted"
         }`}
       >
-        {value ? (
-          kind === "video" ? (
-            <video src={value} className="size-full object-cover" muted />
-          ) : kind === "audio" ? (
-            <div className="flex size-full items-center justify-center bg-muted text-xs text-muted-foreground">
-              Audio uploaded
-            </div>
-          ) : kind === "file" ? (
-            <div className="flex size-full items-center justify-center bg-muted text-xs text-muted-foreground">
-              File uploaded
-            </div>
+        <button
+          type="button"
+          disabled={disabled || busy}
+          aria-label={`${value ? "Replace" : "Upload"} ${label || kind}`}
+          onClick={() => inputRef.current?.click()}
+          className="absolute inset-0 flex size-full cursor-pointer items-center justify-center disabled:cursor-default focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-current"
+        >
+          {value ? (
+            kind === "video" ? (
+              <video src={value} className="size-full object-cover" muted />
+            ) : kind === "audio" ? (
+              <div className="flex size-full items-center justify-center bg-muted text-xs text-muted-foreground">
+                Audio uploaded
+              </div>
+            ) : kind === "file" ? (
+              <div className="flex size-full items-center justify-center bg-muted text-xs text-muted-foreground">
+                File uploaded
+              </div>
+            ) : (
+              <DecodedImage src={value} alt="" className="size-full object-cover" />
+            )
+          ) : busy ? (
+            <Loader2 className="size-6 animate-spin text-muted-foreground" />
           ) : (
-            <DecodedImage src={value} alt="" className="size-full object-cover" />
-          )
-        ) : busy ? (
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        ) : (
-          <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
-            <Upload className="size-5" />
-            <span className="text-xs">Drag & drop or click</span>
-            <span className="text-[10px] opacity-70">Max {maxMb} MB</span>
-          </div>
-        )}
+            <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
+              <Upload className="size-5" />
+              <span className="text-xs">Drag & drop or click</span>
+              <span className="text-[10px] opacity-70">Max {maxMb} MB</span>
+            </div>
+          )}
+        </button>
         {value && !busy && (
           <button
             type="button"
+            disabled={disabled}
             onClick={(e) => {
               e.stopPropagation();
-              onChange("");
+              if (!disabled) onChange("");
             }}
-            className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-full bg-background/90 text-foreground shadow ring-1 ring-border opacity-0 transition group-hover:opacity-100"
-            aria-label="Remove"
+            className={`absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-full bg-background/90 text-foreground shadow ring-1 ring-border transition disabled:opacity-50 ${aspectRatio === "default" ? "opacity-0 group-hover:opacity-100 focus-visible:opacity-100" : ""}`}
+            aria-label={label ? `Remove ${label}` : "Remove"}
           >
             <X className="size-3.5" />
           </button>
@@ -129,12 +147,14 @@ export function FileDropzone({
       </div>
       <input
         ref={inputRef}
+        aria-label={label || kind}
+        disabled={disabled || busy}
         type="file"
         accept={ACCEPT[kind]}
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) upload(f);
+          if (f && !disabled && !busy) void upload(f);
           e.target.value = "";
         }}
       />

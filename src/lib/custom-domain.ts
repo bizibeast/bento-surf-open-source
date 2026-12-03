@@ -62,6 +62,14 @@ export function isConfiguredInstanceHostname(
 }
 
 export function isBentoLandingHost(hostname: string | null): boolean {
-  const hosts = [process.env.VITE_PUBLIC_URL, process.env.VITE_APP_URL, "http://localhost:8080", "http://127.0.0.1:8080"];
-  return hosts.some((origin) => { try { return new URL(origin || "").hostname === hostname; } catch { return false; } });
+  if (!hostname) return false;
+  const runtime = typeof process === "undefined" ? undefined : process.env;
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    isConfiguredInstanceHostname(hostname, {
+      VITE_APP_URL: runtime?.VITE_APP_URL || import.meta.env.VITE_APP_URL,
+      VITE_PUBLIC_URL: runtime?.VITE_PUBLIC_URL || import.meta.env.VITE_PUBLIC_URL,
+    })
+  );
 }

@@ -16,6 +16,13 @@ describe("product builder steps", () => {
     ]);
   });
 
+  it("opens a course directly on video uploads", () => {
+    expect(productBuilderSteps(true, true)[0]).toMatchObject({
+      id: "details",
+      title: "Upload lesson videos",
+    });
+  });
+
   it("keeps navigation inside the available steps", () => {
     expect(clampProductBuilderStep(-1, 4)).toBe(0);
     expect(clampProductBuilderStep(2, 4)).toBe(2);

@@ -1,6 +1,7 @@
 import { LINKEDIN_COMMENT_SCOPE } from "./scheduler-follow-ups";
 import { instagramAudioAuthorization } from "./instagram-audio.server";
 import { normalizeCustomerCopy, normalizeDashes } from "./text/dashes";
+import { resolveWorkspaceTimeZone } from "./timezones";
 import { getEditorialReviewNotes } from "./content-editorial";
 import {
   scheduledPostAutoDmBlockReason,
@@ -279,8 +280,7 @@ async function schedulerData(userId: string, plan?: PlanId) {
       },
     ]),
   );
-  const defaultTimeZone =
-    profile?.account_timezone || profile?.analytics_timezone || postingSchedule?.timezone || "UTC";
+  const defaultTimeZone = resolveWorkspaceTimeZone(profile, postingSchedule?.timezone);
   const schedule: PostingSchedule = {
     timezone: defaultTimeZone,
     slots: Array.isArray(postingSchedule?.slots) ? postingSchedule.slots : [],

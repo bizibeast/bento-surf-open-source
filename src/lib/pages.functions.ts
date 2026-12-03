@@ -2,23 +2,18 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { getPlan } from "./plan.server";
-import { planLimits, planName } from "./plans";
+import { entitlementUpgradeMessage, planHasEntitlement, planLimits, planName } from "./plans";
 import { parsePublicHttpUrl } from "./safe-url";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { clearPublicProfileCache } from "./public-profile-cache.server";
 import { clearPublicBookingCalendarCache } from "./public-booking-calendar-cache.server";
 
-export const pageNameSchema = z.string().trim().min(1).max(40);
-export const pageSystemSchema = z.enum(["calendar", "store", "insights", "newsletter"]);
-export type PageSystem = z.infer<typeof pageSystemSchema>;
+import { APP_PAGE_SYSTEMS, APP_PAGE_DEFINITIONS } from "./page-systems";
 
-const systemPageNames: Record<PageSystem, string> = {
-  calendar: "Calendar",
-  store: "Store",
-  insights: "Insights",
-  newsletter: "Newsletter",
-};
+export const pageNameSchema = z.string().trim().min(1).max(40);
+export const pageSystemSchema = z.enum(APP_PAGE_SYSTEMS);
+export type PageSystem = z.infer<typeof pageSystemSchema>;
 
 export async function invalidateCreatorPageCaches(
   supabase: SupabaseClient<Database>,
@@ -57,32 +52,41 @@ async function nextPagePosition(supabase: SupabaseClient<Database>, userId: stri
   return (data?.position ?? -1) + 1;
 }
 
+/** Auto discovery must never overwrite an explicit Link/settings visibility choice. */
 export async function setSystemPageVisibility(
   supabase: SupabaseClient<Database>,
   userId: string,
   system: PageSystem,
   visible: boolean,
   name?: string,
+  source: "auto" | "manual" = "auto",
 ): Promise<Database["public"]["Tables"]["pages"]["Row"]> {
   pageSystemSchema.parse(system);
   const label = name === undefined ? undefined : pageNameSchema.parse(name);
-  const { data: existing, error: readError } = await supabase
-    .from("pages")
-    .select("*")
-    .eq("user_id", userId)
-    .eq("system", system)
-    .maybeSingle();
+  const readPage = () =>
+    supabase.from("pages").select("*").eq("user_id", userId).eq("system", system).maybeSingle();
+  const { data: existing, error: readError } = await readPage();
   if (readError) throw new Error(readError.message);
-  const updates = { is_visible: visible, ...(label === undefined ? {} : { name: label }) };
+  if (source === "auto" && existing?.visibility_source === "manual") {
+    // Signup-block edits still change Home even when the manual tab choice wins.
+    await invalidateCreatorPageCaches(supabase, userId);
+    return existing;
+  }
+  const updates = {
+    is_visible: visible,
+    ...(source === "manual" ? { visibility_source: source } : {}),
+    ...(label === undefined ? {} : { name: label }),
+  };
+  const updatePage = () => {
+    let query = supabase.from("pages").update(updates).eq("user_id", userId);
+    query = existing ? query.eq("id", existing.id) : query.eq("system", system);
+    // Predicate is evaluated by Postgres after concurrent manual writes, not only in the initial read.
+    if (source === "auto") query = query.eq("visibility_source", "auto");
+    return query.select("*").maybeSingle();
+  };
   let result;
   if (existing) {
-    result = await supabase
-      .from("pages")
-      .update(updates)
-      .eq("user_id", userId)
-      .eq("id", existing.id)
-      .select("*")
-      .single();
+    result = await updatePage();
   } else {
     result = await supabase
       .from("pages")
@@ -90,27 +94,64 @@ export async function setSystemPageVisibility(
         user_id: userId,
         system,
         slug: `__system_${system}`,
-        name: label ?? systemPageNames[system],
+        name: label ?? APP_PAGE_DEFINITIONS[system].label,
         is_visible: visible,
+        visibility_source: source,
         position: await nextPagePosition(supabase, userId),
       })
       .select("*")
       .single();
     // A concurrent enable can insert first; preserve that row's position and layout.
-    if (result.error?.code === "23505") {
-      result = await supabase
-        .from("pages")
-        .update(updates)
-        .eq("user_id", userId)
-        .eq("system", system)
-        .select("*")
-        .single();
-    }
+    if (result.error?.code === "23505") result = await updatePage();
   }
   if (result.error) throw new Error(result.error.message);
+  // An automatic update may match no row because a manual choice just won the race.
+  if (!result.data) result = await readPage();
+  if (result.error) throw new Error(result.error.message);
+  if (!result.data) throw new Error("System page not found.");
   await invalidateCreatorPageCaches(supabase, userId);
   return result.data;
 }
+
+/** Link controls only navigation: products, publications and paid access stay intact. */
+export const setLinkAppPageVisibility = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input) => z.object({ system: pageSystemSchema, visible: z.boolean() }).parse(input))
+  .handler(async ({ data, context }) => {
+    if (data.visible) {
+      const plan = await getPlan(context.userId);
+      const entitlement = APP_PAGE_DEFINITIONS[data.system].entitlement;
+      if (
+        !planHasEntitlement(plan, entitlement) &&
+        !(data.system === "community" && planHasEntitlement(plan, "subscriptions"))
+      ) {
+        throw new Error(entitlementUpgradeMessage(entitlement));
+      }
+      if (["courses", "priority_dm", "community"].includes(data.system)) {
+        const slug = APP_PAGE_DEFINITIONS[data.system].publicSlug;
+        const { data: conflict, error } = await context.supabase
+          .from("pages")
+          .select("id")
+          .eq("user_id", context.userId)
+          .is("system", null)
+          .eq("slug", slug)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        if (conflict)
+          throw new Error(
+            `Rename your existing "${slug}" page before adding the ${APP_PAGE_DEFINITIONS[data.system].label} page.`,
+          );
+      }
+    }
+    return setSystemPageVisibility(
+      context.supabase,
+      context.userId,
+      data.system,
+      data.visible,
+      undefined,
+      "manual",
+    );
+  });
 export const pageUrlSchema = z
   .string()
   .trim()
@@ -180,6 +221,11 @@ export const RESERVED_CREATOR_PAGE_SLUGS = new Set([
   "insights",
   "newsletter",
   "products",
+  "store",
+  "newsletters",
+  "courses",
+  "priority-dm",
+  "community",
 ]);
 
 export function slugifyPageName(name: string): string {

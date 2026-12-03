@@ -37,7 +37,7 @@ vi.mock("./payment-connection-policy.server", () => ({
   requireCreatorStorePaymentSetup: vi.fn(),
   requireReadyCreatorPaymentProvider: vi.fn(),
 }));
-vi.mock("./commerce-assets.server", () => ({ verifyDigitalProductAssets: vi.fn() }));
+vi.mock("./commerce-assets.server", () => ({ verifyCommerceProductAssets: vi.fn() }));
 vi.mock("@/integrations/stripe/checkout.server", () => ({
   createStripeCommerceCheckout: (input: unknown) => mocks.adapter("stripe", input),
 }));

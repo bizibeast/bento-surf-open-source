@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { hostnameFromRequestHost, normalizeHostname } from "./custom-domain";
+import { describe, expect, it, vi } from "vitest";
+import { hostnameFromRequestHost, isBentoLandingHost, normalizeHostname } from "./custom-domain";
 
 describe("normalizeHostname", () => {
   it("normalizes a hostname and an origin URL", () => {
@@ -17,4 +17,16 @@ describe("hostnameFromRequestHost", () => {
   it("removes a port and normalizes case", () => {
     expect(hostnameFromRequestHost("Portfolio.Example.com:8080")).toBe("portfolio.example.com");
   });
+});
+
+it("recognizes configured instance origins during app routing", () => {
+  vi.stubEnv("VITE_APP_URL", "https://dashboard.example.com");
+  vi.stubEnv("VITE_PUBLIC_URL", "https://profiles.example.com");
+  try {
+    expect(isBentoLandingHost("dashboard.example.com")).toBe(true);
+    expect(isBentoLandingHost("profiles.example.com")).toBe(true);
+    expect(isBentoLandingHost("creator.example.com")).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

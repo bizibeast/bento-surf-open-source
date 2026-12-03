@@ -67,6 +67,7 @@ import { forceCheckoutReplay } from "@/lib/checkout-tracking";
 let state: OnboardingSession;
 let connections: OnboardingConnection[];
 let verified: boolean;
+let workspaceTimeZone: string | undefined;
 const profile = () =>
   onboardingBriefSchema.parse({
     username: "my_studio",
@@ -93,6 +94,7 @@ beforeEach(() => {
   localStorage.clear();
   window.history.replaceState({}, "", "/");
   verified = false;
+  workspaceTimeZone = undefined;
   connections = [];
   state = {
     workspaceId: "workspace",
@@ -108,6 +110,7 @@ beforeEach(() => {
   };
   api.get.mockImplementation(async () => ({
     session: structuredClone(state),
+    timezone: workspaceTimeZone,
     connections,
     plan: verified ? "creator_plus" : "free",
     trialEndsAt: null,
@@ -196,6 +199,20 @@ it("saves second-workspace answers before returning to the main workspace", asyn
   expect(api.save.mock.invocationCallOrder[0]).toBeLessThan(
     api.switchWorkspace.mock.invocationCallOrder[0],
   );
+});
+
+it("replaces a stale UTC setup brief with the authoritative workspace timezone before saving", async () => {
+  withMainWorkspace();
+  workspaceTimeZone = "Asia/Kolkata";
+  expect(state.brief.timezone).toBe("UTC");
+  mount();
+  fireEvent.change(await screen.findByLabelText("Your Bento username"), {
+    target: { value: "timezone_studio" },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Back to Main Studio" }));
+  await waitFor(() => expect(api.save).toHaveBeenCalled());
+  expect(state.brief.timezone).toBe("Asia/Kolkata");
+  expect(api.get).toHaveBeenCalledWith({ data: { browserTimeZone: expect.any(String) } });
 });
 
 it("offers a way back while second-workspace generation is running", async () => {

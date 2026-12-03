@@ -27,6 +27,105 @@ afterEach(() => {
 });
 
 describe("YouTube bounded resumable video upload", () => {
+  it("confirms a custom thumbnail on the existing video without uploading another video", async () => {
+    const thumbnail = {
+      ...media,
+      key: "cover.jpg",
+      url: "https://bento.surf/cover.jpg",
+      name: "cover.jpg",
+      mimeType: "image/jpeg",
+      size: 3,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === thumbnail.url
+          ? new Response(new Uint8Array([1, 2, 3]), {
+              headers: { "content-type": "image/jpeg", "content-length": "3" },
+            })
+          : Response.json({
+              kind: "youtube#thumbnailSetResponse",
+              items: [{ high: { url: "https://i.ytimg.com/vi/existing-video/hqdefault.jpg" } }],
+            }),
+      ),
+    );
+    await expect(
+      publishYouTube(
+        "token",
+        "Title",
+        "Body",
+        [],
+        { thumbnail },
+        { remote_post_id: "existing-video" },
+      ),
+    ).resolves.toMatchObject({ id: "existing-video" });
+    expect(
+      vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("uploadType=resumable")),
+    ).toBe(false);
+  });
+
+  it("does not call a video complete when its requested thumbnail has no receipt", async () => {
+    const thumbnail = {
+      ...media,
+      key: "cover.jpg",
+      url: "https://bento.surf/cover.jpg",
+      name: "cover.jpg",
+      mimeType: "image/jpeg",
+      size: 3,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === thumbnail.url
+          ? new Response(new Uint8Array([1, 2, 3]), {
+              headers: { "content-type": "image/jpeg", "content-length": "3" },
+            })
+          : Response.json({}),
+      ),
+    );
+    await expect(
+      publishYouTube(
+        "token",
+        "Title",
+        "Body",
+        [],
+        { thumbnail },
+        { remote_post_id: "existing-video" },
+      ),
+    ).rejects.toMatchObject({ code: "thumbnail_unconfirmed", retryable: true });
+    expect(
+      vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("uploadType=resumable")),
+    ).toBe(false);
+  });
+
+  it("requires an explicit title instead of clipping the description into one", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    await expect(
+      publishYouTube("token", "", "Keep all of my description", [media], {}, {}),
+    ).rejects.toMatchObject({ code: "invalid_content", retryable: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not accept a completed response before the whole video was uploaded", async () => {
+    const total = 3 * 1024 ** 2;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === media.url)
+          return new Response(new Uint8Array(total), {
+            headers: { "content-type": "video/mp4", "content-length": String(total) },
+          });
+        if (url.includes("uploadType=resumable"))
+          return new Response(null, { headers: { location } });
+        return Response.json({ id: "premature-video" });
+      }),
+    );
+    await expect(
+      publishYouTube("token", "Title", "Body", [media], {}, { id: "target" }),
+    ).rejects.toMatchObject({ code: "upload_completion_unconfirmed", retryable: false });
+    expect(checkpoints.some((checkpoint) => checkpoint.remote_post_id)).toBe(false);
+  });
+
   it("keeps a confirmed video ID when thumbnail work fails, so retry cannot upload it again", async () => {
     const target: Record<string, unknown> = { id: "target", idempotency_key: "cycle" };
     const thumbnail = {

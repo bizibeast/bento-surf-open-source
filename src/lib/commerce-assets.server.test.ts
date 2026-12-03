@@ -3,7 +3,7 @@ import {
   resolveBundleDeliveryProductIds,
   resolveBundleDigitalDeliveryFiles,
   resolveDigitalDeliveryFiles,
-  verifyDigitalProductAssets,
+  verifyCommerceProductAssets,
 } from "./commerce-assets.server";
 
 const userId = "00000000-0000-4000-8000-000000000001";
@@ -19,7 +19,7 @@ describe("digital product asset verification", () => {
   it("accepts existing files owned by the authenticated creator", async () => {
     const bucket = { head: vi.fn(async () => ({ size: 12 })) };
     await expect(
-      verifyDigitalProductAssets(userId, "digital_product", { files: [file] }, bucket as never),
+      verifyCommerceProductAssets(userId, "digital_product", { files: [file] }, bucket as never),
     ).resolves.toBeUndefined();
     expect(bucket.head).toHaveBeenCalledWith(file.key);
   });
@@ -27,7 +27,7 @@ describe("digital product asset verification", () => {
   it("rejects another creator's private object before touching R2", async () => {
     const bucket = { head: vi.fn() };
     await expect(
-      verifyDigitalProductAssets(
+      verifyCommerceProductAssets(
         userId,
         "digital_product",
         {
@@ -46,17 +46,17 @@ describe("digital product asset verification", () => {
 
   it("rejects missing, changed, and duplicate objects", async () => {
     await expect(
-      verifyDigitalProductAssets(userId, "digital_product", { files: [file] }, {
+      verifyCommerceProductAssets(userId, "digital_product", { files: [file] }, {
         head: vi.fn(async () => null),
       } as never),
     ).rejects.toThrow("is missing");
     await expect(
-      verifyDigitalProductAssets(userId, "digital_product", { files: [file] }, {
+      verifyCommerceProductAssets(userId, "digital_product", { files: [file] }, {
         head: vi.fn(async () => ({ size: 13 })),
       } as never),
     ).rejects.toThrow("changed during upload");
     await expect(
-      verifyDigitalProductAssets(
+      verifyCommerceProductAssets(
         userId,
         "digital_product",
         { files: [file, { ...file, id: "asset-2" }] },
@@ -65,10 +65,29 @@ describe("digital product asset verification", () => {
     ).rejects.toThrow("only be attached once");
   });
 
+  it("verifies a course video's stored type and size before publication", async () => {
+    const video = {
+      ...file,
+      key: `private/users/${userId}/store/lesson.mp4`,
+      mimeType: "video/mp4",
+    };
+    const settings = { lessons: [{ id: "one", title: "First", video }] };
+    const head = vi
+      .fn()
+      .mockResolvedValue({ size: 12, httpMetadata: { contentType: "video/mp4" } });
+    await expect(
+      verifyCommerceProductAssets(userId, "course", settings, { head }),
+    ).resolves.toBeUndefined();
+    head.mockResolvedValue({ size: 12, httpMetadata: { contentType: "application/pdf" } });
+    await expect(verifyCommerceProductAssets(userId, "course", settings, { head })).rejects.toThrow(
+      "MP4 or WebM",
+    );
+  });
+
   it("does not inspect assets for other offer types", async () => {
     const bucket = { head: vi.fn() };
     await expect(
-      verifyDigitalProductAssets(userId, "course", { files: [file] }, bucket as never),
+      verifyCommerceProductAssets(userId, "course", { files: [file] }, bucket as never),
     ).resolves.toBeUndefined();
     expect(bucket.head).not.toHaveBeenCalled();
   });

@@ -4,6 +4,8 @@ import { resolvePublicUsername } from "../username-alias.server";
 import { indexNowUrlsForProfile, notifyIndexNow } from "../indexnow.server";
 import { clearPublicProfileCache } from "../public-profile-cache.server";
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
+import { isValidTimeZone, resolveWorkspaceTimeZone } from "../timezones";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { getPlan, isSelfHostedEdition, requirePlanEntitlement } from "../plan.server";
@@ -36,23 +38,43 @@ import { carryOnboardingDraftMedia, validateOnboardingDraftMedia } from "./media
 
 export const getOnboarding = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
+  .validator((input) =>
+    z
+      .object({
+        browserTimeZone: z.string().max(100).refine(isValidTimeZone).optional(),
+      })
+      .parse(input ?? {}),
+  )
+  .handler(async ({ context, data }) => {
     let session = await readOnboardingSession(context.userId);
     const { data: profile, error } = await db
       .from("profiles")
       .select(
-        "username,display_name,bio,avatar_url,account_timezone,trial_ends_at,page_published,onboarded,billing_catalog",
+        "username,display_name,bio,avatar_url,account_timezone,analytics_timezone,trial_ends_at,page_published,onboarded,billing_catalog",
       )
       .eq("id", context.userId)
       .single();
     if (error) throw new Error("Your workspace could not be loaded.");
+    const { data: postingSchedule, error: scheduleError } = await db
+      .from("social_posting_schedules")
+      .select("timezone")
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    if (scheduleError) throw new Error("Your workspace timezone could not be loaded.");
+    const request = getRequest() as Request & { cf?: { timezone?: string } };
+    const timezone = resolveWorkspaceTimeZone(
+      profile,
+      postingSchedule?.timezone,
+      data.browserTimeZone,
+      request?.cf?.timezone || request?.headers.get("cf-timezone"),
+    );
     if (!session) {
       const brief = onboardingBriefSchema.parse({
         displayName: profile.display_name ?? "",
         username: profile.username ?? "",
         bio: profile.bio ?? "",
         avatarUrl: profile.avatar_url ?? "",
-        timezone: profile.account_timezone ?? "UTC",
+        timezone,
         publishPage: profile.onboarded && profile.page_published,
       });
       const { error: createError } = await db
@@ -73,6 +95,7 @@ export const getOnboarding = createServerFn({ method: "GET" })
     if (connectionError) throw new Error("Connected accounts could not be loaded.");
     return {
       session: sessionView(session),
+      timezone,
       connections: (connections ?? []) as Array<{
         id: string;
         provider: string;

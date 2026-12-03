@@ -47,7 +47,7 @@ import {
 } from "./public-booking-calendar-cache.server";
 import { usernameSchema } from "./username";
 import { resolveCommerceGrantByToken } from "./commerce-access.server";
-import { setSystemPageVisibility } from "./pages.functions";
+import { invalidateCreatorPageCaches, setSystemPageVisibility } from "./pages.functions";
 
 const db = () => supabaseAdmin as any;
 const uuidSchema = z.string().uuid();
@@ -222,7 +222,14 @@ export const setPublicCalendarPage = createServerFn({ method: "POST" })
       .select("username,calendar_page_enabled")
       .single();
     if (error) throw new Error(error.message);
-    await setSystemPageVisibility(context.supabase, context.userId, "calendar", data.enabled);
+    await setSystemPageVisibility(
+      context.supabase,
+      context.userId,
+      "calendar",
+      data.enabled,
+      undefined,
+      "manual",
+    );
     return {
       enabled: Boolean(profile.calendar_page_enabled),
       username: profile.username,
@@ -241,13 +248,24 @@ export const renamePublicCalendarPage = createServerFn({ method: "POST" })
       .select("calendar_page_name,calendar_page_enabled")
       .single();
     if (error) throw new Error(error.message);
-    await setSystemPageVisibility(
-      context.supabase,
-      context.userId,
-      "calendar",
-      Boolean(profile.calendar_page_enabled),
-      profile.calendar_page_name,
-    );
+    // Renaming changes only the label, including when Link visibility differs from the legacy flag.
+    const { data: page, error: pageError } = await db()
+      .from("pages")
+      .update({ name: profile.calendar_page_name })
+      .eq("user_id", context.userId)
+      .eq("system", "calendar")
+      .select("id")
+      .maybeSingle();
+    if (pageError) throw new Error(pageError.message);
+    if (page) await invalidateCreatorPageCaches(context.supabase, context.userId);
+    else
+      await setSystemPageVisibility(
+        context.supabase,
+        context.userId,
+        "calendar",
+        Boolean(profile.calendar_page_enabled),
+        profile.calendar_page_name,
+      );
     return { name: profile.calendar_page_name };
   });
 

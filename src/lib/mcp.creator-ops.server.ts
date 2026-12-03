@@ -15,6 +15,7 @@ import {
   renamePageForCreator,
   deletePageForCreator,
   setSystemPageVisibility,
+  invalidateCreatorPageCaches,
   isHomepageNewsletterSignup,
   reconcileNewsletterPageVisibility,
 } from "./pages.functions";
@@ -34,7 +35,7 @@ import {
   isCommerceOfferKind,
   type CommerceProductRecord,
 } from "./commerce";
-import { verifyDigitalProductAssets } from "./commerce-assets.server";
+import { verifyCommerceProductAssets } from "./commerce-assets.server";
 import { requireCreatorStorePaymentSetup } from "./payment-connection-policy.server";
 import { getMediaBucket } from "./r2-storage.server";
 import { nextEmptyGridRow } from "./grid-geometry";
@@ -437,7 +438,7 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
       throw new Error("Product could not be deleted.");
     }
     if (result.deleted === true) {
-      const keys = privateProductAssetKeys(product.settings, context.userId);
+      const keys = privateProductAssetKeys(product.settings, context.userId, product.kind);
       if (keys.length)
         await getMediaBucket()
           .delete(keys)
@@ -495,7 +496,7 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
       throw new Error("An existing product cannot be changed into a different type.");
     }
     await requireCommerceKind(context.userId, current.kind);
-    await verifyDigitalProductAssets(context.userId, data.product.kind, data.product.settings);
+    await verifyCommerceProductAssets(context.userId, data.product.kind, data.product.settings);
     const patch = productPatch(data.product, current.noindex);
     if (current.status === "published") {
       await validateCommerceProductPublication(context.userId, {
@@ -521,7 +522,7 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
   ) {
     await requireCreatorStorePaymentSetup(context.userId);
   }
-  await verifyDigitalProductAssets(context.userId, data.product.kind, data.product.settings);
+  await verifyCommerceProductAssets(context.userId, data.product.kind, data.product.settings);
   if (data.product.kind === "coaching_call" && data.addToBento) {
     await requireCalendarBlockSetup(client, context.userId);
   }
@@ -695,13 +696,35 @@ export async function mutateCalendar(context: CreatorMcpContext, input: unknown)
       .select("username,calendar_page_enabled,calendar_page_name")
       .single();
     if (error) throw new Error("Calendar page could not be updated.");
-    await setSystemPageVisibility(
-      context.supabase,
-      context.userId,
-      "calendar",
-      Boolean(profile.calendar_page_enabled),
-      data.action === "rename_public_page" ? data.name : undefined,
-    );
+    if (data.action === "set_public_page") {
+      await setSystemPageVisibility(
+        context.supabase,
+        context.userId,
+        "calendar",
+        data.enabled,
+        undefined,
+        "manual",
+      );
+    } else {
+      // Labels must not restore a stale profile flag over a manual Link visibility choice.
+      const { data: page, error: pageError } = await client
+        .from("pages")
+        .update({ name: data.name })
+        .eq("user_id", context.userId)
+        .eq("system", "calendar")
+        .select("id")
+        .maybeSingle();
+      if (pageError) throw new Error("Calendar page could not be renamed.");
+      if (page) await invalidateCreatorPageCaches(context.supabase, context.userId);
+      else
+        await setSystemPageVisibility(
+          context.supabase,
+          context.userId,
+          "calendar",
+          Boolean(profile.calendar_page_enabled),
+          data.name,
+        );
+    }
     return profile;
   }
   if (data.action === "set_review_visibility") {

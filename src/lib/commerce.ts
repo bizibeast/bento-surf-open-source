@@ -3,6 +3,7 @@ import { z } from "zod";
 import { publicProductPath } from "./application-urls";
 import { isCommerceProductListed } from "./commerce-visibility";
 import { commerceBuyerQuestionSettingsError } from "./commerce-buyer-questions";
+import { getCommunityBranding } from "./community-branding";
 
 export const COMMERCE_PRODUCT_KINDS = [
   "digital_product",
@@ -112,6 +113,10 @@ export type CommerceAsset = {
   mimeType: string;
 };
 
+export function isCourseVideoType(value: unknown) {
+  return value === "video/mp4" || value === "video/webm";
+}
+
 export type CommerceLesson = {
   id: string;
   moduleTitle?: string;
@@ -119,6 +124,8 @@ export type CommerceLesson = {
   title: string;
   summary?: string;
   contentType?: "text" | "video" | "file" | "link";
+  video?: CommerceAsset;
+  hasVideo?: boolean;
   body?: string;
   url?: string;
   isPreview?: boolean;
@@ -167,6 +174,7 @@ export type CommerceProductSettings = {
   replayUrl?: string;
   replayAvailable?: boolean;
   welcomeMessage?: string;
+  communityAvatarUrl?: string | null;
   rules?: string;
   allowMemberPosts?: boolean;
   benefits?: string[];
@@ -328,7 +336,11 @@ export function commerceProductPublishabilityError(
             String(lesson.summary || "").trim().length > 1_000 ||
             String(lesson.body || "").length > 20_000 ||
             (String(lesson.url || "").trim() && !validCommerceHttpUrl(lesson.url)) ||
-            (!String(lesson.body || "").trim() && !String(lesson.url || "").trim()),
+            (lesson.video != null &&
+              (!lesson.video.key || !isCourseVideoType(lesson.video.mimeType))) ||
+            (!lesson.video &&
+              !String(lesson.body || "").trim() &&
+              !String(lesson.url || "").trim()),
         )
       ) {
         return "Every course lesson needs valid, reasonably sized content and a title.";
@@ -798,8 +810,8 @@ export const COMMERCE_KINDS: readonly CommerceKindDefinition[] = [
     family: "sell",
     label: "e-Course",
     shortLabel: "Course",
-    description: "Create a private course with modules, lessons, and files.",
-    setupHint: "Add lessons now, then keep expanding the course after publishing.",
+    description: "Create a video course and organize your lessons into modules.",
+    setupHint: "Upload your lesson videos in the order you want students to watch them.",
     defaultPricing: "one_time",
     defaultCta: "Start learning",
     tint: "amber",
@@ -1106,6 +1118,8 @@ function sanitizeCommerceDeliverySettingsForPublic(
   rawSettings: unknown,
 ): CommerceProductSettings {
   const settings = commerceSettingRecord(rawSettings);
+  const { avatarUrl } = getCommunityBranding({ kind, settings });
+  const communityBranding = avatarUrl ? { communityAvatarUrl: avatarUrl } : {};
   switch (kind) {
     case "digital_product":
       return {
@@ -1152,13 +1166,10 @@ function sanitizeCommerceDeliverySettingsForPublic(
         replayAvailable: Boolean(settings.replayUrl),
       };
     case "paid_community":
-      return {
-        welcomeMessage: String(settings.welcomeMessage || ""),
-        rules: String(settings.rules || ""),
-        allowMemberPosts: settings.allowMemberPosts !== false,
-      };
+      return communityBranding;
     case "membership":
       return {
+        ...communityBranding,
         benefits: commerceSettingArray(settings.benefits)
           .map((benefit) => String(benefit))
           .filter(Boolean),

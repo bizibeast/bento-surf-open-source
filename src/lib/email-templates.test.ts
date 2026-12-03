@@ -437,7 +437,8 @@ describe("Bento email templates", () => {
     });
 
     expect(email.subject).toContain("Creator Circle");
-    expect(email.html).toContain("The July resources are ready.");
+    expect(email.html).not.toContain("The July resources are ready.");
+    expect(email.text).toContain("Sign in to your private member space");
     expect(email.text).toContain("Open my community");
   });
 
