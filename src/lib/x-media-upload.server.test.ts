@@ -5,6 +5,35 @@ import { X_MEDIA_CHUNK_BYTES } from "./social-provider-media";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("X v2 media upload", () => {
+  it("requires an explicit success when checking asynchronous media processing", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "https://bento.surf/video.mp4")
+          return new Response(new Uint8Array([1, 2, 3]), {
+            headers: { "content-type": "video/mp4", "content-length": "3" },
+          });
+        if (url.endsWith("/initialize")) return Response.json({ data: { id: "12345" } });
+        if (url.endsWith("/finalize"))
+          return Response.json({ data: { processing_info: { state: "pending" } } });
+        return Response.json({});
+      }),
+    );
+    await expect(
+      uploadXMediaChunked(
+        "token",
+        {
+          key: "video.mp4",
+          url: "https://bento.surf/video.mp4",
+          name: "video.mp4",
+          mimeType: "video/mp4",
+          size: 3,
+        },
+        "tweet_video",
+      ),
+    ).rejects.toMatchObject({ code: "media_processing_unconfirmed" });
+  });
+
   it("uploads the reported 156 MB failure unchanged in bounded chunks and retries only the failed chunk", async () => {
     const totalBytes = 156_581_249;
     let sent = 0;

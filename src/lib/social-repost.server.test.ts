@@ -26,6 +26,17 @@ vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: {} }));
 import { createNativeRepost, removeNativeRepost } from "./social-repost.server";
 
 describe("native repost provider requests", () => {
+  it.each([{}, " "])("rejects malformed LinkedIn repost receipts", async (id) => {
+    provider.providerJson.mockResolvedValueOnce({
+      data: { id },
+      response: { headers: new Headers() },
+    });
+    await expect(
+      createNativeRepost("linkedin", { provider_user_id: "owner" }, "urn:li:share:parent"),
+    ).rejects.toMatchObject({ code: "outcome_unknown" });
+    expect(provider.providerJson.mock.calls[0][3]).toBe(true);
+  });
+
   beforeEach(() => {
     provider.accessTokenForConnection.mockReset().mockResolvedValue("token");
     provider.providerJson.mockReset();

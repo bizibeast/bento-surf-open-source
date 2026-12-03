@@ -7,6 +7,7 @@ import {
 import { scheduledPostAutoDmSchemas } from "./scheduled-post-auto-dm";
 import { z } from "zod";
 import { socialMediaSizeError } from "./social-media-limits";
+import { normalizeDashes } from "./text/dashes";
 import { SOCIAL_IMAGE_OPTIMIZATION_MAX_BYTES } from "./social-provider-media";
 import { isoToZonedDateTimeInput, zonedDateTimeInputToIso } from "./local-datetime";
 import { isValidTimeZone } from "./timezones";
@@ -218,18 +219,35 @@ export function defaultScheduleTime(now = new Date()) {
   return localDateTimeValue(date);
 }
 
-/** Prefill datetime-local for composing from a calendar day. Past days clamp to soonest valid time. */
-export function scheduleTimeForDate(date: Date, now = new Date()) {
-  if (socialCalendarDateKey(date) === socialCalendarDateKey(now)) return defaultScheduleTime(now);
+/** Calendar dates are local Date carriers for a wall-clock date, not publishing instants. */
+export function socialCalendarToday(timeZone: string, now = new Date()) {
+  return new Date(`${isoToZonedDateTimeInput(now.toISOString(), timeZone).slice(0, 10)}T12:00:00`);
+}
 
+/** Prefill a calendar day using the selected timezone for today and past-day checks. */
+export function scheduleTimeForDate(date: Date, now = new Date(), timeZone?: string) {
+  if (timeZone) {
+    const todayKey = socialCalendarDateKey(socialCalendarToday(timeZone, now));
+    const dayKey = socialCalendarDateKey(date);
+    if (dayKey <= todayKey)
+      return isoToZonedDateTimeInput(
+        new Date(now.getTime() + (dayKey === todayKey ? 30 : 1) * 60_000).toISOString(),
+        timeZone,
+      );
+    return `${socialCalendarDateKey(date)}T12:00`;
+  }
+  if (socialCalendarDateKey(date) === socialCalendarDateKey(now)) return defaultScheduleTime(now);
   const next = new Date(date);
   next.setHours(12, 0, 0, 0);
   if (next.getTime() < now.getTime() + 60_000) return minimumScheduleTime(now);
   return localDateTimeValue(next);
 }
 
-export function isSchedulableCalendarDay(date: Date, now = new Date()) {
-  return socialCalendarDateKey(date) >= socialCalendarDateKey(now);
+export function isSchedulableCalendarDay(date: Date, now = new Date(), timeZone?: string) {
+  return (
+    socialCalendarDateKey(date) >=
+    socialCalendarDateKey(timeZone ? socialCalendarToday(timeZone, now) : now)
+  );
 }
 
 export type PostingSlot = { day: number; time: string };
@@ -838,6 +856,10 @@ export function youtubeDescriptionFrom(body: string, settings: Record<string, un
   return typeof settings.description === "string" ? settings.description.trim() : body;
 }
 
+export function youtubeDescriptionBytes(description: string) {
+  return new TextEncoder().encode(description).byteLength;
+}
+
 /** YouTube classifies new square or vertical videos up to 3 minutes as Shorts. */
 export const YOUTUBE_SHORT_MAX_SECONDS = 180;
 
@@ -908,10 +930,12 @@ function invalidVideoCover(
   if (!kind) return null;
   const hasVideo = media.some((item) => item.mimeType.startsWith("video/"));
   if (kind === "image") {
-    const image = parseSchedulerMediaSetting(
-      provider === "youtube" ? settings.thumbnail : settings.cover,
-    );
-    if (!image) return null;
+    const value = provider === "youtube" ? settings.thumbnail : settings.cover;
+    const image = parseSchedulerMediaSetting(value);
+    if (!image)
+      return value == null
+        ? null
+        : `${name} thumbnail is invalid. Upload it again before publishing.`;
     if (!hasVideo) return `${name} thumbnails can only be added to a video.`;
     if (provider === "instagram" && media.length !== 1) {
       return "Instagram thumbnails are for a single Reel, not a carousel.";
@@ -1402,6 +1426,19 @@ export const socialPostInputSchema = z
 
 export type SocialPostInput = z.infer<typeof socialPostInputSchema>;
 
+function hasInvalidPublishingText(text: string) {
+  for (const character of text) {
+    const code = character.codePointAt(0)!;
+    if (
+      (code < 32 && ![9, 10, 13].includes(code)) ||
+      code === 127 ||
+      (code >= 0xd800 && code <= 0xdfff)
+    )
+      return true;
+  }
+  return false;
+}
+
 export function validatePostForProviders(
   body: string,
   media: SchedulerMedia[],
@@ -1410,12 +1447,35 @@ export function validatePostForProviders(
   providerSettings: SocialProviderSettings = {},
   xCapabilities?: XAccountCapabilities | null,
   tiktokDirectPostAudited = false,
-  validationStage: "publish" | "draft_handoff" = "publish",
+  validationStage: "publish" | "draft_handoff" | "delivery" = "publish",
 ) {
   const errors: Partial<Record<SocialProvider, string>> = {};
   for (const provider of providers) {
     const definition = SOCIAL_PROVIDER_DEFINITIONS[provider];
     const settings = providerSettings[provider] || {};
+    const textFields = [
+      typeof settings.bodyOverride === "string" ? settings.bodyOverride : body,
+      typeof settings.titleOverride === "string" ? settings.titleOverride : title,
+      ...(provider === "youtube" && typeof settings.description === "string"
+        ? [settings.description]
+        : []),
+      ...(provider === "linkedin" && typeof settings.firstComment === "string"
+        ? [settings.firstComment]
+        : []),
+      ...(provider === "twitter" && Array.isArray(settings.threadReplies)
+        ? settings.threadReplies.filter((part): part is string => typeof part === "string")
+        : []),
+    ];
+    if (textFields.some(hasInvalidPublishingText)) {
+      errors[provider] =
+        `${definition.name} text contains invalid Unicode or control characters. Edit the text before publishing.`;
+      continue;
+    }
+    if (media.some((item) => !schedulerMediaKindForMime(item.mimeType))) {
+      errors[provider] =
+        `${definition.name} has an unsupported media attachment. Remove or replace it before publishing.`;
+      continue;
+    }
     const followUpError =
       provider === "twitter"
         ? xThreadError(
@@ -1452,16 +1512,30 @@ export function validatePostForProviders(
       errors[provider] = sizeError;
       continue;
     }
-    const providerBody = typeof settings.bodyOverride === "string" ? settings.bodyOverride : body;
-    const providerTitle =
-      typeof settings.titleOverride === "string" ? settings.titleOverride : title;
+    const providerBody = normalizeDashes(
+      typeof settings.bodyOverride === "string" ? settings.bodyOverride : body,
+    );
+    const providerTitle = normalizeDashes(
+      typeof settings.titleOverride === "string" ? settings.titleOverride : title,
+    );
+    if (provider === "instagram") {
+      // Count caption tags, excluding URL fragments and email addresses.
+      const caption = providerBody.replace(/https?:\/\/\S+/g, "");
+      const hashtags = caption.match(/(?<![\p{L}\p{M}\p{N}_])#[\p{L}\p{M}\p{N}_]+/gu) || [];
+      const mentions = caption.match(/(?<![A-Za-z0-9._%+])@[A-Za-z0-9._]+/g) || [];
+      if (hashtags.length > 30 || mentions.length > 20) {
+        errors.instagram =
+          "Instagram captions allow up to 30 hashtags and 20 @mentions. Edit the caption before publishing.";
+        continue;
+      }
+    }
     const xArticle = provider === "twitter" && settings.kind === "article";
     if (xArticle) {
       if (providers.length !== 1) {
         errors.twitter = "Publish an X Article to X only.";
         continue;
       }
-      if (!xCapabilities?.canPublishArticles) {
+      if (validationStage !== "delivery" && !xCapabilities?.canPublishArticles) {
         errors.twitter =
           "X Articles require a Premium, Premium+, or eligible organization account.";
         continue;
@@ -1492,11 +1566,27 @@ export function validatePostForProviders(
       }
     }
     const textForLimit =
-      provider === "youtube" ? youtubeDescriptionFrom(providerBody, settings) : providerBody;
+      provider === "youtube"
+        ? normalizeDashes(youtubeDescriptionFrom(providerBody, settings))
+        : providerBody;
+    if (provider === "youtube") {
+      if (youtubeDescriptionBytes(textForLimit) > 5_000) {
+        errors.youtube =
+          "YouTube descriptions allow 5,000 UTF-8 bytes. Shorten the description before publishing.";
+        continue;
+      }
+      if (/[<>]/.test(textForLimit + providerTitle)) {
+        errors.youtube =
+          "YouTube titles and descriptions cannot contain angle brackets (< or >). Edit the text before publishing.";
+        continue;
+      }
+    }
     const maxText =
       provider === "twitter" &&
       settings.threadReplies == null &&
-      (xCapabilities?.canPostLong || validationStage === "draft_handoff")
+      (xCapabilities?.canPostLong ||
+        validationStage === "draft_handoff" ||
+        validationStage === "delivery")
         ? X_LONG_POST_LIMIT
         : definition.maxText;
     const textLength =
@@ -1582,6 +1672,16 @@ export function validatePostForProviders(
     ) {
       errors[provider] = "LinkedIn cannot mix images and video in one post.";
       continue;
+    }
+    if (provider === "linkedin") {
+      if (media.filter((item) => item.mimeType.startsWith("video/")).length > 1) {
+        errors.linkedin = "LinkedIn accepts one video per post.";
+        continue;
+      }
+      if (media.filter((item) => schedulerMediaKindForMime(item.mimeType) === "file").length > 1) {
+        errors.linkedin = "LinkedIn accepts one document per post.";
+        continue;
+      }
     }
     if (provider === "twitter") {
       const images = media.filter((item) => item.mimeType.startsWith("image/"));
@@ -1697,6 +1797,11 @@ export function validatePostForProviders(
         continue;
       }
       if (kind === "link") {
+        if (providerBody.trim()) {
+          errors.reddit =
+            "Choose a Reddit text post to include this body, or remove the body from the link post.";
+          continue;
+        }
         try {
           const url = new URL(String(settings.url || ""));
           if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error();

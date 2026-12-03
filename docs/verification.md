@@ -1,5 +1,19 @@
 # Verification status
 
+## December 3, 2026 community member verification and channels
+
+Reviewed shared source: `044ae798959667f46d418768ccdfbc5ee4a95cd8`. The public port preserves public history, self-hosted setup, instance configuration, licensing, root routes and the public-only edition migration. The shared source revision is recorded in `upstream-source.json`.
+
+Community access now requires a one-time email code and a session scoped to the member's individual community grant. Creators can manage channels; member feeds, comments, resources, notifications and moderation respect channel visibility and archival. Member names and uploaded avatars appear across the member portal, with grant-scoped upload authorization and database-backed avatar replacement and cleanup. Older community products receive a General channel.
+
+Apply the included `20261203063556_community_email_verification.sql`, `20261203063637_community_channels.sql` and `20261203065510_community_avatar_lifecycle.sql` migrations before upgrading. The port also includes shared course-video delivery, onboarding timezone preservation, upload and social publishing fixes since the prior public snapshot.
+
+Public verification: 570 focused tests across 43 distinct files; TypeScript with a 4 GiB heap limit; the production build and generated Cloudflare Worker entry; working-tree boundary and complete reachable-history scans; and diff whitespace checks. The boundary CLI test was rerun successfully after restoring Bun to the execution PATH. Shared-source parity reports zero missing, stale, removed or unclassified paths. These are source and packaging checks; a fresh operator database and deployed instance were not exercised by this public port.
+
+Public-specific transforms retain configured instance origins and neutral test URLs. The local concurrency harness requires an explicit `SUPABASE_DB_CONTAINER` and uses synthetic fixtures; the onboarding timezone harness creates its own temporary local PostgreSQL database. Python syntax and the concurrency harness's missing-container guard pass. Hosted SEO writing/recovery and help-center reserve files are excluded, including their tests; private operational documentation and deployment configuration are excluded.
+
+No hosted migration, deployment, provider call or customer email was performed by this public port. Operators must apply the migrations and configure their own infrastructure and approved email provider before upgrading.
+
 ## November 27, 2026 commerce and workspace parity
 
 Reviewed shared source: `f6a549c94088f2d928124db1f0fd67e46c9f78e3`. The public port starts from public upstream `8a5145bc8b45c59998bdb4b1d6cf03ee558c4e69` and preserves public history, setup, neutral configuration, licensing, and operator-owned infrastructure.

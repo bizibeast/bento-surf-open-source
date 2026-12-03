@@ -51,6 +51,114 @@ const image: SchedulerMedia = {
 const video = { ...image, key: "video.mp4", name: "video.mp4", mimeType: "video/mp4" };
 
 describe("social scheduler validation", () => {
+  it.each(["youtube", "instagram"] as const)(
+    "rejects malformed %s thumbnail metadata instead of omitting it",
+    (provider) => {
+      expect(
+        validatePostForProviders("Caption", [video], [provider], "Title", {
+          [provider]: {
+            [provider === "youtube" ? "thumbnail" : "cover"]: {
+              url: "https://bento.surf/cover.jpg",
+            },
+          },
+        })[provider],
+      ).toMatch(/thumbnail.*invalid|invalid.*thumbnail/i);
+    },
+  );
+
+  it("enforces Instagram's caption tag limits without dropping the caption", () => {
+    const hashtags = Array.from({ length: 30 }, (_, index) => `#topic${index}`).join(" ");
+    const mentions = Array.from({ length: 20 }, (_, index) => `@person${index}`).join(" ");
+    expect(validatePostForProviders(`${hashtags}\n${mentions}`, [image], ["instagram"])).toEqual(
+      {},
+    );
+    expect(
+      validatePostForProviders(`${hashtags} #extra`, [image], ["instagram"]).instagram,
+    ).toMatch(/30 hashtags/);
+    expect(
+      validatePostForProviders(`${mentions} @extra`, [image], ["instagram"]).instagram,
+    ).toMatch(/20.*mentions/);
+    expect(
+      validatePostForProviders(`${hashtags} https://example.com/#fragment`, [image], ["instagram"]),
+    ).toEqual({});
+    expect(
+      validatePostForProviders(`${mentions} user@example.com`, [image], ["instagram"]),
+    ).toEqual({});
+  });
+
+  it.each(["broken \ud800 text", "text\u0000hidden tail"])(
+    "rejects text that cannot safely survive platform encoding",
+    (body) => {
+      expect(validatePostForProviders(body, [], ["facebook"]).facebook).toMatch(
+        /invalid.*text|text.*invalid/i,
+      );
+    },
+  );
+
+  it("does not allow a Reddit link to discard a supplied body", () => {
+    expect(
+      validatePostForProviders("Keep this paragraph", [], ["reddit"], "Title", {
+        reddit: { community: "creators", kind: "link", url: "https://example.com" },
+      }).reddit,
+    ).toMatch(/text post/i);
+  });
+
+  it("checks YouTube descriptions in UTF-8 bytes without shortening Unicode text", () => {
+    const description = "🙂".repeat(1_250);
+    expect(validatePostForProviders(description, [video], ["youtube"], "Title")).toEqual({});
+    expect(
+      validatePostForProviders(`${description}a`, [video], ["youtube"], "Title").youtube,
+    ).toMatch(/5,000.*bytes/i);
+    expect(
+      validatePostForProviders("Short", [video], ["youtube"], "Title", {
+        youtube: { description: "अ".repeat(1_667) },
+      }).youtube,
+    ).toMatch(/5,000.*bytes/i);
+  });
+
+  it.each(["<", ">"])(
+    "rejects YouTube text containing unsupported %s instead of changing it",
+    (bracket) => {
+      expect(
+        validatePostForProviders(`Keep ${bracket} everything`, [video], ["youtube"], "Title")
+          .youtube,
+      ).toMatch(/angle brackets/i);
+      expect(
+        validatePostForProviders("Description", [video], ["youtube"], `Title ${bracket} end`)
+          .youtube,
+      ).toMatch(/angle brackets/i);
+    },
+  );
+
+  it.each(PUBLIC_SOCIAL_PROVIDERS)(
+    "rejects an attachment that %s would otherwise ignore",
+    (provider) => {
+      const unknown = { ...image, mimeType: "audio/mpeg" };
+      expect(
+        validatePostForProviders("Full caption", [unknown], [provider], "Title", {
+          tiktok: { privacyLevel: "SELF_ONLY" },
+        })[provider],
+      ).toMatch(/unsupported.*media|media.*unsupported/i);
+    },
+  );
+
+  it.each([video, { ...image, mimeType: "application/pdf" }])(
+    "rejects multiple LinkedIn single-file attachments",
+    (file) => {
+      expect(validatePostForProviders("Full caption", [file, file], ["linkedin"]).linkedin).toMatch(
+        /one video|one document/i,
+      );
+    },
+  );
+
+  it("validates every X thread part after dash normalization", () => {
+    expect(
+      validatePostForProviders("Root", [], ["twitter"], "", {
+        twitter: { threadReplies: [`${"a".repeat(278)}\u2014b`] },
+      }).twitter,
+    ).toMatch(/Thread post 2 allows 280/);
+  });
+
   it("keeps unfinished text as a draft before a destination is selected", () => {
     const input = {
       body: "An idea in progress",
@@ -1002,4 +1110,12 @@ it("validates standard X links and Unicode using provider weights", () => {
     ),
   ).toEqual({});
   expect(validatePostForProviders("界".repeat(141), [], ["twitter"]).twitter).toContain("280");
+});
+
+it("uses the account's day when the browser is still on yesterday", () => {
+  const now = new Date("2026-12-03T20:00:00Z");
+  const yesterday = new Date(2026, 11, 3, 12);
+  const today = new Date(2026, 11, 4, 12);
+  expect(isSchedulableCalendarDay(yesterday, now, "Asia/Kolkata")).toBe(false);
+  expect(scheduleTimeForDate(today, now, "Asia/Kolkata")).toBe("2026-12-04T02:00");
 });

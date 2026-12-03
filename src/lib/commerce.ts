@@ -113,6 +113,10 @@ export type CommerceAsset = {
   mimeType: string;
 };
 
+export function isCourseVideoType(value: unknown) {
+  return value === "video/mp4" || value === "video/webm";
+}
+
 export type CommerceLesson = {
   id: string;
   moduleTitle?: string;
@@ -120,6 +124,8 @@ export type CommerceLesson = {
   title: string;
   summary?: string;
   contentType?: "text" | "video" | "file" | "link";
+  video?: CommerceAsset;
+  hasVideo?: boolean;
   body?: string;
   url?: string;
   isPreview?: boolean;
@@ -330,7 +336,11 @@ export function commerceProductPublishabilityError(
             String(lesson.summary || "").trim().length > 1_000 ||
             String(lesson.body || "").length > 20_000 ||
             (String(lesson.url || "").trim() && !validCommerceHttpUrl(lesson.url)) ||
-            (!String(lesson.body || "").trim() && !String(lesson.url || "").trim()),
+            (lesson.video != null &&
+              (!lesson.video.key || !isCourseVideoType(lesson.video.mimeType))) ||
+            (!lesson.video &&
+              !String(lesson.body || "").trim() &&
+              !String(lesson.url || "").trim()),
         )
       ) {
         return "Every course lesson needs valid, reasonably sized content and a title.";
@@ -800,8 +810,8 @@ export const COMMERCE_KINDS: readonly CommerceKindDefinition[] = [
     family: "sell",
     label: "e-Course",
     shortLabel: "Course",
-    description: "Create a private course with modules, lessons, and files.",
-    setupHint: "Add lessons now, then keep expanding the course after publishing.",
+    description: "Create a video course and organize your lessons into modules.",
+    setupHint: "Upload your lesson videos in the order you want students to watch them.",
     defaultPricing: "one_time",
     defaultCta: "Start learning",
     tint: "amber",

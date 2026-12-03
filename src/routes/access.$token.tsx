@@ -1,13 +1,20 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { CommunityIdentity } from "@/components/community/CommunityIdentity";
+import { CommunityEmailGate } from "@/components/community/CommunityEmailGate";
+import {
+  CommunityPortal,
+  type CommerceCommunityPostRecord,
+  type CommerceCommunityCommentRecord,
+  type CommerceCommunityNotificationRecord,
+} from "@/components/community/CommunityMemberPortal";
+import type { CommunityChannel } from "@/lib/community-channels";
+export { CommunityPortal } from "@/components/community/CommunityMemberPortal";
 import { PublicProductTheme } from "@/components/public/PublicProductTheme";
 import type { PublicCreatorThemeInput } from "@/lib/public-creator-theme";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
-  Bell,
-  BellOff,
   CalendarDays,
   CalendarX2,
   Check,
@@ -17,19 +24,14 @@ import {
   Clock3,
   Download,
   ExternalLink,
-  EyeOff,
   FileText,
   GraduationCap,
   Loader2,
   LockKeyhole,
-  MessageCircle,
-  Link2,
   PlayCircle,
   Radio,
-  Send,
   ShieldCheck,
   ShoppingBag,
-  UsersRound,
 } from "lucide-react";
 import { toast } from "sonner";
 import { publicProfileUrl } from "@/lib/application-urls";
@@ -38,12 +40,7 @@ import { FontApplier } from "@/components/FontApplier";
 import {
   cancelCommerceBooking,
   createCommerceBooking,
-  createCommerceCommunityComment,
-  createCommerceCommunityPost,
   getCommerceAccess,
-  markCommerceCommunityNotificationsRead,
-  moderateCommerceCommunityContent,
-  saveCommerceCommunityPreferences,
   setCommerceCourseLessonProgress,
 } from "@/lib/commerce.functions";
 import {
@@ -76,38 +73,6 @@ type CommerceBookingRecord = {
   status: string;
 };
 
-type CommerceCommunityPostRecord = {
-  id: string;
-  author_kind: "creator" | "member";
-  author_name: string;
-  body: string;
-  is_pinned: boolean;
-  resources?: Array<{ label: string; url: string }>;
-  moderation_status?: "published" | "hidden" | "removed";
-  created_at: string;
-};
-
-type CommerceCommunityCommentRecord = {
-  id: string;
-  post_id: string;
-  author_kind: "creator" | "member";
-  author_name: string;
-  body: string;
-  moderation_status?: "published" | "hidden" | "removed";
-  created_at: string;
-};
-
-type CommerceCommunityNotificationRecord = {
-  id: string;
-  post_id: string | null;
-  comment_id: string | null;
-  kind: "creator_post" | "comment" | "reply" | "moderation";
-  title: string;
-  body: string;
-  is_read: boolean;
-  created_at: string;
-};
-
 type CommerceAccessData = {
   product: CommerceProductRecord;
   creator: {
@@ -125,6 +90,7 @@ type CommerceAccessData = {
     id: string;
     buyer_email: string;
     member_name?: string | null;
+    member_avatar_url?: string | null;
     community_role?: "member" | "moderator";
     community_notifications_enabled?: boolean;
   };
@@ -132,6 +98,8 @@ type CommerceAccessData = {
   posts: CommerceCommunityPostRecord[];
   comments: CommerceCommunityCommentRecord[];
   communityNotifications: CommerceCommunityNotificationRecord[];
+  communityChannels?: CommunityChannel[];
+  selectedCommunityChannelId?: string | null;
   webinarRegistration: WebinarRegistrationRecord | null;
   lessons: CommerceLesson[];
   bundleProducts: Array<{
@@ -177,7 +145,7 @@ function safeWebMcpLesson(
     summary: safeWebMcpText(lesson.summary, 1_000),
     body: safeWebMcpText(lesson.body, 8_000),
     contentType: lesson.contentType ?? "text",
-    resourceAvailable: Boolean(safeNavigationHref(lesson.url)),
+    resourceAvailable: Boolean(lesson.hasVideo || safeNavigationHref(lesson.url)),
     completed: completedLessonIds.has(lesson.id),
   };
 }
@@ -369,17 +337,73 @@ function AccessPageFrame({
   );
 }
 
+type CommunityVerificationRequired = { requiresCommunityVerification: true };
+type CommerceAccessLoad = CommerceAccessData | CommunityVerificationRequired | null;
+const needsCommunityVerification = (
+  value: CommerceAccessLoad,
+): value is CommunityVerificationRequired =>
+  Boolean(value && "requiresCommunityVerification" in value);
+
 function CommerceAccessPage() {
-  const initial = Route.useLoaderData() as CommerceAccessData | null;
+  const initial = Route.useLoaderData() as CommerceAccessLoad;
   const { token } = Route.useParams();
-  const [data, setData] = useState<CommerceAccessData | null>(initial);
-  const now = useLiveNow(initial?.serverNow || "1970-01-01T00:00:00.000Z");
+  return <CommerceAccessSession key={token} token={token} initial={initial} />;
+}
+
+function CommerceAccessSession({ token, initial }: { token: string; initial: CommerceAccessLoad }) {
+  const [data, setData] = useState<CommerceAccessData | null>(
+    needsCommunityVerification(initial) ? null : initial,
+  );
+  const [verificationRequired, setVerificationRequired] = useState(
+    needsCommunityVerification(initial),
+  );
+  const [channelLoading, setChannelLoading] = useState(false);
+  const [channelError, setChannelError] = useState<string | null>(null);
+  const channelRequest = useRef(0);
+  const now = useLiveNow(data?.serverNow || "1970-01-01T00:00:00.000Z");
+  const acceptAccess = (result: CommerceAccessLoad) => {
+    if (needsCommunityVerification(result)) {
+      setData(null);
+      setVerificationRequired(true);
+    } else {
+      setData(result);
+      setVerificationRequired(false);
+    }
+  };
+  const loadChannel = async (channelId: string) => {
+    const request = ++channelRequest.current;
+    setChannelLoading(true);
+    setChannelError(null);
+    try {
+      const result = await getCommerceAccess({ data: { token, channelId } });
+      if (request === channelRequest.current) acceptAccess(result as CommerceAccessLoad);
+    } catch (error) {
+      if (request === channelRequest.current)
+        setChannelError(
+          error instanceof Error ? error.message : "This channel could not be loaded.",
+        );
+    } finally {
+      if (request === channelRequest.current) setChannelLoading(false);
+    }
+  };
   const webMcpTools = useMemo(
     () => (data ? commerceAccessWebMcpTools(data, now) : []),
     [data, now],
   );
   useWebMcpTools(webMcpTools);
 
+  if (verificationRequired)
+    return (
+      <CommunityEmailGate
+        token={token}
+        onVerified={async () => {
+          const result = await getCommerceAccess({ data: { token } });
+          if (needsCommunityVerification(result as CommerceAccessLoad) || !result)
+            throw new Error("This membership could not be opened. Try verifying again.");
+          acceptAccess(result as CommerceAccessLoad);
+        }}
+      />
+    );
   if (!data) return <InvalidAccess />;
   const { product, creator, grant } = data;
   const definition = commerceKind(product.kind as CommerceProductKind);
@@ -544,49 +568,90 @@ function CommerceAccessPage() {
             <WebinarPortal product={product} registration={data.webinarRegistration} now={now} />
           )}
           {(product.kind === "paid_community" || product.kind === "membership") && (
-            <CommunityPortal
-              product={product}
-              posts={data.posts || []}
-              comments={data.comments || []}
-              notifications={data.communityNotifications || []}
-              grant={grant}
-              token={token}
-              onPost={(post) => setData({ ...data, posts: [post, ...(data.posts || [])] })}
-              onComment={(comment) =>
-                setData({ ...data, comments: [...(data.comments || []), comment] })
-              }
-              onPreferences={(memberName, notificationsEnabled) =>
-                setData({
-                  ...data,
-                  grant: {
-                    ...data.grant,
-                    member_name: memberName,
-                    community_notifications_enabled: notificationsEnabled,
-                  },
-                })
-              }
-              onNotificationsRead={(ids) =>
-                setData({
-                  ...data,
-                  communityNotifications: (data.communityNotifications || []).map((item) =>
-                    ids.includes(item.id) ? { ...item, is_read: true } : item,
-                  ),
-                })
-              }
-              onModerated={(kind, contentId) =>
-                setData({
-                  ...data,
-                  posts:
-                    kind === "post"
-                      ? (data.posts || []).filter((item) => item.id !== contentId)
-                      : data.posts,
-                  comments:
-                    kind === "comment"
-                      ? (data.comments || []).filter((item) => item.id !== contentId)
-                      : data.comments,
-                })
-              }
-            />
+            <div aria-busy={channelLoading}>
+              {channelLoading && (
+                <p role="status" className="mb-3 text-sm text-muted-foreground">
+                  Loading channel…
+                </p>
+              )}
+              {channelError && (
+                <p role="alert" className="mb-3 text-sm text-destructive">
+                  {channelError}
+                </p>
+              )}
+              <CommunityPortal
+                product={product}
+                channels={data.communityChannels}
+                activeChannelId={data.selectedCommunityChannelId}
+                onChannelChange={(id) => void loadChannel(id)}
+                posts={data.posts || []}
+                comments={data.comments || []}
+                notifications={data.communityNotifications || []}
+                grant={grant}
+                token={token}
+                onPost={(post) =>
+                  setData((current) =>
+                    !current ||
+                    (post.channel_id &&
+                      current.selectedCommunityChannelId &&
+                      post.channel_id !== current.selectedCommunityChannelId)
+                      ? current
+                      : { ...current, posts: [post, ...(current.posts || [])] },
+                  )
+                }
+                onComment={(comment) =>
+                  setData((current) =>
+                    !current || !current.posts.some((post) => post.id === comment.post_id)
+                      ? current
+                      : { ...current, comments: [...(current.comments || []), comment] },
+                  )
+                }
+                onPreferences={(memberName, notificationsEnabled, avatarUrl) =>
+                  setData((current) =>
+                    current
+                      ? {
+                          ...current,
+                          grant: {
+                            ...current.grant,
+                            member_name: memberName,
+                            ...(avatarUrl === undefined ? {} : { member_avatar_url: avatarUrl }),
+                            community_notifications_enabled: notificationsEnabled,
+                          },
+                        }
+                      : null,
+                  )
+                }
+                onNotificationsRead={(ids) =>
+                  setData((current) =>
+                    current
+                      ? {
+                          ...current,
+                          communityNotifications: (current.communityNotifications || []).map(
+                            (item) => (ids.includes(item.id) ? { ...item, is_read: true } : item),
+                          ),
+                        }
+                      : null,
+                  )
+                }
+                onModerated={(kind, contentId) =>
+                  setData((current) =>
+                    current
+                      ? {
+                          ...current,
+                          posts:
+                            kind === "post"
+                              ? (current.posts || []).filter((item) => item.id !== contentId)
+                              : current.posts,
+                          comments:
+                            kind === "comment"
+                              ? (current.comments || []).filter((item) => item.id !== contentId)
+                              : current.comments,
+                        }
+                      : null,
+                  )
+                }
+              />
+            </div>
           )}
           {product.kind === "custom_product" && <CustomPortal product={product} />}
         </div>
@@ -961,9 +1026,22 @@ export function CoursePortal({
           <PlayCircle className="size-4" /> {lesson?.moduleTitle || "Course"} · Lesson {active + 1}
         </div>
         <h2 className="mt-3 font-display text-3xl">{lesson?.title || "Course lesson"}</h2>
-        <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-[#17213a]/60">
-          {lesson?.body || lesson?.summary || "Your creator is preparing this lesson."}
-        </p>
+        {lesson?.hasVideo && (
+          <video
+            key={lesson.id}
+            src={`/api/commerce/course-video/${token}/${lesson.id}`}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={lesson.title}
+            className="mt-4 aspect-video w-full rounded-2xl bg-black"
+          />
+        )}
+        {(lesson?.body || lesson?.summary || !lesson?.hasVideo) && (
+          <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-[#17213a]/60">
+            {lesson?.body || lesson?.summary || "Your creator is preparing this lesson."}
+          </p>
+        )}
         {safeNavigationHref(lesson?.url) && (
           <a
             href={safeNavigationHref(lesson?.url)!}
@@ -1493,624 +1571,6 @@ function WebinarPortal({
         </a>
       )}
     </PortalCard>
-  );
-}
-
-export function CommunityPortal({
-  product,
-  posts,
-  comments,
-  notifications,
-  grant,
-  token,
-  onPost,
-  onComment,
-  onPreferences,
-  onNotificationsRead,
-  onModerated,
-}: {
-  product: CommerceProductRecord;
-  posts: CommerceCommunityPostRecord[];
-  comments: CommerceCommunityCommentRecord[];
-  notifications: CommerceCommunityNotificationRecord[];
-  grant: CommerceAccessData["grant"];
-  token: string;
-  onPost: (post: CommerceCommunityPostRecord) => void;
-  onComment: (comment: CommerceCommunityCommentRecord) => void;
-  onPreferences: (memberName: string, notificationsEnabled: boolean) => void;
-  onNotificationsRead: (ids: string[]) => void;
-  onModerated: (kind: "post" | "comment", contentId: string) => void;
-}) {
-  const [body, setBody] = useState("");
-  const [commentBodies, setCommentBodies] = useState<Record<string, string>>({});
-  const [displayName, setDisplayName] = useState(
-    grant.member_name || grant.buyer_email.split("@")[0] || "Member",
-  );
-  const [notificationsEnabled, setNotificationsEnabled] = useState(
-    grant.community_notifications_enabled !== false,
-  );
-  const post = useMutation({
-    mutationFn: (input: { body: string; signal?: AbortSignal }) => {
-      input.signal?.throwIfAborted();
-      return createCommerceCommunityPost({ data: { token, body: input.body } });
-    },
-    onSuccess: (result, input) => {
-      input.signal?.throwIfAborted();
-      onPost(result);
-      setBody("");
-      toast.success("Posted");
-    },
-    onError: (error, input) => {
-      if (input.signal?.aborted) return;
-      toast.error(error instanceof Error ? error.message : "Could not post");
-    },
-  });
-  const comment = useMutation({
-    mutationFn: (input: { postId: string; body: string; signal?: AbortSignal }) => {
-      input.signal?.throwIfAborted();
-      return createCommerceCommunityComment({
-        data: { token, postId: input.postId, body: input.body },
-      });
-    },
-    onSuccess: (result, input) => {
-      input.signal?.throwIfAborted();
-      onComment(result);
-      setCommentBodies((current) => ({ ...current, [result.post_id]: "" }));
-      toast.success("Comment added");
-    },
-    onError: (error, input) => {
-      if (input.signal?.aborted) return;
-      toast.error(error instanceof Error ? error.message : "Could not comment");
-    },
-  });
-  const preferences = useMutation({
-    mutationFn: (input: {
-      displayName: string;
-      notificationsEnabled: boolean;
-      signal?: AbortSignal;
-    }) => {
-      input.signal?.throwIfAborted();
-      return saveCommerceCommunityPreferences({
-        data: {
-          token,
-          displayName: input.displayName,
-          notificationsEnabled: input.notificationsEnabled,
-        },
-      });
-    },
-    onSuccess: (result, input) => {
-      input.signal?.throwIfAborted();
-      onPreferences(result.member_name, result.community_notifications_enabled);
-      toast.success("Community preferences saved");
-    },
-    onError: (error, input) => {
-      if (input.signal?.aborted) return;
-      toast.error(error instanceof Error ? error.message : "Preferences could not be saved");
-    },
-  });
-  const unread = notifications.filter((item) => !item.is_read);
-  const markRead = useMutation({
-    mutationFn: (input: { notificationIds: string[]; signal?: AbortSignal }) => {
-      input.signal?.throwIfAborted();
-      return markCommerceCommunityNotificationsRead({
-        data: { token, notificationIds: input.notificationIds },
-      });
-    },
-    onSuccess: (_result, input) => {
-      input.signal?.throwIfAborted();
-      onNotificationsRead(input.notificationIds);
-    },
-    onError: (error, input) => {
-      if (input.signal?.aborted) return;
-      toast.error(error instanceof Error ? error.message : "Notifications could not be updated");
-    },
-  });
-  const moderate = useMutation({
-    mutationFn: (input: { kind: "post" | "comment"; contentId: string; signal?: AbortSignal }) => {
-      input.signal?.throwIfAborted();
-      return moderateCommerceCommunityContent({
-        data: {
-          token,
-          kind: input.kind,
-          contentId: input.contentId,
-          status: "hidden",
-        },
-      });
-    },
-    onSuccess: (result, input) => {
-      input.signal?.throwIfAborted();
-      onModerated(result.kind, result.id);
-      toast.success(`${result.kind === "post" ? "Post" : "Comment"} hidden`);
-    },
-    onError: (error, input) => {
-      if (input.signal?.aborted) return;
-      toast.error(error instanceof Error ? error.message : "Content could not be moderated");
-    },
-  });
-  const webMcpTools = useMemo(
-    () => [
-      {
-        name: "bento_create_customer_community_post",
-        title: "Create customer community post",
-        description:
-          "Creates a member post after Bento shows a browser approval dialog, when member posting is enabled.",
-        inputSchema: {
-          type: "object",
-          properties: { body: { type: "string", minLength: 1, maxLength: 10_000 } },
-          required: ["body"],
-          additionalProperties: false,
-        },
-        annotations: { readOnlyHint: false, untrustedContentHint: true },
-        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
-          if (product.settings?.allowMemberPosts === false) {
-            throw new Error("This community is read-only.");
-          }
-          const nextBody = typeof input.body === "string" ? input.body.trim() : "";
-          if (!nextBody || nextBody.length > 10_000) {
-            throw new Error("Keep the post between 1 and 10,000 characters.");
-          }
-          signal.throwIfAborted();
-          await requireWebMcpUserConfirmation("Create customer community post", {
-            body: safeWebMcpText(nextBody, 500),
-          });
-          signal.throwIfAborted();
-          const result = await post.mutateAsync({ body: nextBody, signal });
-          signal.throwIfAborted();
-          return webMcpResult("Created the community post.", {
-            post: {
-              id: result.id,
-              authorName: safeWebMcpText(result.author_name, 120),
-              body: safeWebMcpText(result.body, 5_000),
-              createdAt: result.created_at,
-            },
-          });
-        },
-      },
-      {
-        name: "bento_create_customer_community_comment",
-        title: "Create customer community comment",
-        description:
-          "Adds a comment to one visible community post after Bento shows a browser approval dialog.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            postId: { type: "string", format: "uuid" },
-            body: { type: "string", minLength: 1, maxLength: 3_000 },
-          },
-          required: ["postId", "body"],
-          additionalProperties: false,
-        },
-        annotations: { readOnlyHint: false, untrustedContentHint: true },
-        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
-          const postId = typeof input.postId === "string" ? input.postId : "";
-          if (!posts.some((item) => item.id === postId)) {
-            throw new Error("Choose a post visible in this community.");
-          }
-          const nextBody = typeof input.body === "string" ? input.body.trim() : "";
-          if (!nextBody || nextBody.length > 3_000) {
-            throw new Error("Keep the comment between 1 and 3,000 characters.");
-          }
-          signal.throwIfAborted();
-          await requireWebMcpUserConfirmation("Create customer community comment", {
-            postId,
-            body: safeWebMcpText(nextBody, 500),
-          });
-          signal.throwIfAborted();
-          const result = await comment.mutateAsync({ postId, body: nextBody, signal });
-          signal.throwIfAborted();
-          return webMcpResult("Created the community comment.", {
-            comment: {
-              id: result.id,
-              postId: result.post_id,
-              authorName: safeWebMcpText(result.author_name, 120),
-              body: safeWebMcpText(result.body, 3_000),
-              createdAt: result.created_at,
-            },
-          });
-        },
-      },
-      {
-        name: "bento_save_customer_community_preferences",
-        title: "Save customer community preferences",
-        description:
-          "Updates the member display name and email-notification preference after Bento shows a browser approval dialog.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            displayName: { type: "string", minLength: 1, maxLength: 120 },
-            notificationsEnabled: { type: "boolean" },
-          },
-          required: ["displayName", "notificationsEnabled"],
-          additionalProperties: false,
-        },
-        annotations: { readOnlyHint: false, untrustedContentHint: false },
-        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
-          const nextDisplayName =
-            typeof input.displayName === "string" ? input.displayName.trim() : "";
-          if (!nextDisplayName || nextDisplayName.length > 120) {
-            throw new Error("Keep the display name between 1 and 120 characters.");
-          }
-          if (typeof input.notificationsEnabled !== "boolean") {
-            throw new Error("Choose whether community notifications are enabled.");
-          }
-          signal.throwIfAborted();
-          await requireWebMcpUserConfirmation("Save customer community preferences", {
-            displayName: safeWebMcpText(nextDisplayName, 120),
-            notificationsEnabled: input.notificationsEnabled,
-          });
-          signal.throwIfAborted();
-          const result = await preferences.mutateAsync({
-            displayName: nextDisplayName,
-            notificationsEnabled: input.notificationsEnabled,
-            signal,
-          });
-          signal.throwIfAborted();
-          return webMcpResult("Saved the community preferences.", {
-            displayName: safeWebMcpText(result.member_name, 120),
-            notificationsEnabled: result.community_notifications_enabled,
-          });
-        },
-      },
-      {
-        name: "bento_mark_customer_community_notifications_read",
-        title: "Mark customer community notifications read",
-        description:
-          "Marks selected unread community notifications, or all unread notifications when omitted, after Bento shows a browser approval dialog.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            notificationIds: {
-              type: "array",
-              items: { type: "string", format: "uuid" },
-              maxItems: 30,
-              uniqueItems: true,
-            },
-          },
-          additionalProperties: false,
-        },
-        annotations: { readOnlyHint: false, untrustedContentHint: false },
-        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
-          const unreadIds = new Set(unread.map((item) => item.id));
-          const requested = Array.isArray(input.notificationIds)
-            ? input.notificationIds
-            : unread.map((item) => item.id);
-          if (
-            requested.length > 30 ||
-            requested.some((id) => typeof id !== "string" || !unreadIds.has(id))
-          ) {
-            throw new Error("Choose up to 30 unread notifications from this community.");
-          }
-          const notificationIds = [...new Set(requested as string[])];
-          if (!notificationIds.length) throw new Error("There are no unread notifications.");
-          signal.throwIfAborted();
-          await requireWebMcpUserConfirmation("Mark community notifications read", {
-            count: notificationIds.length,
-          });
-          signal.throwIfAborted();
-          const result = await markRead.mutateAsync({ notificationIds, signal });
-          signal.throwIfAborted();
-          return webMcpResult("Marked community notifications read.", {
-            marked: result.marked,
-          });
-        },
-      },
-      {
-        name: "bento_moderate_customer_community_content",
-        title: "Moderate customer community content",
-        description:
-          "Hides one visible member post or comment when this access grant is a moderator, after Bento shows a browser approval dialog.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            kind: { type: "string", enum: ["post", "comment"] },
-            contentId: { type: "string", format: "uuid" },
-          },
-          required: ["kind", "contentId"],
-          additionalProperties: false,
-        },
-        annotations: { readOnlyHint: false, untrustedContentHint: true },
-        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
-          if (grant.community_role !== "moderator") {
-            throw new Error("Only community moderators can hide member content.");
-          }
-          const kind = input.kind === "post" || input.kind === "comment" ? input.kind : null;
-          const contentId = typeof input.contentId === "string" ? input.contentId : "";
-          const target =
-            kind === "post"
-              ? posts.find((item) => item.id === contentId)
-              : kind === "comment"
-                ? comments.find((item) => item.id === contentId)
-                : null;
-          if (!kind || !target || target.author_kind !== "member") {
-            throw new Error("Choose visible member content from this community.");
-          }
-          signal.throwIfAborted();
-          await requireWebMcpUserConfirmation("Hide customer community content", {
-            kind,
-            contentId,
-          });
-          signal.throwIfAborted();
-          const result = await moderate.mutateAsync({ kind, contentId, signal });
-          signal.throwIfAborted();
-          return webMcpResult(`Hid the community ${result.kind}.`, {
-            kind: result.kind,
-            contentId: result.id,
-            status: result.status,
-          });
-        },
-      },
-    ],
-    [
-      comment,
-      comments,
-      grant.community_role,
-      markRead,
-      moderate,
-      post,
-      posts,
-      preferences,
-      product,
-      unread,
-    ],
-  );
-  useWebMcpTools(webMcpTools);
-
-  return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
-      <PortalCard className="!border-border !bg-card text-card-foreground">
-        <div className="flex items-center gap-3">
-          <UsersRound className="size-5 text-primary" />
-          <div>
-            <h2 className="font-display text-2xl">Member feed</h2>
-            <p className="text-xs text-muted-foreground">{product.settings?.welcomeMessage}</p>
-          </div>
-        </div>
-        <div className="mt-5 space-y-3">
-          {posts.length ? (
-            posts.map((item) => (
-              <article key={item.id} className="rounded-[22px] bg-muted p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-sm font-semibold">{item.author_name}</div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-muted-foreground">
-                      <LocalDateTime value={item.created_at} dateOnly />
-                    </span>
-                    {grant.community_role === "moderator" && item.author_kind === "member" && (
-                      <button
-                        type="button"
-                        onClick={() => moderate.mutate({ kind: "post", contentId: item.id })}
-                        disabled={moderate.isPending}
-                        className="inline-flex size-8 items-center justify-center rounded-xl text-muted-foreground hover:bg-card disabled:opacity-40"
-                        aria-label="Hide member post"
-                        title="Hide member post"
-                      >
-                        <EyeOff className="size-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
-                  {item.body}
-                </p>
-                {!!item.resources?.length && (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {item.resources.map((resource) => (
-                      <a
-                        key={`${item.id}:${resource.url}`}
-                        href={safeNavigationHref(resource.url) || "#"}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex max-w-full items-center gap-2 rounded-xl bg-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm"
-                      >
-                        <Link2 className="size-3.5 shrink-0" />
-                        <span className="truncate">{resource.label}</span>
-                      </a>
-                    ))}
-                  </div>
-                )}
-                <div className="mt-4 space-y-2 border-t border-black/[0.06] pt-3">
-                  {comments
-                    .filter((commentItem) => commentItem.post_id === item.id)
-                    .map((commentItem) => (
-                      <div key={commentItem.id} className="rounded-2xl bg-card px-3 py-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="font-semibold">{commentItem.author_name}</span>
-                          <div className="flex items-center gap-2">
-                            <span className="text-[10px] text-muted-foreground">
-                              <LocalDateTime value={commentItem.created_at} dateOnly />
-                            </span>
-                            {grant.community_role === "moderator" &&
-                              commentItem.author_kind === "member" && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    moderate.mutate({
-                                      kind: "comment",
-                                      contentId: commentItem.id,
-                                    })
-                                  }
-                                  disabled={moderate.isPending}
-                                  className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted disabled:opacity-40"
-                                  aria-label="Hide member comment"
-                                  title="Hide member comment"
-                                >
-                                  <EyeOff className="size-3" />
-                                </button>
-                              )}
-                          </div>
-                        </div>
-                        <p className="mt-1 whitespace-pre-wrap leading-5 text-muted-foreground">
-                          {commentItem.body}
-                        </p>
-                      </div>
-                    ))}
-                  <form
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      comment.mutate({
-                        postId: item.id,
-                        body: commentBodies[item.id] || "",
-                      });
-                    }}
-                    className="flex min-w-0 gap-2"
-                  >
-                    <input
-                      value={commentBodies[item.id] || ""}
-                      onChange={(event) =>
-                        setCommentBodies((current) => ({
-                          ...current,
-                          [item.id]: event.target.value,
-                        }))
-                      }
-                      placeholder="Write a comment…"
-                      maxLength={3_000}
-                      className="min-w-0 flex-1 rounded-xl border border-border bg-card px-3 py-2 text-xs outline-none focus:border-[#24a56a]/45"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!commentBodies[item.id]?.trim() || comment.isPending}
-                      className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground disabled:opacity-40"
-                      aria-label="Add comment"
-                    >
-                      <Send className="size-3.5" />
-                    </button>
-                  </form>
-                </div>
-              </article>
-            ))
-          ) : (
-            <div className="rounded-2xl border border-dashed border-[#24a56a]/25 p-7 text-center text-sm text-muted-foreground">
-              Start the first member conversation.
-            </div>
-          )}
-        </div>
-      </PortalCard>
-      <div className="space-y-4">
-        {!!notifications.length && (
-          <PortalCard className="!border-border !bg-card text-card-foreground">
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <Bell className="size-4 text-primary" />
-              Notifications
-              {!!unread.length && (
-                <span className="ml-auto rounded-full bg-primary/10 px-2 py-1 text-[10px] text-foreground">
-                  {unread.length} new
-                </span>
-              )}
-            </div>
-            <div className="mt-3 space-y-2">
-              {notifications.slice(0, 5).map((item) => (
-                <div
-                  key={item.id}
-                  className={`rounded-2xl px-3 py-3 text-xs ${
-                    item.is_read ? "bg-muted" : "bg-primary/10"
-                  }`}
-                >
-                  <div className="font-semibold">{item.title}</div>
-                  {item.body && (
-                    <div className="mt-1 line-clamp-2 text-muted-foreground">{item.body}</div>
-                  )}
-                </div>
-              ))}
-            </div>
-            {!!unread.length && (
-              <button
-                type="button"
-                onClick={() => markRead.mutate({ notificationIds: unread.map((item) => item.id) })}
-                disabled={markRead.isPending}
-                className="mt-3 text-xs font-semibold text-foreground"
-              >
-                Mark all as read
-              </button>
-            )}
-          </PortalCard>
-        )}
-        <PortalCard className="!border-border !bg-card text-card-foreground">
-          {product.settings?.allowMemberPosts !== false ? (
-            <>
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <MessageCircle className="size-4 text-primary" /> Share with the community
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  post.mutate({ body });
-                }}
-                className="mt-4 space-y-3"
-              >
-                <textarea
-                  required
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  placeholder="Write a post…"
-                  className={`${inputClass} !border-border !bg-card text-foreground placeholder:!text-muted-foreground min-h-32`}
-                />
-                <button
-                  type="submit"
-                  disabled={post.isPending}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground"
-                >
-                  {post.isPending ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <Send className="size-4" />
-                  )}{" "}
-                  Post
-                </button>
-              </form>
-            </>
-          ) : (
-            <div className="rounded-2xl bg-primary/10 p-4">
-              <div className="text-sm font-semibold text-foreground">Creator updates</div>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                This community is read-only. New updates are published by the creator.
-              </p>
-            </div>
-          )}
-          {product.settings?.rules && (
-            <div className="mt-4 rounded-2xl bg-primary/10 px-3 py-3 text-xs leading-5 text-foreground">
-              {product.settings.rules}
-            </div>
-          )}
-        </PortalCard>
-        <PortalCard className="!border-border !bg-card text-card-foreground">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            {notificationsEnabled ? (
-              <Bell className="size-4 text-primary" />
-            ) : (
-              <BellOff className="size-4 text-muted-foreground" />
-            )}
-            Your community profile
-          </div>
-          <label className="mt-4 block text-xs font-medium text-muted-foreground">
-            Display name
-            <input
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
-              maxLength={120}
-              className={`${inputClass} !border-border !bg-card text-foreground placeholder:!text-muted-foreground mt-1.5`}
-            />
-          </label>
-          <label className="mt-3 flex items-center gap-3 rounded-2xl bg-muted px-3 py-3 text-xs">
-            <input
-              type="checkbox"
-              checked={notificationsEnabled}
-              onChange={(event) => setNotificationsEnabled(event.target.checked)}
-              className="size-4"
-              style={{ accentColor: "var(--primary)" }}
-            />
-            Email me creator updates
-          </label>
-          <button
-            type="button"
-            onClick={() => preferences.mutate({ displayName, notificationsEnabled })}
-            disabled={!displayName.trim() || preferences.isPending}
-            className="mt-3 inline-flex w-full items-center justify-center rounded-2xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-40"
-          >
-            Save preferences
-          </button>
-        </PortalCard>
-      </div>
-    </div>
   );
 }
 

@@ -323,6 +323,16 @@ function PublicProductPage() {
                     className="mt-3 rounded-2xl border border-emerald-100 bg-emerald-50/55 p-4"
                   >
                     <div className="text-xs font-semibold text-emerald-800">{lesson.title}</div>
+                    {lesson.hasVideo && (
+                      <video
+                        src={`/api/commerce/course-video/preview/${lesson.id}`}
+                        controls
+                        playsInline
+                        preload="none"
+                        aria-label={lesson.title}
+                        className="mt-3 aspect-video w-full rounded-xl bg-black"
+                      />
+                    )}
                     {(lesson.body || lesson.summary) && (
                       <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
                         {lesson.body || lesson.summary}

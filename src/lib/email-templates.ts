@@ -38,6 +38,7 @@ export type BentoEmailEvent =
   | "priority_dm_received"
   | "priority_dm_reply"
   | "customer_library_login"
+  | "community_email_otp"
   | "booking_confirmed"
   | "booking_canceled"
   | "booking_reminder"
@@ -457,10 +458,7 @@ function templateCopy(input: EmailTemplateInput) {
         subject: `New in ${productTitle}`,
         eyebrow: "Community update",
         title: `${creatorName} posted a new update.`,
-        body: asText(
-          payload.preview,
-          `Open your private member space to catch up with ${productTitle}.`,
-        ),
+        body: `Sign in to your private member space to read the new update in ${productTitle}.`,
         cta: "Open my community",
         href: accessUrl,
       };
@@ -490,6 +488,15 @@ function templateCopy(input: EmailTemplateInput) {
         body: asText(payload.reply, "Your reply is ready.").slice(0, 5_000),
         cta: "Open conversation",
         href: accessUrl,
+      };
+    case "community_email_otp":
+      return {
+        subject: "Your Bento community verification code",
+        eyebrow: "Verify your email",
+        title: asText(payload.code),
+        body: "Enter this six-digit code in the community page you opened. It expires in 10 minutes and works once. Keep this code private. If you did not request it, you can ignore this email.",
+        cta: "Open Bento",
+        href: input.appUrl,
       };
     case "customer_library_login":
       return {

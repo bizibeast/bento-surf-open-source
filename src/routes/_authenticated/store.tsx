@@ -737,7 +737,7 @@ const STORE_STARTER_TEMPLATES: Array<{
     kind: "course",
     eyebrow: "Learning",
     title: "Mini course",
-    body: "Package videos, files, links, and written lessons into a course.",
+    body: "Upload videos and arrange them into a course.",
   },
   {
     kind: "webinar",

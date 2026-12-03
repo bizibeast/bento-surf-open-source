@@ -123,7 +123,8 @@ const schedulerData = {
 
 function renderScheduler(data: unknown = schedulerData) {
   vi.mocked(getSocialScheduler).mockResolvedValue(data as never);
-  vi.mocked(saveSocialPost).mockResolvedValue(schedulerData as never);
+  // Autosave keeps the fixture accounts, just as the scheduler endpoint does.
+  vi.mocked(saveSocialPost).mockResolvedValue(data as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -181,6 +182,124 @@ describe("publishing calendar slots", () => {
       expect(post.scheduledAt).toBe(`${date}T08:57:00.000Z`);
     },
   );
+
+  it.each(["week", "month"] as const)(
+    "orders off-slot posts between slots in %s view",
+    async (view) => {
+      const date = new Date().toISOString().slice(0, 10);
+      const post = {
+        id: "off-slot",
+        status: "scheduled",
+        title: "One PM post",
+        body: "Between slots",
+        scheduledAt: `${date}T13:00:00.000Z`,
+        createdAt: new Date().toISOString(),
+        timezone: "UTC",
+        targets: [],
+        media: [],
+      } as SchedulerPost;
+      renderScheduler({
+        ...schedulerData,
+        posts: [post],
+        postingSchedule: {
+          timezone: "UTC",
+          slots: Array.from({ length: 7 }, (_, day) => [
+            { day, time: "12:00" },
+            { day, time: "16:00" },
+          ]).flat(),
+          naturalOffset: false,
+        },
+      });
+      await screen.findByRole("heading", { name: "Drafts" });
+      if (view === "month") fireEvent.click(screen.getByRole("button", { name: "month" }));
+      const calendar = screen.getByRole("grid", { name: `${view} publishing calendar` });
+      const card = within(calendar).getByText(post.title!).closest("button")!;
+      const day = card.closest('[role="gridcell"]')! as HTMLElement;
+      const noon = within(day).getByRole("button", { name: "12:00 PM" });
+      const four = within(day).getByRole("button", { name: "4:00 PM" });
+      expect(noon.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(card.compareDocumentPosition(four) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    },
+  );
+
+  it.each(["calendar", "published list"])(
+    "opens published details from the %s and reuses a fresh copy",
+    async (entry) => {
+      const post = {
+        id: "published-source",
+        status: "published",
+        title: "Published story",
+        body: "The complete published story.",
+        scheduledAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        timezone: "UTC",
+        media: [],
+        targets: [
+          {
+            id: "target",
+            connectionId: missingAvatar.id,
+            provider: "instagram",
+            status: "published",
+            remotePostUrl: "https://instagram.com/p/story",
+            likes: 12,
+            comments: 3,
+            providerSettings: {},
+          },
+        ],
+      } as unknown as SchedulerPost;
+      renderScheduler({ ...schedulerData, posts: [post] });
+      await screen.findByRole("heading", { name: "Drafts" });
+      if (entry === "published list") {
+        fireEvent.click(screen.getByRole("button", { name: "Published (1)" }));
+        fireEvent.click(screen.getByRole("button", { name: "View post: Published story" }));
+      } else {
+        fireEvent.click(within(screen.getByRole("grid")).getByText("Published story"));
+      }
+      const details = await screen.findByRole("dialog", { name: "Published post" });
+      expect(within(details).getByText(post.body)).toBeVisible();
+      expect(within(details).getByText("12 likes")).toBeVisible();
+      expect(within(details).getByText("3 comments")).toBeVisible();
+      expect(screen.queryByRole("dialog", { name: "Create a post" })).not.toBeInTheDocument();
+      fireEvent.click(within(details).getByRole("button", { name: "Reuse post" }));
+      const editor = await screen.findByRole("dialog", { name: "Create a post" });
+      expect(within(editor).getByRole("textbox", { name: "Caption" })).toHaveValue(post.body);
+      expect(screen.queryByRole("dialog", { name: "Published post" })).not.toBeInTheDocument();
+      await waitFor(
+        () =>
+          expect(saveSocialPost).toHaveBeenCalledWith({
+            data: expect.objectContaining({
+              id: undefined,
+              body: post.body,
+              asDraft: true,
+              publishNow: false,
+            }),
+          }),
+        { timeout: 4000 },
+      );
+      expect(saveSocialPost).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ id: post.id }) }),
+      );
+    },
+  );
+
+  it("prefills calendar posts in the saved timezone after local midnight", async () => {
+    vi.setSystemTime(new Date("2026-12-06T20:00:00Z"));
+    try {
+      renderScheduler({
+        ...schedulerData,
+        postingSchedule: { timezone: "Asia/Kolkata", slots: [], naturalOffset: false },
+      });
+      await screen.findByRole("heading", { name: "Drafts" });
+      expect(
+        screen.queryByRole("button", { name: "Create post on Sunday, December 6" }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Create post on Monday, December 7" }));
+      const editor = await screen.findByRole("dialog", { name: "Create a post" });
+      expect(within(editor).getByLabelText("Publish at")).toHaveValue("2026-12-07T02:00");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("expands every slot on one day and keeps the extra slots available for draft drops", async () => {
     const draft = {
@@ -1306,6 +1425,35 @@ describe("scheduler compose close protection", () => {
     );
   });
 
+  it("keeps the whole caption when a synced YouTube title exceeds its limit", async () => {
+    const connections = ["instagram", "youtube"].map((provider) => ({
+      ...missingAvatar,
+      id: provider,
+      provider: provider as "instagram" | "youtube",
+      avatarUrl: "https://bento.surf/avatar.png",
+    }));
+    renderScheduler({ ...schedulerData, connections });
+    const create = await screen.findByRole("button", { name: "Create new post" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    const compose = await screen.findByRole("dialog", { name: "Create a post" });
+    fireEvent.click(within(compose).getByRole("button", { name: "Instagram: Bizibeast" }));
+    fireEvent.click(within(compose).getByRole("button", { name: "YouTube: Bizibeast" }));
+    fireEvent.click(within(compose).getByRole("button", { name: "Edit Instagram: Bizibeast" }));
+    const caption = `${"a".repeat(99)}🙂 Keep the final paragraph.`;
+    fireEvent.change(within(compose).getByRole("textbox", { name: /Caption/i }), {
+      target: { value: caption },
+    });
+    fireEvent.click(within(compose).getByRole("button", { name: "Edit YouTube: Bizibeast" }));
+    expect(within(compose).getByRole("textbox", { name: /YouTube title/i })).toHaveValue(caption);
+    fireEvent.click(within(compose).getByRole("switch", { name: "Sync" }));
+    fireEvent.change(within(compose).getByRole("textbox", { name: /YouTube title/i }), {
+      target: { value: "A deliberate short title" },
+    });
+    fireEvent.click(within(compose).getByRole("button", { name: "Edit Instagram: Bizibeast" }));
+    expect(within(compose).getByRole("textbox", { name: /Caption/i })).toHaveValue(caption);
+  });
+
   it("lets the YouTube title lead synced captions and turn Sync back on from YouTube", async () => {
     const connections = [
       {
@@ -2420,6 +2568,38 @@ it("lets an expired selected account be removed while explaining why it blocks p
   fireEvent.click(publish);
   expect(await screen.findByRole("dialog", { name: "To publish this post" })).toHaveTextContent(
     "Select at least one account",
+  );
+});
+
+it("shows the effective timezone and schedules 6:30 PM India time as 13:00 UTC", async () => {
+  const connection = {
+    ...missingAvatar,
+    avatarUrl: "https://bento.surf/avatar.png",
+    provider: "linkedin" as const,
+  };
+  renderScheduler({
+    ...schedulerData,
+    postingSchedule: { timezone: "Asia/Kolkata", slots: [], naturalOffset: false },
+    connections: [connection],
+    posts: [feedbackDraft([connection])],
+  });
+  const compose = await openFeedbackDraft();
+  const input = within(compose).getByLabelText("Publish at");
+  expect(input).toHaveAccessibleDescription("Timezone: Asia/Kolkata");
+  expect(within(compose).getByRole("link", { name: "Timezone: Asia/Kolkata" })).toHaveAttribute(
+    "href",
+    "/settings",
+  );
+  fireEvent.change(input, { target: { value: "2099-12-02T18:30" } });
+  vi.mocked(saveSocialPost).mockClear();
+  fireEvent.click(within(compose).getByRole("button", { name: "Schedule" }));
+  await waitFor(() =>
+    expect(saveSocialPost).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        scheduledAt: "2099-12-02T13:00:00.000Z",
+        timezone: "Asia/Kolkata",
+      }),
+    }),
   );
 });
 

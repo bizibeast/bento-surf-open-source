@@ -6,9 +6,28 @@ import {
   nextLocalRefreshAt,
   setBrowserTimeZoneOverride,
   supportedTimeZones,
+  resolveWorkspaceTimeZone,
 } from "./timezones";
 
 describe("account timezone", () => {
+  it("preserves the saved India zone when the request or browser is UTC", () => {
+    expect(
+      resolveWorkspaceTimeZone({ analytics_timezone: "Asia/Calcutta" }, null, "UTC", "UTC"),
+    ).toBe("Asia/Calcutta");
+    expect(resolveWorkspaceTimeZone({}, "Asia/Kolkata", "UTC")).toBe("Asia/Kolkata");
+    expect(
+      resolveWorkspaceTimeZone({ account_timezone: "UTC", analytics_timezone: "Asia/Kolkata" }),
+    ).toBe("UTC");
+  });
+
+  it("uses browser or IP detection only when no valid saved timezone exists", () => {
+    expect(resolveWorkspaceTimeZone(null, null, "Asia/Kolkata", "UTC")).toBe("Asia/Kolkata");
+    expect(resolveWorkspaceTimeZone(null, null, null, "Asia/Kolkata")).toBe("Asia/Kolkata");
+    expect(
+      resolveWorkspaceTimeZone({ account_timezone: "Invalid/Zone" }, null, "", "Asia/Kolkata"),
+    ).toBe("Asia/Kolkata");
+    expect(resolveWorkspaceTimeZone(null)).toBe("UTC");
+  });
   beforeEach(() => window.localStorage.clear());
 
   it("uses a valid account override and returns to automatic detection", () => {

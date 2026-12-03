@@ -280,7 +280,7 @@ describe("private customer access WebMCP", () => {
       <CoursePortal
         lessons={[
           { id: LESSON_ONE_ID, title: "First", body: "First body" },
-          { id: LESSON_TWO_ID, title: "Second", body: "Second body" },
+          { id: LESSON_TWO_ID, title: "Second", body: "Second body", hasVideo: true },
         ]}
         progress={[]}
         token={ACCESS_TOKEN}
@@ -296,6 +296,10 @@ describe("private customer access WebMCP", () => {
       });
     });
     expect(screen.getByText("Second body")).toBeVisible();
+    expect(screen.getByLabelText("Second")).toHaveAttribute(
+      "src",
+      `/api/commerce/course-video/${ACCESS_TOKEN}/${LESSON_TWO_ID}`,
+    );
 
     vi.mocked(window.confirm).mockReturnValueOnce(false);
     await expect(

@@ -35,7 +35,7 @@ import {
   isCommerceOfferKind,
   type CommerceProductRecord,
 } from "./commerce";
-import { verifyDigitalProductAssets } from "./commerce-assets.server";
+import { verifyCommerceProductAssets } from "./commerce-assets.server";
 import { requireCreatorStorePaymentSetup } from "./payment-connection-policy.server";
 import { getMediaBucket } from "./r2-storage.server";
 import { nextEmptyGridRow } from "./grid-geometry";
@@ -438,7 +438,7 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
       throw new Error("Product could not be deleted.");
     }
     if (result.deleted === true) {
-      const keys = privateProductAssetKeys(product.settings, context.userId);
+      const keys = privateProductAssetKeys(product.settings, context.userId, product.kind);
       if (keys.length)
         await getMediaBucket()
           .delete(keys)
@@ -496,7 +496,7 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
       throw new Error("An existing product cannot be changed into a different type.");
     }
     await requireCommerceKind(context.userId, current.kind);
-    await verifyDigitalProductAssets(context.userId, data.product.kind, data.product.settings);
+    await verifyCommerceProductAssets(context.userId, data.product.kind, data.product.settings);
     const patch = productPatch(data.product, current.noindex);
     if (current.status === "published") {
       await validateCommerceProductPublication(context.userId, {
@@ -522,7 +522,7 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
   ) {
     await requireCreatorStorePaymentSetup(context.userId);
   }
-  await verifyDigitalProductAssets(context.userId, data.product.kind, data.product.settings);
+  await verifyCommerceProductAssets(context.userId, data.product.kind, data.product.settings);
   if (data.product.kind === "coaching_call" && data.addToBento) {
     await requireCalendarBlockSetup(client, context.userId);
   }

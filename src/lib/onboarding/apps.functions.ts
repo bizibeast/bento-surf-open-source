@@ -29,7 +29,9 @@ export const getAppGuide = createServerFn({ method: "GET" })
     const [profile, progress, session, allowed] = await Promise.all([
       db
         .from("profiles")
-        .select("display_name,bio,onboarded,page_published,account_timezone,billing_catalog")
+        .select(
+          "display_name,bio,onboarded,page_published,account_timezone,analytics_timezone,billing_catalog",
+        )
         .eq("id", userId)
         .single(),
       db
@@ -71,7 +73,7 @@ export const getAppGuide = createServerFn({ method: "GET" })
         case "profile":
           return Boolean(profile.data.display_name);
         case "timezone":
-          return Boolean(profile.data.account_timezone);
+          return Boolean(profile.data.account_timezone || profile.data.analytics_timezone);
         case "published":
           return Boolean(profile.data.onboarded && profile.data.page_published);
         case "block":
@@ -193,7 +195,8 @@ export const getAppGuide = createServerFn({ method: "GET" })
         name: profile.data.display_name as string,
         audience: String(session.data?.brief?.audience ?? ""),
         goal: String(session.data?.brief?.goal ?? ""),
-        timezone: profile.data.account_timezone as string | null,
+        timezone: (profile.data.account_timezone || profile.data.analytics_timezone || null) as
+          string | null,
       },
     };
   });

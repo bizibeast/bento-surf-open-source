@@ -7,7 +7,9 @@ const STEPS = [
   { id: "page", label: "Finish", title: "Finish the call to action" },
 ] as const;
 
-export function productBuilderSteps(paid: boolean) {
+export function productBuilderSteps(paid: boolean, videoCourse = false) {
+  if (videoCourse)
+    return [{ ...STEPS[2], title: "Upload lesson videos" }, STEPS[0], STEPS[1], STEPS[3]];
   return paid ? [...STEPS] : STEPS.filter((step) => step.id !== "pricing");
 }
 

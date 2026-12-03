@@ -5,6 +5,10 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import type { Json, Tables } from "@/integrations/supabase/types";
 import { normalizeCommunityResources } from "./community-member";
+import {
+  assertCommunityChannelWritable,
+  requireCommunityChannel,
+} from "./community-channels.server";
 import { communityImageUrlSchema } from "./community-branding";
 import { enqueueEmail, enqueueEmailBatch } from "./email.server";
 import { getPlan, requirePlanEntitlement } from "./plan.server";
@@ -102,8 +106,16 @@ export async function notifyCommunityMembers(input: {
   product: CommunityProductRow;
   creatorName: string;
   postId: string;
+  channelId?: string;
   body: string;
 }) {
+  const channel = await requireCommunityChannel(supabaseAdmin, {
+    productId: input.product.id,
+    creatorId: input.product.creator_id,
+    channelId: input.channelId,
+    allowArchived: true,
+  });
+  if (channel.archived_at) return { notified: 0, emailsQueued: 0 };
   const database = supabaseAdmin as any;
   const preview = input.body.replace(/\s+/g, " ").slice(0, 240);
   const pageSize = 500;
@@ -120,6 +132,7 @@ export async function notifyCommunityMembers(input: {
       .eq("creator_id", input.product.creator_id)
       .eq("product_id", input.product.id)
       .eq("status", "active")
+      .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
       .order("id", { ascending: true })
       .range(offset, offset + pageSize - 1);
     if (error) throw new Error(error.message);
@@ -160,6 +173,9 @@ export async function notifyCommunityMembers(input: {
             payload: {
               productTitle: input.product.title,
               creatorName: input.creatorName,
+              postId: input.postId,
+              accessGrantId: grant.id,
+              channelId: channel.id,
               preview,
               accessUrl: `${appUrl()}/library`,
             },
@@ -234,7 +250,7 @@ export const getCommunityWorkspace = createServerFn({ method: "GET" })
       communityDb
         .from("commerce_community_posts")
         .select(
-          "id, author_kind, author_name, body, is_pinned, resources, moderation_status, moderation_reason, created_at, updated_at",
+          "id, channel_id, author_kind, author_name, body, is_pinned, resources, moderation_status, moderation_reason, created_at, updated_at",
         )
         .eq("creator_id", context.userId)
         .eq("product_id", selected.id)
@@ -483,6 +499,7 @@ export const createCreatorCommunityPost = createServerFn({ method: "POST" })
     z
       .object({
         productId: uuidSchema,
+        channelId: uuidSchema.optional(),
         body: z.string().trim().min(1).max(10_000),
         pinned: z.boolean().default(false),
         resources: z
@@ -504,6 +521,12 @@ export const createCreatorCommunityPost = createServerFn({ method: "POST" })
       "Community management is included with the Store plan.",
     );
     const product = await creatorCommunityProduct(context.userId, data.productId);
+    const channel = await requireCommunityChannel(supabaseAdmin, {
+      productId: product.id,
+      creatorId: context.userId,
+      channelId: data.channelId,
+    });
+    assertCommunityChannelWritable(channel);
     const identity = await creatorCommunityIdentity(context.userId);
     const resources = normalizeCommunityResources(data.resources);
     if (
@@ -516,6 +539,7 @@ export const createCreatorCommunityPost = createServerFn({ method: "POST" })
       .from("commerce_community_posts")
       .insert({
         product_id: product.id,
+        channel_id: channel.id,
         creator_id: context.userId,
         access_grant_id: null,
         author_kind: "creator",
@@ -525,7 +549,7 @@ export const createCreatorCommunityPost = createServerFn({ method: "POST" })
         resources,
       })
       .select(
-        "id, author_kind, author_name, body, is_pinned, resources, moderation_status, moderation_reason, created_at, updated_at",
+        "id, channel_id, author_kind, author_name, body, is_pinned, resources, moderation_status, moderation_reason, created_at, updated_at",
       )
       .single();
     if (error || !post) throw new Error(error?.message || "Post could not be published.");
@@ -535,6 +559,7 @@ export const createCreatorCommunityPost = createServerFn({ method: "POST" })
         product,
         creatorName: identity.name,
         postId: post.id,
+        channelId: channel.id,
         body: data.body,
       });
     } catch (notificationError) {
@@ -612,13 +637,19 @@ export const createCreatorCommunityComment = createServerFn({ method: "POST" })
     const identity = await creatorCommunityIdentity(context.userId);
     const { data: post, error: postError } = await (supabaseAdmin as any)
       .from("commerce_community_posts")
-      .select("id, access_grant_id")
+      .select("id, access_grant_id, channel_id")
       .eq("id", data.postId)
       .eq("product_id", product.id)
       .neq("moderation_status", "removed")
       .maybeSingle();
     if (postError) throw new Error(postError.message);
     if (!post) throw new Error("Post not found.");
+    const channel = await requireCommunityChannel(supabaseAdmin, {
+      productId: product.id,
+      creatorId: context.userId,
+      channelId: post.channel_id,
+    });
+    assertCommunityChannelWritable(channel);
     const { data: comment, error } = await (supabaseAdmin as any)
       .from("commerce_community_comments")
       .insert({

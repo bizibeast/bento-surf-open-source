@@ -3,21 +3,23 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { getMediaBucket, validateMediaObjectKey } from "./r2-storage.server";
-import { assertGenericCommerceProductMutationAllowed } from "./commerce";
+import { commerceProductAssets, commerceAssetOwnerPrefix } from "./commerce-assets.server";
+import { assertGenericCommerceProductMutationAllowed, type CommerceProductKind } from "./commerce";
 
 const deleteProductSchema = z.object({ productId: z.string().uuid() });
 
-export function privateProductAssetKeys(settings: unknown, userId: string) {
+export function privateProductAssetKeys(
+  settings: unknown,
+  userId: string,
+  kind: CommerceProductKind = "digital_product",
+) {
   if (!settings || typeof settings !== "object") return [];
-  const files = (settings as { files?: unknown }).files;
-  if (!Array.isArray(files)) return [];
-  const prefix = `private/users/${userId}/store/`;
+  const files = commerceProductAssets(kind, settings as Record<string, unknown>);
+  const prefix = commerceAssetOwnerPrefix(userId);
   return Array.from(
     new Set(
       files
-        .map((file) =>
-          file && typeof file === "object" ? (file as { key?: unknown }).key : undefined,
-        )
+        .map((file) => file?.key)
         .filter((key): key is string => typeof key === "string")
         .map((key) => validateMediaObjectKey(key))
         .filter((key): key is string => Boolean(key?.startsWith(prefix))),
@@ -51,7 +53,9 @@ export const deleteCommerceProduct = createServerFn({ method: "POST" })
     const archived = result.archived === true;
     const removedBlocks = Math.max(0, Number(result.removedBlocks || 0));
 
-    const assetKeys = deleted ? privateProductAssetKeys(product.settings, context.userId) : [];
+    const assetKeys = deleted
+      ? privateProductAssetKeys(product.settings, context.userId, product.kind)
+      : [];
     if (deleted && assetKeys.length > 0) {
       try {
         await getMediaBucket().delete(assetKeys);

@@ -87,6 +87,9 @@ function contentTypeForUpload(file: File, kind: UploadKind) {
   const typed = (file.type || "").split(";", 1)[0].trim().toLowerCase();
   if (typed && typed !== "application/octet-stream") return typed;
   const extension = extensionFor(file);
+  if (kind === "product_file" && (extension === "mp4" || extension === "webm")) {
+    return `video/${extension}`;
+  }
   if (kind === "video") {
     if (extension === "mov") return "video/quicktime";
     if (extension === "webm") return "video/webm";

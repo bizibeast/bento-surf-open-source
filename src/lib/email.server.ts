@@ -460,6 +460,114 @@ export function resolveEmailDeliveryEnvelope(input: {
 }
 
 async function sendWithResend(row: EmailOutboxRow) {
+  if (row.event_type === "community_update") {
+    // Older queued rows have no scope metadata, but their stable event key does.
+    const ids = /^community-update:([0-9a-f-]{36}):([0-9a-f-]{36})$/i.exec(row.event_key);
+    const postId = String(row.payload?.postId ?? ids?.[1] ?? "");
+    const grantId = String(row.payload?.accessGrantId ?? ids?.[2] ?? "");
+    let visible = false;
+    if (ids && postId === ids[1] && grantId === ids[2]) {
+      const db = supabaseAdmin as any;
+      const { data: grant, error: grantError } = await db
+        .from("commerce_access_grants")
+        .select(
+          "id, product_id, creator_id, buyer_email, status, expires_at, community_notifications_enabled",
+        )
+        .eq("id", grantId)
+        .maybeSingle();
+      if (grantError) throw new Error(grantError.message);
+      const { communityGrantIsEligible } = await import("./community-auth.server");
+      if (
+        grant &&
+        grant.community_notifications_enabled === true &&
+        normalizeEmailRecipient(grant.buyer_email) ===
+          normalizeEmailRecipient(row.recipient_email) &&
+        (await communityGrantIsEligible(db, grant))
+      ) {
+        const { data: post, error: postError } = await db
+          .from("commerce_community_posts")
+          .select("id, product_id, creator_id, channel_id, moderation_status")
+          .eq("id", postId)
+          .eq("product_id", grant.product_id)
+          .eq("creator_id", grant.creator_id)
+          .maybeSingle();
+        if (postError) throw new Error(postError.message);
+        if (
+          post &&
+          post.moderation_status === "published" &&
+          post.product_id === grant.product_id &&
+          post.creator_id === grant.creator_id &&
+          post.channel_id
+        ) {
+          const { data: channel, error: channelError } = await db
+            .from("commerce_community_channels")
+            .select("id, product_id, creator_id, archived_at")
+            .eq("id", post.channel_id)
+            .eq("product_id", grant.product_id)
+            .eq("creator_id", grant.creator_id)
+            .maybeSingle();
+          if (channelError) throw new Error(channelError.message);
+          visible =
+            !!channel &&
+            !channel.archived_at &&
+            channel.product_id === grant.product_id &&
+            channel.creator_id === grant.creator_id &&
+            channel.id === post.channel_id;
+        }
+      }
+    }
+    if (!visible) {
+      await updateOutbox(row.id, {
+        status: "suppressed",
+        last_error: "Community update is no longer available to this member.",
+      });
+      return false;
+    }
+  }
+  if (row.event_type === "community_email_otp") {
+    const challengeId = String(row.payload?.challengeId ?? "");
+    const ciphertext = String(row.payload?.codeCiphertext ?? "");
+    const { data: challenge, error: challengeError } = /^[0-9a-f-]{36}$/i.test(challengeId)
+      ? await (supabaseAdmin as any)
+          .from("commerce_community_email_challenges")
+          .select(
+            "grant_id, email_normalized, expires_at, consumed_at, superseded_at, failed_attempts",
+          )
+          .eq("id", challengeId)
+          .maybeSingle()
+      : { data: null, error: null };
+    if (challengeError) throw new Error(challengeError.message);
+    const active =
+      challenge &&
+      challenge.email_normalized === normalizeEmailRecipient(row.recipient_email) &&
+      !challenge.consumed_at &&
+      !challenge.superseded_at &&
+      challenge.failed_attempts < 5 &&
+      Date.parse(challenge.expires_at) > Date.now();
+    const { communityGrantIsEligible, decryptCommunityEmailCode } =
+      await import("./community-auth.server");
+    let authorized = false;
+    if (active) {
+      const { data: grant, error: grantError } = await (supabaseAdmin as any)
+        .from("commerce_access_grants")
+        .select("id, product_id, creator_id, buyer_email, status, expires_at")
+        .eq("id", challenge.grant_id)
+        .maybeSingle();
+      if (grantError) throw new Error(grantError.message);
+      authorized =
+        !!grant &&
+        normalizeEmailRecipient(grant.buyer_email) === challenge.email_normalized &&
+        (await communityGrantIsEligible(supabaseAdmin, grant));
+    }
+    if (!authorized || Date.parse(challenge.expires_at) <= Date.now()) {
+      await updateOutbox(row.id, {
+        status: "suppressed",
+        last_error: "Verification challenge is no longer active.",
+      });
+      return false;
+    }
+    row = { ...row, payload: { code: await decryptCommunityEmailCode(challengeId, ciphertext) } };
+  }
   if (row.event_type === "weekly_digest" && weeklyDigestExpired(row.event_key, new Date())) {
     await updateOutbox(row.id, {
       status: "suppressed",

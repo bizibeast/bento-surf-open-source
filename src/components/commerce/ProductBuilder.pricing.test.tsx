@@ -23,6 +23,14 @@ function pricing(kind: "priority_dm" | "bundle" | "course") {
       />
     </QueryClientProvider>,
   );
+  if (kind === "course") {
+    fireEvent.click(screen.getByRole("button", { name: "Add a lesson link" }));
+    fireEvent.change(screen.getByPlaceholderText("Lesson title"), { target: { value: "Welcome" } });
+    fireEvent.change(screen.getByLabelText("Lesson resource URL"), {
+      target: { value: "https://example.com/video" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  }
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   return screen.getByRole("combobox", { name: "Pricing" });
 }

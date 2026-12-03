@@ -1,13 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { expect, it, vi } from "vitest";
-const state = vi.hoisted(() => ({ data: null as unknown }));
+const state = vi.hoisted(() => ({ data: null as unknown, token: "authorized-private-token" }));
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: unknown) => ({
     ...(options as object),
     useLoaderData: () => state.data,
-    useParams: () => ({ token: "authorized-private-token" }),
+    useParams: () => ({ token: state.token }),
   }),
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
 }));
@@ -81,6 +81,7 @@ it.each(["paid_community", "membership"])(
     );
     expect(screen.getByText("Private welcome")).toBeVisible();
     expect(screen.getByText("Private member rules")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Write a post"), { target: { value: "Hello members" } });
     expect(screen.getByRole("button", { name: /^Post$/ })).toBeEnabled();
     expect(container.querySelector("[data-product-website]")).toHaveAttribute("data-theme", "dark");
   },
@@ -95,4 +96,16 @@ it("does not show branding or member controls without an authorized access resul
   );
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Post$/ })).not.toBeInTheDocument();
+});
+
+it("renders an email gate for a forwarded community link without member metadata", () => {
+  state.data = { requiresCommunityVerification: true };
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Page />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole("heading", { name: "Verify your email" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /^Post$/ })).not.toBeInTheDocument();
+  expect(screen.queryByText("Private welcome")).not.toBeInTheDocument();
 });

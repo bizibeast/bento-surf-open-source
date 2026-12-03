@@ -25,7 +25,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
     },
   },
 }));
-import { publishX, publishLinkedIn } from "./social-publisher.server";
+import { publishX, publishLinkedIn, targetPostCopy } from "./social-publisher.server";
 import { reserveProviderUsage, ProviderBudgetError } from "./provider-budget.server";
 const target = () => ({
   id: "target",
@@ -45,6 +45,62 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 describe("follow-up provider requests", () => {
+  it.each([
+    {},
+    { id: " " },
+    { id: {} },
+    { data: { id: "123" }, errors: [{ message: "Partial result" }] },
+  ])("keeps a missing or partial X reply unconfirmed and never repeats it", async (receipt) => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ data: { id: "root" } }))
+      .mockResolvedValueOnce(Response.json(receipt));
+    const settings = { threadReplies: ["The final paragraph"] };
+    await expect(
+      publishX("token", "First paragraph", [], "", settings, target()),
+    ).rejects.toMatchObject({ code: "outcome_unknown", retryable: false });
+    expect(database.progress).toEqual({
+      completed: [{ id: "root", url: "https://x.com/i/web/status/root" }],
+      pending: 1,
+    });
+    await expect(
+      publishX("token", "First paragraph", [], "", settings, target()),
+    ).rejects.toMatchObject({ code: "outcome_unknown" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps punctuation literal in a LinkedIn first comment", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 201,
+          headers: { "x-restli-id": "urn:li:share:123" },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ id: "comment" }));
+    const firstComment = "Read (all) [steps] #guide @literal \\ path 🙂\nFINAL PARAGRAPH";
+    await publishLinkedIn("urn:li:person:owner", "token", "Post", [], { firstComment }, target());
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).message.text).toBe(
+      firstComment,
+    );
+  });
+
+  it("sends the entire LinkedIn caption as escaped little text in the Posts API payload", async () => {
+    const body =
+      'Projects give you Cowork (now merged into Claude Chat),\nso you can keep going.\nLike & comment "SETUP".';
+    const copy = targetPostCopy({ body: "Shared caption" }, { bodyOverride: body }, "linkedin");
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(null, { status: 201, headers: { "x-restli-id": "urn:li:share:123" } }),
+    );
+    await publishLinkedIn("urn:li:person:owner", "token", copy.body, []);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe("https://api.linkedin.com/rest/posts");
+    const payload = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(payload.commentary).toBe(
+      'Projects give you Cowork \\(now merged into Claude Chat\\),\nso you can keep going.\nLike & comment "SETUP".',
+    );
+    expect(payload.commentary.replace(/\\([\\|{}@[\]()<>#*_~])/g, "$1")).toBe(body);
+  });
+
   it("chains X replies and charges each write without Premium reads", async () => {
     const result = await publishX(
       "token",

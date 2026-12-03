@@ -20,7 +20,7 @@ import { xCommunityFromSettings, recentXCommunities, type XCommunity } from "@/l
 import { SchedulerAutoRepost } from "@/components/scheduler/SchedulerAutoRepost";
 import { repostPreferences, repostSettings } from "@/lib/scheduler-repost";
 import { SchedulerRewrite } from "@/components/scheduler/SchedulerRewrite";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
@@ -73,7 +73,7 @@ import { XArticleEditor, XArticlePreview } from "@/components/scheduler/XArticle
 import { PostingTimesDialog } from "@/components/scheduler/PostingTimesDialog";
 import { AppHeader } from "@/components/AppHeader";
 import { MicroAppPanel, MicroAppTabMotion } from "@/components/MicroAppPanel";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -143,6 +143,7 @@ import {
   prepareSchedulerMediaFiles,
   schedulerCaptionLabel,
   schedulerCaptionLimit,
+  youtubeDescriptionBytes,
   schedulerCaptionPlaceholder,
   schedulerMediaCompatibility,
   schedulerMediaKindForFile,
@@ -152,6 +153,7 @@ import {
   schedulerUsesCaption,
   socialCalendarDateKey,
   socialCalendarDates,
+  socialCalendarToday,
   isSocialCalendarPost,
   scheduleTimeForDate,
   defaultScheduleTime,
@@ -544,10 +546,6 @@ const TIKTOK_PRIVACY_LABELS: Record<string, string> = {
   PUBLIC_TO_EVERYONE: "Everyone",
 };
 
-const POST_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
 const ENGAGEMENT_NUMBER_FORMATTER = new Intl.NumberFormat(undefined, {
   notation: "compact",
   maximumFractionDigits: 1,
@@ -812,6 +810,7 @@ function SchedulerPage() {
   const [postingSettingsOpen, setPostingSettingsOpen] = useState(false);
   const [postListView, setPostListView] = useState<"drafts" | "published">("drafts");
   const [publishingPostId, setPublishingPostId] = useState<string | null>(null);
+  const [viewingPostId, setViewingPostId] = useState<string | null>(null);
   const [postPendingDelete, setPostPendingDelete] = useState<SchedulerPost | null>(null);
   const [draftDropActive, setDraftDropActive] = useState(false);
   const draftDragDepth = useRef(0);
@@ -1032,7 +1031,7 @@ function SchedulerPage() {
 
   const openComposeForDate = (date: Date, slotTime?: string) => {
     if (data?.locked) return;
-    if (!isSchedulableCalendarDay(date)) return;
+    if (!isSchedulableCalendarDay(date, new Date(), schedulerTimeZone)) return;
     if (slotTime) {
       const slotIso = zonedDateTimeInputToIso(
         `${socialCalendarDateKey(date)}T${slotTime}`,
@@ -1045,14 +1044,20 @@ function SchedulerPage() {
     }
     resetComposeForm();
     setScheduledAt(
-      slotTime ? `${socialCalendarDateKey(date)}T${slotTime}` : scheduleTimeForDate(date),
+      slotTime
+        ? `${socialCalendarDateKey(date)}T${slotTime}`
+        : scheduleTimeForDate(date, new Date(), schedulerTimeZone),
     );
     setComposeOpen(true);
   };
 
   const preparingAgentDraft = useRef(false);
-  const openPostForEdit = async (post: SchedulerPost) => {
-    if (data?.locked || !RESCHEDULABLE_POST_STATUSES.has(post.status)) return;
+  const openPostForEdit = async (post: SchedulerPost, reuse = false) => {
+    if (!reuse && (post.status === "published" || post.status === "partially_failed")) {
+      setViewingPostId(post.id);
+      return;
+    }
+    if (data?.locked || (!reuse && !RESCHEDULABLE_POST_STATUSES.has(post.status))) return;
     if (post.agentDraft && post.status === "draft") {
       if (preparingAgentDraft.current) return;
       preparingAgentDraft.current = true;
@@ -1079,9 +1084,9 @@ function SchedulerPage() {
     const youtube = settings.youtube || {};
     const instagram = settings.instagram || {};
     const reddit = settings.reddit || {};
-    setEditingPostId(post.id);
-    setComposeWasOpenedForEdit(true);
-    setEditingPostStatus(post.status);
+    setEditingPostId(reuse ? null : post.id);
+    setComposeWasOpenedForEdit(!reuse);
+    setEditingPostStatus(reuse ? null : post.status);
     setSavedProviderSettings(settings);
     setXCommunities(
       Object.fromEntries(
@@ -1156,7 +1161,7 @@ function SchedulerPage() {
       post.targets.flatMap((target) => (target.connectionId ? [target.connectionId] : [])),
     );
     setScheduledAt(
-      post.scheduledAt
+      post.scheduledAt && !reuse
         ? isoToZonedDateTimeInput(post.scheduledAt, schedulerTimeZone)
         : defaultScheduleInput(schedulerTimeZone),
     );
@@ -1215,6 +1220,7 @@ function SchedulerPage() {
         },
       );
     if (typeof reddit.url === "string") setRedditUrl(reddit.url);
+    setViewingPostId(null);
     setComposeOpen(true);
   };
 
@@ -1391,7 +1397,7 @@ function SchedulerPage() {
     sync &&
     selectedConnections.some((connection) => connection.provider === "youtube") &&
     selectedConnections.some((connection) => connection.provider !== "youtube");
-  const syncedYoutubeTitle = youtubeTitleSynced ? body.slice(0, 100) : title;
+  const syncedYoutubeTitle = youtubeTitleSynced ? body : title;
   const editorTitle = activeProvider
     ? activeProvider === "youtube" && youtubeTitleSynced
       ? syncedYoutubeTitle
@@ -2996,6 +3002,7 @@ function SchedulerPage() {
                           <PostRow
                             key={post.id}
                             post={post}
+                            timeZone={schedulerTimeZone}
                             canEdit={!data?.locked}
                             canDrag={!data?.locked}
                             onEdit={() => openPostForEdit(post)}
@@ -3041,6 +3048,7 @@ function SchedulerPage() {
                           <PostRow
                             key={post.id}
                             post={post}
+                            timeZone={schedulerTimeZone}
                             canEdit={!data?.locked}
                             onEdit={() => openPostForEdit(post)}
                             onCancel={() => cancel.mutate(post.id)}
@@ -3074,6 +3082,7 @@ function SchedulerPage() {
                             <PostRow
                               key={post.id}
                               post={post}
+                              timeZone={schedulerTimeZone}
                               canEdit={!data?.locked}
                               onEdit={() => openPostForEdit(post)}
                               onCancel={() => cancel.mutate(post.id)}
@@ -3090,6 +3099,31 @@ function SchedulerPage() {
                 </div>
               )}
 
+              <Dialog
+                open={Boolean(viewingPostId)}
+                onOpenChange={(open) => !open && setViewingPostId(null)}
+              >
+                <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+                  <DialogTitle>Published post</DialogTitle>
+                  <DialogDescription>
+                    Published content and available stats for each destination.
+                  </DialogDescription>
+                  {(() => {
+                    const post = data?.posts.find(
+                      (item: SchedulerPost) => item.id === viewingPostId,
+                    );
+                    if (!post) return null;
+                    return (
+                      <PublishedPostDetails
+                        post={post}
+                        timeZone={schedulerTimeZone}
+                        canReuse={!data?.locked}
+                        onReuse={() => void openPostForEdit(post, true)}
+                      />
+                    );
+                  })()}
+                </DialogContent>
+              </Dialog>
               <Dialog
                 open={composeOpen}
                 onOpenChange={(open) => {
@@ -3417,7 +3451,6 @@ function SchedulerPage() {
                                       setTitle(event.target.value);
                                     }
                                   }}
-                                  maxLength={isXArticle || activeProvider === "reddit" ? 300 : 100}
                                   placeholder={
                                     isXArticle
                                       ? "Give your Article a title"
@@ -3432,7 +3465,7 @@ function SchedulerPage() {
                                 {activeProvider === "youtube" && youtubeTitleSynced && (
                                   <span className="mt-2 block text-[11px] leading-4 text-muted-foreground">
                                     Editing this title also updates captions on the selected
-                                    platforms.
+                                    platforms. Turn off Sync to write a separate YouTube title.
                                   </span>
                                 )}
                                 {youtubeFormat === "short" && (
@@ -3487,16 +3520,18 @@ function SchedulerPage() {
                                     editorCaptionLimit === 280 &&
                                     !isXArticle
                                       ? xPostTextLength(editorBody)
-                                      : (activeProvider === "youtube" && usesCaption
-                                          ? youtubeDescription
-                                          : editorBody
-                                        ).length
+                                      : activeProvider === "youtube"
+                                        ? youtubeDescriptionBytes(
+                                            usesCaption ? youtubeDescription : editorBody,
+                                          )
+                                        : editorBody.length
                                     ).toLocaleString()}
                                     /
                                     {(editorUsesCaption
                                       ? editorCaptionLimit
                                       : 5_000
                                     ).toLocaleString()}
+                                    {activeProvider === "youtube" ? " bytes" : ""}
                                   </span>
                                 )}
                               </span>
@@ -4693,12 +4728,20 @@ function SchedulerPage() {
                           </label>
                           <input
                             id="scheduler-publish-at"
+                            aria-describedby="scheduler-publish-timezone"
                             type="datetime-local"
                             value={scheduledAt}
                             min={minimumScheduleInput(schedulerTimeZone)}
                             onChange={(event) => setScheduledAt(event.target.value)}
                             className={`${micro.input} h-9 w-full px-2 py-1 text-xs lg:w-[172px]`}
                           />
+                          <Link
+                            id="scheduler-publish-timezone"
+                            to="/settings"
+                            className="text-xs text-muted-foreground underline underline-offset-2"
+                          >
+                            Timezone: {schedulerTimeZone.replaceAll("_", " ")}
+                          </Link>
                           <div
                             role="group"
                             aria-label="Schedule options"
@@ -5075,10 +5118,10 @@ function SchedulerCalendarView({
   onAvatarError?: (connectionId: string) => void;
 }) {
   const [view, setView] = useState<"month" | "week">("week");
-  const [cursor, setCursor] = useState(() => new Date());
+  const calendarTimeZone = postingSchedule?.timezone || browserTimeZone();
+  const [cursor, setCursor] = useState(() => socialCalendarToday(calendarTimeZone));
   const [expandedSlotDays, setExpandedSlotDays] = useState<Set<string>>(() => new Set());
   const dates = socialCalendarDates(cursor, view);
-  const calendarTimeZone = postingSchedule?.timezone || browserTimeZone();
   const postsByDate = new Map<string, SchedulerPost[]>();
   const postSlots = new Map<string, { date: string; time: string }>();
 
@@ -5113,7 +5156,7 @@ function SchedulerCalendarView({
   const handleDrop = (event: DragEvent<HTMLElement>, date: Date, slotTime?: string) => {
     event.preventDefault();
     if (!canReschedule) return;
-    if (!isSchedulableCalendarDay(date)) {
+    if (!isSchedulableCalendarDay(date, new Date(), calendarTimeZone)) {
       toast.error("Pick today or a future day to reschedule.");
       return;
     }
@@ -5144,7 +5187,7 @@ function SchedulerCalendarView({
     view === "month"
       ? new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(cursor)
       : `${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(firstDate)} – ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(lastDate)}`;
-  const todayKey = socialCalendarDateKey(new Date());
+  const todayKey = socialCalendarDateKey(socialCalendarToday(calendarTimeZone));
 
   return (
     <MicroAppPanel className="overflow-hidden">
@@ -5191,7 +5234,7 @@ function SchedulerCalendarView({
               </button>
               <button
                 type="button"
-                onClick={() => setCursor(new Date())}
+                onClick={() => setCursor(socialCalendarToday(calendarTimeZone))}
                 className={`${micro.btnSoft} h-10 w-full rounded-lg px-3 text-xs sm:w-auto`}
               >
                 Today
@@ -5244,13 +5287,14 @@ function SchedulerCalendarView({
               const dayPosts = postsByDate.get(key) || [];
               const outsideMonth = view === "month" && date.getMonth() !== cursor.getMonth();
               const canCreateOnDay =
-                canCreate && Boolean(onCreateForDate) && isSchedulableCalendarDay(date);
+                canCreate &&
+                Boolean(onCreateForDate) &&
+                isSchedulableCalendarDay(date, new Date(), calendarTimeZone);
               const daySlots = (postingSchedule?.slots || [])
                 .filter((slot) => slot.day === date.getDay())
                 .sort((left, right) => left.time.localeCompare(right.time));
               const slotLimit = view === "month" ? 2 : 4;
               const slotsExpanded = expandedSlotDays.has(key);
-              const visibleSlots = slotsExpanded ? daySlots : daySlots.slice(0, slotLimit);
               const postsBySlot = new Map<string, SchedulerPost[]>();
               const slottedPostIds = new Set<string>();
               for (const post of dayPosts) {
@@ -5259,6 +5303,10 @@ function SchedulerCalendarView({
                 postsBySlot.set(time, [...(postsBySlot.get(time) || []), post]);
                 slottedPostIds.add(post.id);
               }
+              const visibleSlots = slotsExpanded
+                ? daySlots
+                : daySlots.filter((slot, index) => index < slotLimit || postsBySlot.has(slot.time));
+              const hiddenSlotCount = daySlots.length - visibleSlots.length;
               const unslottedPosts = dayPosts.filter((post) => !slottedPostIds.has(post.id));
               const visibleUnslottedPosts = unslottedPosts.slice(0, view === "month" ? 3 : 8);
               return (
@@ -5301,9 +5349,40 @@ function SchedulerCalendarView({
                       </button>
                     )}
                   </div>
-                  {visibleSlots.length > 0 && (
-                    <div className="mb-2 space-y-2">
-                      {visibleSlots.map((slot) => {
+                  <div className="space-y-2">
+                    {[
+                      ...visibleSlots.map((slot) => ({
+                        time: slot.time,
+                        slot,
+                        post: null as SchedulerPost | null,
+                      })),
+                      ...visibleUnslottedPosts.map((post) => ({
+                        time: isoToZonedDateTimeInput(post.scheduledAt!, calendarTimeZone).slice(
+                          11,
+                          16,
+                        ),
+                        slot: null,
+                        post,
+                      })),
+                    ]
+                      .sort((a, b) => a.time.localeCompare(b.time))
+                      .map((entry) => {
+                        if (entry.post) {
+                          const post = entry.post;
+                          return (
+                            <CalendarPost
+                              key={post.id}
+                              post={post}
+                              timeZone={calendarTimeZone}
+                              canReschedule={canReschedule}
+                              onEdit={() => onEditPost(post)}
+                              onDuplicate={() => onDuplicatePost(post)}
+                              onRetry={() => onRetryPost(post)}
+                              onDelete={() => onDeletePost(post)}
+                            />
+                          );
+                        }
+                        const slot = entry.slot!;
                         const slotPosts = postsBySlot.get(slot.time) || [];
                         const visibleSlotPosts = slotPosts.slice(0, view === "month" ? 2 : 6);
                         return (
@@ -5356,41 +5435,24 @@ function SchedulerCalendarView({
                           </div>
                         );
                       })}
-                      {daySlots.length > slotLimit && (
-                        <button
-                          type="button"
-                          aria-expanded={slotsExpanded}
-                          aria-label={`${slotsExpanded ? "Show fewer slots" : `Show ${daySlots.length - slotLimit} more slots`} on ${new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(date)}`}
-                          onClick={() =>
-                            setExpandedSlotDays((current) => {
-                              const next = new Set(current);
-                              if (next.has(key)) next.delete(key);
-                              else next.add(key);
-                              return next;
-                            })
-                          }
-                          className="w-full rounded-md px-1 py-1 text-center text-[9px] font-semibold text-muted-foreground transition-colors hover:bg-[#e8f2ff]/65 hover:text-[#31577f]"
-                        >
-                          {slotsExpanded
-                            ? "Show fewer slots"
-                            : `+${daySlots.length - visibleSlots.length} more slots`}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  <div className="space-y-1.5">
-                    {visibleUnslottedPosts.map((post) => (
-                      <CalendarPost
-                        key={post.id}
-                        post={post}
-                        timeZone={calendarTimeZone}
-                        canReschedule={canReschedule}
-                        onEdit={() => onEditPost(post)}
-                        onDuplicate={() => onDuplicatePost(post)}
-                        onRetry={() => onRetryPost(post)}
-                        onDelete={() => onDeletePost(post)}
-                      />
-                    ))}
+                    {(slotsExpanded || hiddenSlotCount > 0) && (
+                      <button
+                        type="button"
+                        aria-expanded={slotsExpanded}
+                        aria-label={`${slotsExpanded ? "Show fewer slots" : `Show ${hiddenSlotCount} more slots`} on ${new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(date)}`}
+                        onClick={() =>
+                          setExpandedSlotDays((current) => {
+                            const next = new Set(current);
+                            if (next.has(key)) next.delete(key);
+                            else next.add(key);
+                            return next;
+                          })
+                        }
+                        className="w-full rounded-md px-1 py-1 text-center text-[9px] font-semibold text-muted-foreground transition-colors hover:bg-[#e8f2ff]/65 hover:text-[#31577f]"
+                      >
+                        {slotsExpanded ? "Show fewer slots" : `+${hiddenSlotCount} more slots`}
+                      </button>
+                    )}
                     {unslottedPosts.length > visibleUnslottedPosts.length && (
                       <p className="px-1 text-[10px] font-semibold text-muted-foreground">
                         +{unslottedPosts.length - visibleUnslottedPosts.length} more
@@ -5459,10 +5521,10 @@ function CalendarPost({
               ? "Drag to reschedule or move to Drafts · Click to edit · Right-click for more actions"
               : editable
                 ? "Click to edit · Right-click for more actions"
-                : "Right-click for actions"
+                : "Click to view post · Right-click for actions"
           }
           draggable={draggable}
-          onClick={editable ? onEdit : undefined}
+          onClick={onEdit}
           onDragStart={(event) => {
             if (!draggable) {
               event.preventDefault();
@@ -5958,8 +6020,112 @@ function publishedPostHref(target: Pick<SchedulerTarget, "status" | "remotePostU
   }
 }
 
+function PublishedPostDetails({
+  post,
+  timeZone,
+  canReuse,
+  onReuse,
+}: {
+  post: SchedulerPost;
+  timeZone: string;
+  canReuse: boolean;
+  onReuse: () => void;
+}) {
+  const targets = post.targets.length ? post.targets : [null];
+  return (
+    <div className="space-y-5">
+      {post.title && <h3 className="text-lg font-semibold">{post.title}</h3>}
+      {targets.map((target) => {
+        const settings = target?.providerSettings || {};
+        const body = typeof settings.bodyOverride === "string" ? settings.bodyOverride : post.body;
+        const title = typeof settings.titleOverride === "string" ? settings.titleOverride : null;
+        const href = target ? publishedPostHref(target) : null;
+        const timestamp = target?.publishedAt || post.scheduledAt || post.createdAt;
+        return (
+          <section
+            key={target?.id || post.id}
+            className="space-y-3 rounded-2xl border border-border p-4"
+          >
+            {target && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">
+                <span>
+                  {SOCIAL_PROVIDER_DEFINITIONS[target.provider].name}
+                  {target.accountHandle ? ` · @${target.accountHandle.replace(/^@/, "")}` : ""}
+                </span>
+                <span className="text-xs capitalize text-muted-foreground">
+                  {target.status.replaceAll("_", " ")}
+                </span>
+              </div>
+            )}
+            <time dateTime={timestamp} className="block text-xs text-muted-foreground">
+              {new Intl.DateTimeFormat(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+                timeZone,
+              }).format(new Date(timestamp))}{" "}
+              · {timeZone}
+            </time>
+            {title && <h4 className="font-semibold">{title}</h4>}
+            <p className="whitespace-pre-wrap break-words text-sm leading-6">{body}</p>
+            {post.media.map((item) => (
+              <div key={item.key}>
+                {item.mimeType.startsWith("video/") ? (
+                  <video src={item.url} controls className="max-h-96 w-full rounded-xl" />
+                ) : item.mimeType.startsWith("image/") ? (
+                  <DecodedImage
+                    src={item.url}
+                    alt={item.name}
+                    className="max-h-96 w-full rounded-xl object-contain"
+                  />
+                ) : (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-sm underline"
+                  >
+                    {item.name}
+                  </a>
+                )}
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
+              {target?.likes != null && (
+                <span>{ENGAGEMENT_NUMBER_FORMATTER.format(target.likes)} likes</span>
+              )}
+              {target?.comments != null && (
+                <span>{ENGAGEMENT_NUMBER_FORMATTER.format(target.comments)} comments</span>
+              )}
+              {target?.likes == null && target?.comments == null && (
+                <span>Stats unavailable for this destination.</span>
+              )}
+            </div>
+            {target?.errorMessage && <p className="text-sm text-rose-700">{target.errorMessage}</p>}
+            {href && (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex text-sm font-semibold text-primary underline"
+              >
+                View live post
+              </a>
+            )}
+          </section>
+        );
+      })}
+      {canReuse && (
+        <button type="button" className={`${micro.btnPrimary} w-full`} onClick={onReuse}>
+          <Repeat2 className="size-4" /> Reuse post
+        </button>
+      )}
+    </div>
+  );
+}
+
 function PostRow({
   post,
+  timeZone,
   canEdit = true,
   canDrag = false,
   onEdit,
@@ -5970,6 +6136,7 @@ function PostRow({
   onDelete,
 }: {
   post: SchedulerPost;
+  timeZone: string;
   canEdit?: boolean;
   canDrag?: boolean;
   onEdit: () => void;
@@ -6006,13 +6173,16 @@ function PostRow({
   };
   return (
     <article
+      onClick={(event) => {
+        if (!(event.target as HTMLElement).closest("button, a, input, video")) onEdit();
+      }}
       draggable={canDrag}
       title={canDrag ? "Drag to a calendar slot to schedule" : undefined}
       onDragStart={(event) => {
         if (!canDrag) return;
         startCalendarPostDrag(event, post.id);
       }}
-      className={`rounded-[20px] border border-black/[0.06] bg-white p-4 shadow-[0_1px_2px_rgba(23,33,58,.04)] transition-shadow hover:shadow-[0_10px_30px_-20px_rgba(23,33,58,.35)] sm:p-5 ${canDrag ? "cursor-grab active:cursor-grabbing" : ""}`}
+      className={`rounded-[20px] border border-black/[0.06] bg-white p-4 shadow-[0_1px_2px_rgba(23,33,58,.04)] transition-shadow hover:shadow-[0_10px_30px_-20px_rgba(23,33,58,.35)] sm:p-5 ${canDrag ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`}
     >
       <div className="flex items-start gap-3.5 sm:gap-4">
         {media ? (
@@ -6087,12 +6257,21 @@ function PostRow({
               </span>
             )}
           </div>
-          {post.title && <h3 className="mt-2 line-clamp-1 text-sm font-semibold">{post.title}</h3>}
-          <p
-            className={`${post.title ? "mt-0.5 text-muted-foreground" : "mt-2 font-medium"} line-clamp-2 text-sm leading-5`}
+          <button
+            type="button"
+            onClick={onEdit}
+            aria-label={`View post: ${post.title || post.body || "Media post"}`}
+            className="block w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            {post.body || (media ? "Media post" : "Untitled post")}
-          </p>
+            {post.title && (
+              <h3 className="mt-2 line-clamp-1 text-sm font-semibold">{post.title}</h3>
+            )}
+            <p
+              className={`${post.title ? "mt-0.5 text-muted-foreground" : "mt-2 font-medium"} line-clamp-2 text-sm leading-5`}
+            >
+              {post.body || (media ? "Media post" : "Untitled post")}
+            </p>
+          </button>
           {post.status === "draft" && post.automationNote && (
             <p className="mt-2 text-xs leading-5 text-amber-700">{post.automationNote}</p>
           )}
@@ -6104,7 +6283,13 @@ function PostRow({
               />
               {post.status.replace("_", " ")}
             </span>
-            <time dateTime={timestamp}>{POST_DATE_FORMATTER.format(new Date(timestamp))}</time>
+            <time dateTime={timestamp}>
+              {new Intl.DateTimeFormat(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+                timeZone,
+              }).format(new Date(timestamp))}
+            </time>
             {likes !== null && (
               <span
                 className="inline-flex items-center gap-1"

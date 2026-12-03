@@ -20,6 +20,17 @@ describe("privateProductAssetKeys", () => {
     ).toEqual(["private/users/user-1/store/guide.pdf"]);
   });
 
+  it("collects video attachments when deleting an unused course", () => {
+    const key = "private/users/user-1/store/lesson.mp4";
+    expect(
+      privateProductAssetKeys(
+        { lessons: [{ video: { key } }, { body: "Legacy lesson" }] },
+        "user-1",
+        "course",
+      ),
+    ).toEqual([key]);
+  });
+
   it("handles missing and malformed settings safely", () => {
     expect(privateProductAssetKeys(null, "user-1")).toEqual([]);
     expect(privateProductAssetKeys({ files: "not-an-array" }, "user-1")).toEqual([]);

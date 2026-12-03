@@ -1008,6 +1008,9 @@ export type Database = {
       commerce_access_grants: {
         Row: {
           buyer_email: string;
+          community_last_read_at: string | null;
+          community_notifications_enabled: boolean;
+          community_role: string;
           created_at: string;
           creator_id: string;
           delivery_snapshot: Json;
@@ -1015,6 +1018,10 @@ export type Database = {
           expires_at: string | null;
           id: string;
           last_accessed_at: string | null;
+          member_avatar_key: string | null;
+          member_avatar_upload_key: string | null;
+          member_avatar_upload_url: string | null;
+          member_avatar_url: string | null;
           member_name: string | null;
           order_id: string | null;
           product_id: string;
@@ -1025,6 +1032,9 @@ export type Database = {
         };
         Insert: {
           buyer_email: string;
+          community_last_read_at?: string | null;
+          community_notifications_enabled?: boolean;
+          community_role?: string;
           created_at?: string;
           creator_id: string;
           delivery_snapshot?: Json;
@@ -1032,6 +1042,10 @@ export type Database = {
           expires_at?: string | null;
           id?: string;
           last_accessed_at?: string | null;
+          member_avatar_key?: string | null;
+          member_avatar_upload_key?: string | null;
+          member_avatar_upload_url?: string | null;
+          member_avatar_url?: string | null;
           member_name?: string | null;
           order_id?: string | null;
           product_id: string;
@@ -1042,6 +1056,9 @@ export type Database = {
         };
         Update: {
           buyer_email?: string;
+          community_last_read_at?: string | null;
+          community_notifications_enabled?: boolean;
+          community_role?: string;
           created_at?: string;
           creator_id?: string;
           delivery_snapshot?: Json;
@@ -1049,6 +1066,10 @@ export type Database = {
           expires_at?: string | null;
           id?: string;
           last_accessed_at?: string | null;
+          member_avatar_key?: string | null;
+          member_avatar_upload_key?: string | null;
+          member_avatar_upload_url?: string | null;
+          member_avatar_url?: string | null;
           member_name?: string | null;
           order_id?: string | null;
           product_id?: string;
@@ -1058,6 +1079,20 @@ export type Database = {
           updated_at?: string;
         };
         Relationships: [
+          {
+            foreignKeyName: "commerce_access_grants_creator_id_workspace_fkey";
+            columns: ["creator_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "commerce_access_grants_creator_id_workspace_fkey";
+            columns: ["creator_id"];
+            isOneToOne: false;
+            referencedRelation: "sitemap_profiles";
+            referencedColumns: ["id"];
+          },
           {
             foreignKeyName: "commerce_access_grants_order_id_fkey";
             columns: ["order_id"];
@@ -1070,6 +1105,13 @@ export type Database = {
             columns: ["product_id"];
             isOneToOne: false;
             referencedRelation: "commerce_products";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "commerce_access_grants_product_id_fkey";
+            columns: ["product_id"];
+            isOneToOne: false;
+            referencedRelation: "sitemap_products";
             referencedColumns: ["id"];
           },
         ];
@@ -1245,11 +1287,17 @@ export type Database = {
           author_kind: string;
           author_name: string;
           body: string;
+          channel_id: string;
           created_at: string;
           creator_id: string;
           id: string;
           is_pinned: boolean;
+          moderated_at: string | null;
+          moderated_by: string | null;
+          moderation_reason: string | null;
+          moderation_status: string;
           product_id: string;
+          resources: Json;
           updated_at: string;
         };
         Insert: {
@@ -1257,11 +1305,17 @@ export type Database = {
           author_kind: string;
           author_name: string;
           body: string;
+          channel_id: string;
           created_at?: string;
           creator_id: string;
           id?: string;
           is_pinned?: boolean;
+          moderated_at?: string | null;
+          moderated_by?: string | null;
+          moderation_reason?: string | null;
+          moderation_status?: string;
           product_id: string;
+          resources?: Json;
           updated_at?: string;
         };
         Update: {
@@ -1269,11 +1323,17 @@ export type Database = {
           author_kind?: string;
           author_name?: string;
           body?: string;
+          channel_id?: string;
           created_at?: string;
           creator_id?: string;
           id?: string;
           is_pinned?: boolean;
+          moderated_at?: string | null;
+          moderated_by?: string | null;
+          moderation_reason?: string | null;
+          moderation_status?: string;
           product_id?: string;
+          resources?: Json;
           updated_at?: string;
         };
         Relationships: [
@@ -1285,10 +1345,38 @@ export type Database = {
             referencedColumns: ["id"];
           },
           {
+            foreignKeyName: "commerce_community_posts_channel_scope_fk";
+            columns: ["channel_id", "product_id", "creator_id"];
+            isOneToOne: false;
+            referencedRelation: "commerce_community_channels";
+            referencedColumns: ["id", "product_id", "creator_id"];
+          },
+          {
+            foreignKeyName: "commerce_community_posts_creator_id_workspace_fkey";
+            columns: ["creator_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "commerce_community_posts_creator_id_workspace_fkey";
+            columns: ["creator_id"];
+            isOneToOne: false;
+            referencedRelation: "sitemap_profiles";
+            referencedColumns: ["id"];
+          },
+          {
             foreignKeyName: "commerce_community_posts_product_id_fkey";
             columns: ["product_id"];
             isOneToOne: false;
             referencedRelation: "commerce_products";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "commerce_community_posts_product_id_fkey";
+            columns: ["product_id"];
+            isOneToOne: false;
+            referencedRelation: "sitemap_products";
             referencedColumns: ["id"];
           },
         ];
@@ -2802,6 +2890,197 @@ export type Database = {
           },
         ];
       };
+      commerce_community_auth_limits: {
+        Row: {
+          avatar_day: string;
+          avatar_upload_count: number;
+          day: string;
+          failed_attempts: number;
+          grant_id: string;
+          issued_count: number;
+          last_issued_at: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          avatar_day?: string;
+          avatar_upload_count?: number;
+          day?: string;
+          failed_attempts?: number;
+          grant_id: string;
+          issued_count?: number;
+          last_issued_at?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          avatar_day?: string;
+          avatar_upload_count?: number;
+          day?: string;
+          failed_attempts?: number;
+          grant_id?: string;
+          issued_count?: number;
+          last_issued_at?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "commerce_community_auth_limits_grant_id_fkey";
+            columns: ["grant_id"];
+            isOneToOne: true;
+            referencedRelation: "commerce_access_grants";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      commerce_community_channels: {
+        Row: {
+          archived_at: string | null;
+          created_at: string;
+          creator_id: string;
+          description: string;
+          id: string;
+          name: string;
+          position: number;
+          posting_mode: string;
+          product_id: string;
+          updated_at: string;
+        };
+        Insert: {
+          archived_at?: string | null;
+          created_at?: string;
+          creator_id: string;
+          description?: string;
+          id?: string;
+          name: string;
+          position?: number;
+          posting_mode?: string;
+          product_id: string;
+          updated_at?: string;
+        };
+        Update: {
+          archived_at?: string | null;
+          created_at?: string;
+          creator_id?: string;
+          description?: string;
+          id?: string;
+          name?: string;
+          position?: number;
+          posting_mode?: string;
+          product_id?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "commerce_community_channels_creator_id_fkey";
+            columns: ["creator_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "commerce_community_channels_creator_id_fkey";
+            columns: ["creator_id"];
+            isOneToOne: false;
+            referencedRelation: "sitemap_profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "commerce_community_channels_product_id_creator_id_fkey";
+            columns: ["product_id", "creator_id"];
+            isOneToOne: false;
+            referencedRelation: "commerce_products";
+            referencedColumns: ["id", "creator_id"];
+          },
+          {
+            foreignKeyName: "commerce_community_channels_product_id_creator_id_fkey";
+            columns: ["product_id", "creator_id"];
+            isOneToOne: false;
+            referencedRelation: "sitemap_products";
+            referencedColumns: ["id", "creator_id"];
+          },
+        ];
+      };
+      commerce_community_email_challenges: {
+        Row: {
+          code_hash: string;
+          consumed_at: string | null;
+          created_at: string;
+          email_normalized: string;
+          expires_at: string;
+          failed_attempts: number;
+          grant_id: string;
+          id: string;
+          superseded_at: string | null;
+        };
+        Insert: {
+          code_hash: string;
+          consumed_at?: string | null;
+          created_at?: string;
+          email_normalized: string;
+          expires_at?: string;
+          failed_attempts?: number;
+          grant_id: string;
+          id: string;
+          superseded_at?: string | null;
+        };
+        Update: {
+          code_hash?: string;
+          consumed_at?: string | null;
+          created_at?: string;
+          email_normalized?: string;
+          expires_at?: string;
+          failed_attempts?: number;
+          grant_id?: string;
+          id?: string;
+          superseded_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "commerce_community_email_challenges_grant_id_fkey";
+            columns: ["grant_id"];
+            isOneToOne: false;
+            referencedRelation: "commerce_access_grants";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      commerce_community_member_sessions: {
+        Row: {
+          created_at: string;
+          email_normalized: string;
+          expires_at: string;
+          grant_id: string;
+          id: string;
+          revoked_at: string | null;
+          token_hash: string;
+        };
+        Insert: {
+          created_at?: string;
+          email_normalized: string;
+          expires_at: string;
+          grant_id: string;
+          id?: string;
+          revoked_at?: string | null;
+          token_hash: string;
+        };
+        Update: {
+          created_at?: string;
+          email_normalized?: string;
+          expires_at?: string;
+          grant_id?: string;
+          id?: string;
+          revoked_at?: string | null;
+          token_hash?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "commerce_community_member_sessions_grant_id_fkey";
+            columns: ["grant_id"];
+            isOneToOne: false;
+            referencedRelation: "commerce_access_grants";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       sitemap_products: {
@@ -3085,6 +3364,57 @@ export type Database = {
       revoke_complimentary_plan: {
         Args: { p_grant_id: string };
         Returns: undefined;
+      };
+      issue_commerce_community_email_code: {
+        Args: {
+          p_challenge_id: string;
+          p_code_hash: string;
+          p_email: string;
+          p_email_payload: Json;
+          p_grant_id: string;
+        };
+        Returns: Json;
+      };
+      consume_commerce_community_email_code: {
+        Args: {
+          p_challenge_id: string;
+          p_code_hash: string;
+          p_email: string;
+          p_grant_id: string;
+          p_session_expires_at: string;
+          p_session_token_hash: string;
+        };
+        Returns: Json;
+      };
+      begin_commerce_community_avatar_upload: {
+        Args: {
+          p_email: string;
+          p_grant_id: string;
+          p_session_token_hash: string;
+        };
+        Returns: Json;
+      };
+      register_commerce_community_avatar: {
+        Args: {
+          p_email: string;
+          p_grant_id: string;
+          p_key: string;
+          p_session_token_hash: string;
+          p_url: string;
+        };
+        Returns: Json;
+      };
+      save_commerce_community_preferences: {
+        Args: {
+          p_avatar_url: string;
+          p_display_name: string;
+          p_email: string;
+          p_grant_id: string;
+          p_notifications_enabled: boolean;
+          p_session_token_hash: string;
+          p_update_avatar?: boolean;
+        };
+        Returns: Json;
       };
     };
     Enums: {

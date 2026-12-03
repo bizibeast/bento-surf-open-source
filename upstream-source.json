@@ -1,6 +1,6 @@
 {
   "source": "Bento shared application",
-  "syncedAt": "2026-11-29T18:31:35.375206+00:00",
+  "syncedAt": "2026-12-03T07:25:03.851120+00:00",
   "features": [
     "proactive content agent",
     "Brain and Discover editorial context",
@@ -42,7 +42,11 @@
     "Creator theme inheritance, safe product archival, and consistent sidebar navigation geometry",
     "All seven Link app pages with manual visibility, preserved layouts and canonical custom-domain routing",
     "Community profile pictures and covers across creator, public offer and authorized member views",
-    "Conditional version checks for concurrent community editors and private public-projection boundaries"
+    "Conditional version checks for concurrent community editors and private public-projection boundaries",
+    "Email-verified community member sessions scoped to each access grant",
+    "Creator-managed community channels with channel-scoped posts, comments, moderation and notifications",
+    "Member profiles and uploaded avatars with atomic replacement and safe object cleanup",
+    "Protected course-video delivery, preserved onboarding timezones and social publishing recovery fixes"
   ],
   "editionDifferences": [
     "Configurable instance URLs and self-hosted setup",
@@ -51,7 +55,9 @@
     "AGPL license and public release tooling retained",
     "Public-only migration initializes self-hosted SQL entitlements without hosted subscriptions or complimentary grants",
     "Self-hosted deployment validation does not require the hosted billing add-on catalog",
-    "Configured instance origins recognized during both server and browser routing"
+    "Configured instance origins recognized during both server and browser routing",
+    "Explicit operator-owned local database container selection for community concurrency verification",
+    "Hosted SEO writing, recovery and help-center reserves excluded from the shared application port"
   ],
-  "sharedSourceCommit": "acc47b09193754e4953d67cbf46f5d0be9065a8a"
+  "sharedSourceCommit": "044ae798959667f46d418768ccdfbc5ee4a95cd8"
 }

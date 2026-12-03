@@ -137,12 +137,22 @@ export function validSocialMentions(
   });
 }
 
+/** LinkedIn's Posts API parses commentary as little text, not plain text.
+ * Escape literal text before inserting verified mention markup, otherwise a
+ * reserved character (such as an opening parenthesis) can truncate the post.
+ * https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/little-text-format
+ */
+function escapeLinkedInText(text: string) {
+  return text.replace(/[\\|{}@[\]()<>#*_~]/g, "\\$&");
+}
+
 /** Graph Page IDs and LinkedIn URNs need a publishing form distinct from the editor label. */
 export function renderSocialMentions(body: string, provider: SocialProvider, input: unknown) {
   const mentions = validSocialMentions(body, provider, input)
     .filter((mention) => mention.verified)
     .sort((a, b) => b.start - a.start);
-  let rendered = body;
+  const literal = provider === "linkedin" ? escapeLinkedInText : (text: string) => text;
+  const parts: string[] = [];
   let rightEdge = body.length;
   for (const mention of mentions) {
     if (mention.end > rightEdge) continue;
@@ -154,11 +164,12 @@ export function renderSocialMentions(body: string, provider: SocialProvider, inp
       /^urn:li:(?:person|organization):[A-Za-z0-9_-]{1,100}$/.test(mention.id) &&
       !["[", "]", "(", ")", "\r", "\n"].some((char) => mention.name.includes(char))
     )
-      replacement = `@[${mention.name}](${mention.id})`;
+      replacement = `@[${escapeLinkedInText(mention.name)}](${mention.id})`;
     if (replacement) {
-      rendered = `${rendered.slice(0, mention.start)}${replacement}${rendered.slice(mention.end)}`;
+      parts.unshift(replacement, literal(body.slice(mention.end, rightEdge)));
       rightEdge = mention.start;
     }
   }
-  return rendered;
+  parts.unshift(literal(body.slice(0, rightEdge)));
+  return parts.join("");
 }
