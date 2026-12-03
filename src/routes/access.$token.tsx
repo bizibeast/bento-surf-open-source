@@ -599,6 +599,24 @@ function CommerceAccessSession({ token, initial }: { token: string; initial: Com
                       : { ...current, posts: [post, ...(current.posts || [])] },
                   )
                 }
+                onLiked={(result) =>
+                  setData((current) =>
+                    current
+                      ? {
+                          ...current,
+                          posts: current.posts.map((post) =>
+                            post.id === result.post_id
+                              ? {
+                                  ...post,
+                                  like_count: result.like_count,
+                                  liked_by_member: result.liked_by_member,
+                                }
+                              : post,
+                          ),
+                        }
+                      : null,
+                  )
+                }
                 onComment={(comment) =>
                   setData((current) =>
                     !current || !current.posts.some((post) => post.id === comment.post_id)

@@ -3081,6 +3081,45 @@ export type Database = {
           },
         ];
       };
+      commerce_community_post_likes: {
+        Row: {
+          access_grant_id: string;
+          created_at: string;
+          creator_id: string;
+          post_id: string;
+          product_id: string;
+        };
+        Insert: {
+          access_grant_id: string;
+          created_at?: string;
+          creator_id: string;
+          post_id: string;
+          product_id: string;
+        };
+        Update: {
+          access_grant_id?: string;
+          created_at?: string;
+          creator_id?: string;
+          post_id?: string;
+          product_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "commerce_community_post_likes_access_grant_id_product_id_c_fkey";
+            columns: ["access_grant_id", "product_id", "creator_id"];
+            isOneToOne: false;
+            referencedRelation: "commerce_access_grants";
+            referencedColumns: ["id", "product_id", "creator_id"];
+          },
+          {
+            foreignKeyName: "commerce_community_post_likes_post_id_product_id_creator_i_fkey";
+            columns: ["post_id", "product_id", "creator_id"];
+            isOneToOne: false;
+            referencedRelation: "commerce_community_posts";
+            referencedColumns: ["id", "product_id", "creator_id"];
+          },
+        ];
+      };
     };
     Views: {
       sitemap_products: {
@@ -3413,6 +3452,29 @@ export type Database = {
           p_notifications_enabled: boolean;
           p_session_token_hash: string;
           p_update_avatar?: boolean;
+        };
+        Returns: Json;
+      };
+      get_commerce_community_like_summaries: {
+        Args: {
+          p_creator_id: string;
+          p_member_grant_id?: string;
+          p_post_ids: string[];
+          p_product_id: string;
+        };
+        Returns: {
+          like_count: number;
+          liked_by_member: boolean;
+          post_id: string;
+        }[];
+      };
+      set_commerce_community_post_like: {
+        Args: {
+          p_email: string;
+          p_grant_id: string;
+          p_liked: boolean;
+          p_post_id: string;
+          p_session_token_hash: string;
         };
         Returns: Json;
       };

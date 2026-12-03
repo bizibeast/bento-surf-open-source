@@ -1,10 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   post: vi.fn(),
+  like: vi.fn(),
   comment: vi.fn(),
   preferences: vi.fn(),
   read: vi.fn(),
@@ -14,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/commerce.functions", () => ({
   createCommerceCommunityPost: mocks.post,
+  setCommerceCommunityPostLike: mocks.like,
   createCommerceCommunityComment: mocks.comment,
   saveCommerceCommunityPreferences: mocks.preferences,
   markCommerceCommunityNotificationsRead: mocks.read,
@@ -109,7 +112,117 @@ afterEach(() => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.like.mockReset();
   mocks.confirm.mockResolvedValue(undefined);
+});
+
+describe("community update likes and comment actions", () => {
+  function InteractivePortal({ input }: { input: Props }) {
+    const [posts, setPosts] = useState(input.posts);
+    return (
+      <CommunityPortal
+        {...input}
+        posts={posts}
+        onLiked={(result) =>
+          setPosts((current) =>
+            current.map((post) =>
+              post.id === result.post_id
+                ? {
+                    ...post,
+                    like_count: result.like_count,
+                    liked_by_member: result.liked_by_member,
+                  }
+                : post,
+            ),
+          )
+        }
+      />
+    );
+  }
+
+  it("likes and unlikes using the desired state, shows counts and supports keyboard activation", async () => {
+    const user = userEvent.setup();
+    mocks.like
+      .mockResolvedValueOnce({ post_id: "post", like_count: 1, liked_by_member: true })
+      .mockResolvedValueOnce({ post_id: "post", like_count: 0, liked_by_member: false });
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <InteractivePortal input={props()} />
+      </QueryClientProvider>,
+    );
+    const like = screen.getByRole("button", { name: "Like post" });
+    expect(like).toHaveTextContent("0");
+    expect(like).toHaveAccessibleDescription("0 likes");
+    expect(like).toHaveAttribute("aria-pressed", "false");
+    like.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(like).toHaveAttribute("aria-pressed", "true"));
+    expect(like).toHaveTextContent("1");
+    expect(like).toHaveAccessibleDescription("1 like");
+    expect(mocks.like).toHaveBeenNthCalledWith(1, {
+      data: { token: "private-token", postId: "post", liked: true },
+    });
+    await user.click(like);
+    await waitFor(() => expect(like).toHaveAttribute("aria-pressed", "false"));
+    expect(like).toHaveTextContent("0");
+    expect(mocks.like).toHaveBeenNthCalledWith(2, {
+      data: { token: "private-token", postId: "post", liked: false },
+    });
+  });
+
+  it("disables a pending like and reports failure without changing its count or selection", async () => {
+    let reject!: (error: Error) => void;
+    mocks.like.mockReturnValue(
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+    );
+    mount();
+    const like = screen.getByRole("button", { name: "Like post" });
+    fireEvent.click(like);
+    await waitFor(() => expect(like).toBeDisabled());
+    fireEvent.click(like);
+    expect(mocks.like).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      reject(new Error("The update is no longer available."));
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The update is no longer available.",
+    );
+    expect(like).toBeEnabled();
+    expect(like).toHaveAttribute("aria-pressed", "false");
+    expect(like).toHaveTextContent("0");
+  });
+
+  it("does not present the loaded comment window as a total comment count", () => {
+    mount(
+      props({
+        comments: [
+          {
+            id: "comment",
+            post_id: "post",
+            author_kind: "member",
+            author_name: "Member",
+            body: "One loaded comment",
+            created_at: "2026-12-03",
+          },
+        ],
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Comment on post" })).toHaveTextContent(/^Comment$/);
+  });
+
+  it("focuses the matching comment form from a clear action even in creator-only channels", async () => {
+    const user = userEvent.setup();
+    mount(props({ channels: [announcements], activeChannelId: "announcements" }));
+    expect(screen.queryByRole("textbox", { name: "Write a post" })).not.toBeInTheDocument();
+    const action = screen.getByRole("button", { name: "Comment on post" });
+    action.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Write a comment" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Like post" })).toBeEnabled();
+  });
 });
 
 describe("community member feed and settings", () => {
