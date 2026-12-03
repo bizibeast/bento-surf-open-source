@@ -81,6 +81,7 @@ it("selects channel before publishing and keeps composer above feed", async () =
         author_name: "Maya",
         author_kind: "creator",
         body: "Earlier update",
+        like_count: 5,
         created_at: general.created_at,
       },
     ],
@@ -108,6 +109,8 @@ it("selects channel before publishing and keeps composer above feed", async () =
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(composer.closest(".lg\\:sticky")).toBeNull();
+  expect(screen.getByText("5 likes")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Like post" })).not.toBeInTheDocument();
   fireEvent.change(composer, { target: { value: "New update" } });
   fireEvent.click(screen.getByRole("button", { name: "Publish update" }));
   await waitFor(() =>

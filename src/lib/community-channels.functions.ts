@@ -6,6 +6,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { requirePlanEntitlement } from "./plan.server";
 import { listCommunityChannels, requireCommunityChannel } from "./community-channels.server";
 import type { CommunityChannel } from "./community-channels";
+import { loadCommunityLikeSummaries } from "./community-likes.server";
 
 const uuid = z.string().uuid();
 const productInput = z.object({ productId: uuid });
@@ -69,6 +70,12 @@ export const getCreatorCommunityFeed = createServerFn({ method: "GET" })
       .limit(200);
     if (error) throw new Error(error.message);
     const ids = (posts ?? []).map((post: { id: string }) => post.id);
+    const likeSummaries = await loadCommunityLikeSummaries(db, {
+      productId: data.productId,
+      creatorId: context.userId,
+      postIds: ids,
+      memberGrantId: null,
+    });
     const { data: comments, error: commentError } = ids.length
       ? await db
           .from("commerce_community_comments")
@@ -82,7 +89,10 @@ export const getCreatorCommunityFeed = createServerFn({ method: "GET" })
           .limit(1_000)
       : { data: [], error: null };
     if (commentError) throw new Error(commentError.message);
-    return { posts: posts ?? [], comments: comments ?? [] };
+    return {
+      posts: (posts ?? []).map((post: any) => ({ ...post, ...likeSummaries.get(post.id) })),
+      comments: comments ?? [],
+    };
   });
 
 export const createCommunityChannel = createServerFn({ method: "POST" })

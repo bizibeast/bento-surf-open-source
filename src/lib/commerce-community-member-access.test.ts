@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({
   cookie: undefined as string | undefined,
   maxAuthorIds: Infinity,
   rpc: vi.fn(),
+  likeSummaries: [] as any[],
 }));
 vi.mock("@tanstack/react-start", () => ({
   createServerOnlyFn: (fn: any) => fn,
@@ -131,6 +132,7 @@ import {
   moderateCommerceCommunityContent,
   saveCommerceCommunityPreferences,
   markCommerceCommunityNotificationsRead,
+  setCommerceCommunityPostLike,
 } from "./commerce.functions";
 
 const token = "access_" + "a".repeat(30);
@@ -161,9 +163,12 @@ beforeEach(async () => {
   fixture.cookie = undefined;
   fixture.maxAuthorIds = Infinity;
   fixture.calls = [];
+  fixture.likeSummaries = [];
   // The SQL lifecycle and R2 cleanup have separate production tests; this is
   // the RPC boundary, so these cases verify parameter and response wiring.
   fixture.rpc.mockReset().mockImplementation(async (name: string, params: any) => {
+    if (name === "get_commerce_community_like_summaries")
+      return { data: fixture.likeSummaries, error: null };
     if (name !== "save_commerce_community_preferences") throw new Error("Unexpected RPC");
     const grant = fixture.tables.commerce_access_grants.find((row) => row.id === params.p_grant_id);
     if (
@@ -284,6 +289,7 @@ describe("verified community member API integration", () => {
       "commerce_access_grants",
       "commerce_products",
     ]);
+    expect(fixture.rpc).not.toHaveBeenCalled();
   });
   it.each([
     [createCommerceCommunityPost, { body: "Hello" }],
@@ -291,6 +297,7 @@ describe("verified community member API integration", () => {
     [moderateCommerceCommunityContent, { contentId: postId, kind: "post", status: "hidden" }],
     [saveCommerceCommunityPreferences, { displayName: "Name", notificationsEnabled: true }],
     [markCommerceCommunityNotificationsRead, { notificationIds: [commentId] }],
+    [setCommerceCommunityPostLike, { postId, liked: true }],
   ])("rejects a direct unverified write", async (fn, data) => {
     await expect(call(fn, data)).rejects.toThrow(/active|verif/i);
     expect(fixture.calls.every((entry) => entry.operation === "read")).toBe(true);
@@ -393,6 +400,102 @@ describe("verified community member API integration", () => {
     fixture.tables.commerce_products[0].kind = "course";
     expect((await call(getCommerceAccess)).product.kind).toBe("course");
   });
+  it("enriches only the visible channel's posts with aggregate likes without serializing actors", async () => {
+    await verify();
+    fixture.likeSummaries = [
+      {
+        post_id: postId,
+        like_count: "2007",
+        liked_by_member: true,
+        actor_email: "secret@example.com",
+        actor_grant_ids: [grantId],
+      },
+      { post_id: hiddenPostId, like_count: 7000, liked_by_member: true },
+    ];
+    const result = await call(getCommerceAccess, { channelId });
+    expect(result.posts[0]).toMatchObject({ like_count: 2007, liked_by_member: true });
+    expect(result.posts[0]).not.toHaveProperty("actor_email");
+    expect(result.posts[0]).not.toHaveProperty("actor_grant_ids");
+    expect(fixture.rpc).toHaveBeenCalledWith("get_commerce_community_like_summaries", {
+      p_product_id: productId,
+      p_creator_id: creatorId,
+      p_post_ids: [postId],
+      p_member_grant_id: grantId,
+    });
+    expect(fixture.calls.some((entry) => entry.table === "commerce_community_post_likes")).toBe(
+      false,
+    );
+  });
+  it("sets the desired like state with a fresh scoped session proof and returns only aggregate fields", async () => {
+    await verify();
+    fixture.rpc.mockResolvedValue({
+      data: {
+        post_id: postId,
+        like_count: 2007,
+        liked_by_member: true,
+        buyer_email: "secret@example.com",
+        actors: [grantId],
+      },
+      error: null,
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await call(setCommerceCommunityPostLike, { postId, liked: true })).toEqual({
+        post_id: postId,
+        like_count: 2007,
+        liked_by_member: true,
+      });
+    }
+    expect(fixture.rpc).toHaveBeenNthCalledWith(1, "set_commerce_community_post_like", {
+      p_grant_id: grantId,
+      p_email: "member@example.com",
+      p_session_token_hash: await commerceTokenHash(session),
+      p_post_id: postId,
+      p_liked: true,
+    });
+    expect(fixture.rpc.mock.calls[1][1].p_liked).toBe(true);
+    expect(fixture.calls.every((entry) => entry.operation === "read")).toBe(true);
+    expect(fixture.calls.some((entry) => entry.table === "commerce_community_notifications")).toBe(
+      false,
+    );
+  });
+  it("allows liking creator announcements and explicitly clearing the desired like state", async () => {
+    await verify();
+    fixture.tables.commerce_community_channels[0].posting_mode = "creator";
+    fixture.tables.commerce_community_posts[0].author_kind = "creator";
+    fixture.rpc.mockResolvedValueOnce({
+      data: { post_id: postId, like_count: 1, liked_by_member: true },
+      error: null,
+    });
+    expect(await call(setCommerceCommunityPostLike, { postId, liked: true })).toEqual({
+      post_id: postId,
+      like_count: 1,
+      liked_by_member: true,
+    });
+    fixture.rpc.mockResolvedValueOnce({
+      data: { post_id: postId, like_count: 0, liked_by_member: false },
+      error: null,
+    });
+    expect(await call(setCommerceCommunityPostLike, { postId, liked: false })).toEqual({
+      post_id: postId,
+      like_count: 0,
+      liked_by_member: false,
+    });
+    expect(fixture.rpc.mock.calls[1][1].p_liked).toBe(false);
+  });
+  it.each(["foreign", "hidden", "archived"])(
+    "honors the transaction's %s post denial for likes",
+    async () => {
+      await verify();
+      fixture.rpc.mockResolvedValueOnce({
+        data: null,
+        error: { code: "42501", message: "This community update is not available." },
+      });
+      await expect(call(setCommerceCommunityPostLike, { postId, liked: false })).rejects.toThrow(
+        /not available/i,
+      );
+      expect(fixture.calls.every((entry) => entry.operation === "read")).toBe(true);
+    },
+  );
   it("scopes posts before the 100-row limit and comments to the selected channel", async () => {
     await verify();
     fixture.tables.commerce_community_posts.unshift(
@@ -718,6 +821,7 @@ describe("verified community member API integration", () => {
       [moderateCommerceCommunityContent, { contentId: postId, kind: "post", status: "hidden" }],
       [saveCommerceCommunityPreferences, { displayName: "Name", notificationsEnabled: true }],
       [markCommerceCommunityNotificationsRead, { notificationIds: [commentId] }],
+      [setCommerceCommunityPostLike, { postId, liked: true }],
     ];
     for (const [fn, data] of writes) await expect(call(fn, data)).rejects.toThrow(/active|verif/i);
     expect(fixture.calls.every((entry) => entry.operation === "read")).toBe(true);

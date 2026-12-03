@@ -3,6 +3,7 @@ const state = vi.hoisted(() => ({
   rows: {} as Record<string, Record<string, unknown>[]>,
   owner: "11111111-1111-4111-8111-111111111111",
   locked: false,
+  rpc: vi.fn(),
 }));
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => {
@@ -25,13 +26,14 @@ vi.mock("@/integrations/supabase/auth-middleware", () => ({ requireSupabaseAuth:
 vi.mock("./pages.functions", () => ({ invalidateCreatorPageCaches: vi.fn() }));
 vi.mock("./email.server", () => ({ enqueueEmail: vi.fn(), enqueueEmailBatch: vi.fn() }));
 vi.mock("./plan.server", () => ({
-  getPlan: vi.fn(),
+  getPlan: vi.fn().mockResolvedValue("store"),
   requirePlanEntitlement: async () => {
     if (state.locked) throw new Error("Store required");
   },
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: {
+    rpc: state.rpc,
     from: (table: string) => {
       const filters: Array<(row: Record<string, unknown>) => boolean> = [];
       let patch: Record<string, unknown> | undefined;
@@ -99,7 +101,11 @@ vi.mock("@/integrations/supabase/client.server", () => ({
     },
   },
 }));
-import { createCreatorCommunityPost, createCreatorCommunityComment } from "./community.functions";
+import {
+  createCreatorCommunityPost,
+  createCreatorCommunityComment,
+  getCommunityWorkspace,
+} from "./community.functions";
 import {
   createCommunityChannel,
   getCreatorCommunityFeed,
@@ -110,6 +116,22 @@ const channelId = "33333333-3333-4333-8333-333333333333";
 const stamp = "2026-12-03T01:00:00Z";
 beforeEach(() => {
   state.locked = false;
+  state.rpc
+    .mockReset()
+    .mockImplementation(async (name: string, params: { p_post_ids: string[] }) => {
+      if (name !== "get_commerce_community_like_summaries") throw new Error("Unexpected RPC");
+      if (params.p_post_ids.length > 100)
+        return { data: null, error: { message: "Too many post IDs" } };
+      return {
+        data: params.p_post_ids.map((post_id) => ({
+          post_id,
+          like_count: "2007",
+          liked_by_member: true,
+          actors: ["secret-grant"],
+        })),
+        error: null,
+      };
+    });
   state.rows = {
     profiles: [{ id: state.owner, username: "maya", display_name: "Maya" }],
     commerce_products: [{ id: productId, creator_id: state.owner, kind: "paid_community" }],
@@ -206,7 +228,50 @@ it("filters selected channel before feed limit and does not return other-channel
   const result = await getCreatorCommunityFeed({ data: { productId, channelId } });
   expect(result.posts.map((row: { id: string }) => row.id)).toEqual(["selected"]);
   expect(result.comments.map((row: { id: string }) => row.id)).toEqual(["reply"]);
+  expect(result.posts[0]).toMatchObject({ like_count: 2007, liked_by_member: false });
+  expect(result.posts[0]).not.toHaveProperty("actors");
+  expect(state.rpc).toHaveBeenCalledWith("get_commerce_community_like_summaries", {
+    p_product_id: productId,
+    p_creator_id: state.owner,
+    p_post_ids: ["selected"],
+    p_member_grant_id: null,
+  });
 });
+
+it.each(["workspace", "channel"])(
+  "preserves 200 %s owner updates and loads aggregates in two bounded scoped batches",
+  async (feed) => {
+    state.rows.commerce_community_posts = Array.from({ length: 220 }, (_, index) => ({
+      id: `post-${index}`,
+      product_id: productId,
+      creator_id: state.owner,
+      channel_id: channelId,
+      moderation_status: "published",
+    }));
+    const result =
+      feed === "workspace"
+        ? await getCommunityWorkspace({ data: { productId } })
+        : await getCreatorCommunityFeed({ data: { productId, channelId } });
+    expect(result.posts).toHaveLength(200);
+    expect(
+      result.posts.every(
+        (post: { like_count: number; liked_by_member: boolean }) =>
+          post.like_count === 2007 && post.liked_by_member === false,
+      ),
+    ).toBe(true);
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    const requested = state.rpc.mock.calls.flatMap(([, params]) => {
+      expect(params).toMatchObject({
+        p_product_id: productId,
+        p_creator_id: state.owner,
+        p_member_grant_id: null,
+      });
+      expect(params.p_post_ids).toHaveLength(100);
+      return params.p_post_ids;
+    });
+    expect(new Set(requested).size).toBe(200);
+  },
+);
 
 it("creator publishing rejects archived and foreign channels before content writes", async () => {
   state.rows.commerce_community_channels[0].archived_at = stamp;

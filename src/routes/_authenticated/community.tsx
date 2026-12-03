@@ -11,6 +11,7 @@ import {
   Copy,
   ExternalLink,
   EyeOff,
+  Heart,
   LoaderCircle,
   LockKeyhole,
   Link2,
@@ -117,6 +118,7 @@ type CommunityPost = {
   author_name: string;
   body: string;
   is_pinned: boolean;
+  like_count?: number;
   resources?: Array<{ label: string; url: string }>;
   moderation_status: "published" | "hidden" | "removed";
   moderation_reason?: string | null;
@@ -806,6 +808,9 @@ function Content({
                     ))}
                   </div>
                 )}
+                <div className="mt-3">
+                  <CommunityLikeCount count={post.like_count} />
+                </div>
                 <div className="mt-4 space-y-2 border-t border-black/[0.06] pt-3">
                   {comments
                     .filter((item) => item.post_id === post.id)
@@ -1577,6 +1582,17 @@ function SectionTitle({
   );
 }
 
+function CommunityLikeCount({ count = 0 }: { count?: number }) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${micro.mutedXs}`}>
+      <Heart className="size-3.5" aria-hidden="true" />
+      <span>
+        {count} {count === 1 ? "like" : "likes"}
+      </span>
+    </span>
+  );
+}
+
 function PostPreview({ post }: { post: CommunityPost }) {
   return (
     <article className={`p-4 ${micro.soft}`}>
@@ -1586,6 +1602,9 @@ function PostPreview({ post }: { post: CommunityPost }) {
         <span className={`ml-auto ${micro.mutedXs}`}>{formatDate(post.created_at)}</span>
       </div>
       <p className={`mt-2 line-clamp-3 whitespace-pre-wrap ${micro.muted}`}>{post.body}</p>
+      <div className="mt-3">
+        <CommunityLikeCount count={post.like_count} />
+      </div>
     </article>
   );
 }

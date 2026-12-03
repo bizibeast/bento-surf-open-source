@@ -14,6 +14,7 @@ import { enqueueEmail, enqueueEmailBatch } from "./email.server";
 import { getPlan, requirePlanEntitlement } from "./plan.server";
 import { planHasEntitlement } from "./plans";
 import { invalidateCreatorPageCaches } from "./pages.functions";
+import { loadCommunityLikeSummaries } from "./community-likes.server";
 
 const uuidSchema = z.string().uuid();
 const communityProductKinds = ["paid_community", "membership"] as const;
@@ -270,6 +271,12 @@ export const getCommunityWorkspace = createServerFn({ method: "GET" })
     if (grantsError) throw new Error(grantsError.message);
     if (postsError) throw new Error(postsError.message);
     if (commentsError) throw new Error(commentsError.message);
+    const likeSummaries = await loadCommunityLikeSummaries(communityDb, {
+      productId: selected.id,
+      creatorId: context.userId,
+      postIds: (posts ?? []).map((post: any) => post.id),
+      memberGrantId: null,
+    });
 
     const grantRows = (grants ?? []) as AccessGrantSummary[];
     const orderIds = grantRows
@@ -303,7 +310,7 @@ export const getCommunityWorkspace = createServerFn({ method: "GET" })
       creatorUsername: identity.username,
       selected,
       members,
-      posts: posts ?? [],
+      posts: (posts ?? []).map((post: any) => ({ ...post, ...likeSummaries.get(post.id) })),
       comments: comments ?? [],
       stats: {
         activeMembers: members.filter((member) => member.status === "active").length,
@@ -565,7 +572,7 @@ export const createCreatorCommunityPost = createServerFn({ method: "POST" })
     } catch (notificationError) {
       console.error("[community] update notification deferred", notificationError);
     }
-    return { ...post, notificationResult };
+    return { ...post, notificationResult, like_count: 0, liked_by_member: false };
   });
 
 export const setCommunityPostPinned = createServerFn({ method: "POST" })

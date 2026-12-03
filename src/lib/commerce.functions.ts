@@ -81,6 +81,7 @@ import {
   assertCommunityChannelWritable,
 } from "./community-channels.server";
 import { cleanupCommunityAvatarObjects } from "./community-avatar-cleanup.server";
+import { communityLikeSummary, loadCommunityLikeSummaries } from "./community-likes.server";
 import {
   resolveBundleDeliveryProductIds,
   resolveBundleDigitalDeliveryFiles,
@@ -2616,6 +2617,14 @@ export const getCommerceAccess = createServerFn({ method: "GET" })
     if (subscriptionError) throw new Error(subscriptionError.message);
     if (communityNotificationsError) throw new Error(communityNotificationsError.message);
     const visiblePostIds = (posts ?? []).map((post: any) => post.id);
+    const likeSummaries = isCommunity
+      ? await loadCommunityLikeSummaries(db, {
+          productId: grant.product_id,
+          creatorId: grant.creator_id,
+          postIds: visiblePostIds,
+          memberGrantId: grant.id,
+        })
+      : new Map();
     let commentQuery = db
       .from("commerce_community_comments")
       .select(
@@ -2793,7 +2802,12 @@ export const getCommerceAccess = createServerFn({ method: "GET" })
       creator,
       lessons: deliveredLessons,
       progress: progress ?? [],
-      posts: isCommunity ? (posts ?? []).map(memberContent) : (posts ?? []),
+      posts: isCommunity
+        ? (posts ?? []).map((post: any) => ({
+            ...memberContent(post),
+            ...likeSummaries.get(post.id),
+          }))
+        : (posts ?? []),
       bookings: bookings ?? [],
       webinarRegistration: webinarRegistration ?? null,
       subscription: subscription ?? null,
@@ -3113,6 +3127,33 @@ export const cancelCommerceBooking = createServerFn({ method: "POST" })
     return result;
   });
 
+export const setCommerceCommunityPostLike = createServerFn({ method: "POST" })
+  .validator((input) =>
+    z
+      .object({ token: z.string().min(20).max(200), postId: uuidSchema, liked: z.boolean() })
+      .parse(input),
+  )
+  .handler(async ({ data }) => {
+    await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "commerce-community-like");
+    const db = commerceDb(supabaseAdmin);
+    const grant = await resolveVerifiedCommunityGrant(db, data.token, "id, product_id");
+    if (!grant) throw new Error("This access link is not active.");
+    const { getCookie } = await import("@tanstack/react-start/server");
+    const sessionToken = getCookie(communitySessionCookieName(grant.id));
+    if (!sessionToken) throw new Error("This access link is not active.");
+    const { data: summary, error } = await db.rpc("set_commerce_community_post_like", {
+      p_grant_id: grant.id,
+      p_email: grant.buyer_email,
+      p_session_token_hash: await commerceTokenHash(sessionToken),
+      p_post_id: data.postId,
+      p_liked: data.liked,
+    });
+    if (error) throw new Error(error.message);
+    if (!summary || summary.post_id !== data.postId)
+      throw new Error("This community update is not available.");
+    return { post_id: data.postId, ...communityLikeSummary(summary) };
+  });
+
 export const createCommerceCommunityPost = createServerFn({ method: "POST" })
   .validator((input) =>
     z
@@ -3167,7 +3208,12 @@ export const createCommerceCommunityPost = createServerFn({ method: "POST" })
       )
       .single();
     if (postError) throw new Error(postError.message);
-    return { ...post, author_avatar_url: grant.member_avatar_url ?? null };
+    return {
+      ...post,
+      author_avatar_url: grant.member_avatar_url ?? null,
+      like_count: 0,
+      liked_by_member: false,
+    };
   });
 
 export const createCommerceCommunityComment = createServerFn({ method: "POST" })

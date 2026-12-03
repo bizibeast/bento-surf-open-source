@@ -1,9 +1,10 @@
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
   EyeOff,
+  Heart,
   Link2,
   Loader2,
   MessageCircle,
@@ -18,6 +19,7 @@ import {
   markCommerceCommunityNotificationsRead,
   moderateCommerceCommunityContent,
   saveCommerceCommunityPreferences,
+  setCommerceCommunityPostLike,
 } from "@/lib/commerce.functions";
 import type { CommerceProductRecord } from "@/lib/commerce";
 import type { CommunityChannel } from "@/lib/community-channels";
@@ -41,6 +43,8 @@ export type CommerceCommunityPostRecord = {
   channel_id?: string;
   body: string;
   is_pinned: boolean;
+  like_count?: number;
+  liked_by_member?: boolean;
   resources?: Array<{ label: string; url: string }>;
   moderation_status?: "published" | "hidden" | "removed";
   created_at: string;
@@ -180,6 +184,7 @@ export function CommunityPortal({
   onPreferences,
   onNotificationsRead,
   onModerated,
+  onLiked,
   channels,
   activeChannelId,
   onChannelChange,
@@ -199,6 +204,7 @@ export function CommunityPortal({
   ) => void;
   onNotificationsRead: (ids: string[]) => void;
   onModerated: (kind: "post" | "comment", contentId: string) => void;
+  onLiked?: (result: { post_id: string; like_count: number; liked_by_member: boolean }) => void;
   channels?: CommunityChannel[];
   activeChannelId?: string | null;
   onChannelChange?: (id: string) => void;
@@ -259,6 +265,36 @@ export function CommunityPortal({
       setUploading(false);
     }
   }
+  const commentInputs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [pendingLikes, setPendingLikes] = useState<ReadonlySet<string>>(new Set());
+  const [likeErrors, setLikeErrors] = useState<Record<string, string | null>>({});
+  const like = useMutation({
+    mutationFn: (input: { postId: string; liked: boolean }) => {
+      if (archived) throw new Error("This channel is archived.");
+      return setCommerceCommunityPostLike({
+        data: { token, postId: input.postId, liked: input.liked },
+      });
+    },
+    onMutate: (input) => {
+      setPendingLikes((current) => new Set(current).add(input.postId));
+      setLikeErrors((current) => ({ ...current, [input.postId]: null }));
+    },
+    onSuccess: (result) => onLiked?.(result),
+    onError: (error, input) => {
+      setLikeErrors((current) => ({
+        ...current,
+        [input.postId]:
+          error instanceof Error ? error.message : "Your like could not be saved. Try again.",
+      }));
+    },
+    onSettled: (_result, _error, input) => {
+      setPendingLikes((current) => {
+        const next = new Set(current);
+        next.delete(input.postId);
+        return next;
+      });
+    },
+  });
   const [commentBodies, setCommentBodies] = useState<Record<string, string>>({});
   const [displayName, setDisplayName] = useState(
     grant.member_name || grant.buyer_email.split("@")[0] || "Member",
@@ -787,6 +823,46 @@ export function CommunityPortal({
                           ))}
                         </div>
                       )}
+                      <div className="mt-4 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          aria-label="Like post"
+                          aria-describedby={`community-like-count-${item.id}`}
+                          aria-pressed={item.liked_by_member === true}
+                          aria-busy={pendingLikes.has(item.id)}
+                          disabled={archived || pendingLikes.has(item.id)}
+                          onClick={() =>
+                            like.mutate({ postId: item.id, liked: item.liked_by_member !== true })
+                          }
+                          className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition disabled:opacity-40 ${item.liked_by_member ? "bg-primary/10 text-primary" : "bg-card text-muted-foreground hover:text-foreground"}`}
+                        >
+                          <Heart
+                            className={`size-4 ${item.liked_by_member ? "fill-current" : ""}`}
+                            aria-hidden="true"
+                          />
+                          {item.liked_by_member ? "Liked" : "Like"}
+                          <span aria-hidden="true">{item.like_count ?? 0}</span>
+                          <span id={`community-like-count-${item.id}`} className="sr-only">
+                            {`${item.like_count ?? 0} ${(item.like_count ?? 0) === 1 ? "like" : "likes"}`}
+                          </span>
+                        </button>
+                        {!archived && (
+                          <button
+                            type="button"
+                            aria-label="Comment on post"
+                            aria-controls={`community-comments-${item.id}`}
+                            onClick={() => commentInputs.current[item.id]?.focus()}
+                            className="inline-flex items-center gap-2 rounded-xl bg-card px-3 py-2 text-xs font-semibold text-muted-foreground transition hover:text-foreground"
+                          >
+                            <MessageCircle className="size-4" aria-hidden="true" /> Comment
+                          </button>
+                        )}
+                      </div>
+                      {likeErrors[item.id] && (
+                        <p role="alert" className="mt-2 text-xs text-destructive">
+                          {likeErrors[item.id]}
+                        </p>
+                      )}
                       <div className="mt-4 space-y-2 border-t border-black/[0.06] pt-3">
                         {comments
                           .filter((commentItem) => commentItem.post_id === item.id)
@@ -836,6 +912,7 @@ export function CommunityPortal({
                           ))}
                         {!archived && (
                           <form
+                            id={`community-comments-${item.id}`}
                             onSubmit={(event) => {
                               event.preventDefault();
                               comment.mutate({
@@ -846,6 +923,10 @@ export function CommunityPortal({
                             className="flex min-w-0 gap-2"
                           >
                             <input
+                              ref={(node) => {
+                                commentInputs.current[item.id] = node;
+                              }}
+                              aria-label="Write a comment"
                               value={commentBodies[item.id] || ""}
                               onChange={(event) =>
                                 setCommentBodies((current) => ({

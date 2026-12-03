@@ -1,5 +1,15 @@
 # Verification status
 
+## December 3, 2026 community update likes and comment threads
+
+Reviewed shared source: `ac0c1b3fca737c3f061542897229d2c1a171b321`.
+
+Community members can like and unlike individual updates and open their comment threads. Member and creator feeds show aggregate like totals; member controls retain the member's own like state. Toggles use verified community sessions and explicit desired state, and archived channels and unavailable posts cannot receive likes. The database serializes grant changes and overlapping comment/like writes.
+
+Apply `20261203080901_community_update_likes.sql` before upgrading this feature. It adds the scoped likes table and read/write RPCs; shared Supabase types include the table and both RPCs. Public instance origins, setup, root routes, configuration, licensing and the self-hosted edition migration remain unchanged.
+
+Public verification: 258 focused tests across 23 related community files; TypeScript with a 4 GiB heap limit; the production build with the generated Cloudflare Worker entry; working-tree boundary and complete reachable-history scans; and diff whitespace checks. Shared-source parity reports zero missing, stale, removed or unclassified paths. The local overlap harness requires an explicit `SUPABASE_DB_CONTAINER`, accepts a disposable database name and uses synthetic fixtures. Its Python syntax and missing-container guard pass. No fresh operator database or deployed public instance was exercised by this port.
+
 ## December 3, 2026 community member verification and channels
 
 Reviewed shared source: `044ae798959667f46d418768ccdfbc5ee4a95cd8`. The public port preserves public history, self-hosted setup, instance configuration, licensing, root routes and the public-only edition migration. The shared source revision is recorded in `upstream-source.json`.
