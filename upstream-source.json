@@ -1,6 +1,6 @@
 {
   "source": "Bento shared application",
-  "syncedAt": "2026-12-03T08:38:08.263869+00:00",
+  "syncedAt": "2026-12-05T14:31:07.087407+00:00",
   "features": [
     "proactive content agent",
     "Brain and Discover editorial context",
@@ -47,7 +47,10 @@
     "Creator-managed community channels with channel-scoped posts, comments, moderation and notifications",
     "Member profiles and uploaded avatars with atomic replacement and safe object cleanup",
     "Protected course-video delivery, preserved onboarding timezones and social publishing recovery fixes",
-    "Community update likes with private member state, aggregate totals and expandable comment threads"
+    "Community update likes with private member state, aggregate totals and expandable comment threads",
+    "Creator MCP parity for community channels, branding, scoped feeds, Newsletter publication lifecycle, default currency and Link app visibility",
+    "Verified member WebMCP for email OTP, feed/channel selection, likes, comments, avatars and profile preferences with stale-action cancellation",
+    "Non-destructive partial MCP product edits and free offer payment-connection parity"
   ],
   "editionDifferences": [
     "Configurable instance URLs and self-hosted setup",
@@ -60,5 +63,5 @@
     "Explicit operator-owned local database container selection for community concurrency verification",
     "Hosted SEO writing, recovery and help-center reserves excluded from the shared application port"
   ],
-  "sharedSourceCommit": "ac0c1b3fca737c3f061542897229d2c1a171b321"
+  "sharedSourceCommit": "422d04428fce47adf47806add6bc8c4513bd07f2"
 }

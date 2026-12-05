@@ -114,44 +114,49 @@ export async function setSystemPageVisibility(
 }
 
 /** Link controls only navigation: products, publications and paid access stay intact. */
+export const linkAppPageVisibilitySchema = z.object({
+  system: pageSystemSchema,
+  visible: z.boolean(),
+});
+export async function setLinkAppPageVisibilityForCreator(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  input: z.input<typeof linkAppPageVisibilitySchema>,
+) {
+  const data = linkAppPageVisibilitySchema.parse(input);
+  if (data.visible) {
+    const plan = await getPlan(userId);
+    const entitlement = APP_PAGE_DEFINITIONS[data.system].entitlement;
+    if (
+      !planHasEntitlement(plan, entitlement) &&
+      !(data.system === "community" && planHasEntitlement(plan, "subscriptions"))
+    ) {
+      throw new Error(entitlementUpgradeMessage(entitlement));
+    }
+    if (["courses", "priority_dm", "community"].includes(data.system)) {
+      const slug = APP_PAGE_DEFINITIONS[data.system].publicSlug;
+      const { data: conflict, error } = await supabase
+        .from("pages")
+        .select("id")
+        .eq("user_id", userId)
+        .is("system", null)
+        .eq("slug", slug)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (conflict)
+        throw new Error(
+          `Rename your existing "${slug}" page before adding the ${APP_PAGE_DEFINITIONS[data.system].label} page.`,
+        );
+    }
+  }
+  return setSystemPageVisibility(supabase, userId, data.system, data.visible, undefined, "manual");
+}
 export const setLinkAppPageVisibility = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((input) => z.object({ system: pageSystemSchema, visible: z.boolean() }).parse(input))
-  .handler(async ({ data, context }) => {
-    if (data.visible) {
-      const plan = await getPlan(context.userId);
-      const entitlement = APP_PAGE_DEFINITIONS[data.system].entitlement;
-      if (
-        !planHasEntitlement(plan, entitlement) &&
-        !(data.system === "community" && planHasEntitlement(plan, "subscriptions"))
-      ) {
-        throw new Error(entitlementUpgradeMessage(entitlement));
-      }
-      if (["courses", "priority_dm", "community"].includes(data.system)) {
-        const slug = APP_PAGE_DEFINITIONS[data.system].publicSlug;
-        const { data: conflict, error } = await context.supabase
-          .from("pages")
-          .select("id")
-          .eq("user_id", context.userId)
-          .is("system", null)
-          .eq("slug", slug)
-          .maybeSingle();
-        if (error) throw new Error(error.message);
-        if (conflict)
-          throw new Error(
-            `Rename your existing "${slug}" page before adding the ${APP_PAGE_DEFINITIONS[data.system].label} page.`,
-          );
-      }
-    }
-    return setSystemPageVisibility(
-      context.supabase,
-      context.userId,
-      data.system,
-      data.visible,
-      undefined,
-      "manual",
-    );
-  });
+  .validator((input) => linkAppPageVisibilitySchema.parse(input))
+  .handler(({ data, context }) =>
+    setLinkAppPageVisibilityForCreator(context.supabase, context.userId, data),
+  );
 export const pageUrlSchema = z
   .string()
   .trim()

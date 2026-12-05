@@ -37,10 +37,11 @@ Use `list_workspaces` and pass the chosen `workspaceId` to a runner when the use
 - `set_auto_dm_enabled`: pause or enable one owned automation.
 - `delete_auto_dm_automation`: permanently delete one owned automation.
 - `list_pages`, `manage_page`, `manage_block`: inspect and change Bento pages, links, blocks, and layout.
-- `get_store_workspace`, `manage_product`: inspect and manage all Store product kinds and their publication state.
+- `get_store_workspace`, `manage_product`: inspect and manage Store offers, including Priority DM and bundles. Product updates accept partial patches and preserve omitted fields. Omitted creation currency uses the account default; `set_default_currency` saves the account default (USD, INR, EUR, GBP, AUD or CAD). Read it as `profile.commerce_default_currency` in `get_profile_workspace`.
+- `manage_newsletter`: create/update a publication, set the default, archive with title confirmation, or save its paid offer. `update_publication` takes the complete publication form, including status, template and branding; preserve those values from the workspace read. Use publication IDs from `get_store_workspace`; generic product mutations cannot bypass this lifecycle. Paid offers use the same connected-provider compatibility checks as the UI.
 - `manage_discount_code`, `manage_order_bump`, `manage_audience`: manage Store growth, lists, and email campaigns.
 - `get_calendar_workspace`, `manage_calendar`: inspect and manage availability, public Calendar, reviews, and connections. Sessions use `manage_product` with `coaching_call`.
-- `get_community_workspace`, `manage_community`: manage community members, posts, comments, moderation, and settings.
+- `get_community_workspace`, `manage_community`: inspect owned Community channels, members, selected-channel posts/comments, aggregate likes and branding; manage channels, member access, creator posts/replies, moderation and settings. Pass optional `productId` and `channelId` to read a feed; invalid IDs fail. `save_channel` requires the returned `expectedUpdatedAt` version. `update_branding` sets `communityAvatarUrl`/`communityCoverUrl` (public HTTP(S) images or null). Updates preserve unrelated settings.
 - `get_priority_dm_conversations`, `send_priority_dm_message`, `set_priority_dm_closed`: inspect the redacted creator inbox, reply to eligible paid conversations, and close or reopen them.
 - `get_profile_workspace`, `update_profile`: inspect and change creator identity, branding, Explore visibility, plan usage, and safe payment readiness.
 - `get_analytics_workspace`, `get_integration_workspace`: inspect site/social performance and connected services without returning secrets.
@@ -59,14 +60,17 @@ For a scheduled Instagram comment Auto DM, set `providerSettings.instagram.sched
 
 Product fields are `kind`, `title`, `subtitle`, `description`, `cover_url`, `pricing_type`, `price_amount`, `currency`, `billing_interval`, `cta_label`, `settings`, and `inventory_limit`. Store money uses integer minor units. `settings` depends on product kind; inspect an existing same-kind product or Bento's current Store state before updating it.
 
+Use `manage_page` action `set_app_visibility` with `system` (`calendar`, `newsletter`, `priority_dm`, `courses` or `community`) and `visible` to expose an app as a Link page. The existing app identity, plan checks and slug-conflict rules apply. Store visibility uses `update_profile.store_page_enabled`.
+
 Common product settings:
 
 - `digital_product`: `files` from Bento product-file uploads (`id`, `key`, `name`, `size`, `mimeType`).
-- `coaching_call`: `durationMinutes`, `timezone`, `weeklyRules`, `dateOverrides`, notice/buffer/slot fields, `meetingUrl`, and optional recording add-on.
+- `coaching_call`: `durationMinutes`, `timezone`, `weeklyRules`, `dateOverrides`, notice/buffer/slot fields, `meetingUrl`, `calendarVisibility: "unlisted"` for link-only sessions, and optional recording add-on.
 - `course`: `lessons` with stable IDs, module/title/summary/content fields, URL, and preview state.
 - `webinar`: `startsAt`, `joinUrl`, `replayUrl`, and `replayAvailable`.
 - `paid_community` or `membership`: `welcomeMessage`, `rules`, `allowMemberPosts`, and `benefits`.
 - `custom_product`: `fulfillmentInstructions` and `buyerQuestions`.
+- Any offer: buyer questions in `website.sections[].buyerQuestions`; product pages inherit the Link theme. Preserve the other website sections when editing.
 - `lead_form`: `fields` and `confirmationMessage`.
 - `bento_affiliate`: `targetUrl`.
 
@@ -279,3 +283,28 @@ older publish attempts. This read never refreshes platforms.
 `dateFrom`, `dateTo`, and `range`; plan history limits still apply.
 Empty stored data means no matching stored data, not proof of no platform posts.
 Never claim a provider refresh happened unless its separate action ran.
+
+## Community members in browser WebMCP
+
+Full creator tools use OAuth at the configured instance MCP endpoint. The separate
+`/chatgpt/mcp` catalog intentionally remains restricted to its social/profile
+workflow. Creator credentials do not impersonate Community members.
+
+On a Community access page, supported browsers expose
+`bento_request_customer_community_email_code` and
+`bento_verify_customer_community_email_code`. Requesting a code requires the
+recipient's confirmation and follows the existing resend cooldown. Enter the
+member's received OTP only into the verification action; credentials and session
+tokens are never returned by these tools. Verification still requires active
+membership before the member feed becomes available.
+
+The verified member page exposes `bento_get_customer_community_feed`,
+`bento_select_customer_community_channel`, posting and
+comment actions, `bento_set_customer_community_post_like`,
+`bento_upload_customer_community_avatar` and profile preferences. Likes set the
+requested state rather than toggling blindly. Avatar upload accepts at most 1 MiB
+of PNG/JPEG/WebP base64 and returns only the registered URL. Preference changes
+can select that uploaded URL, retain the current image or clear it; they cannot
+attach an arbitrary image. Actions retain the browser's membership and channel
+permissions, request interaction confirmation, and finish after visible state
+updates. No member token or private storage key is required as a tool argument.

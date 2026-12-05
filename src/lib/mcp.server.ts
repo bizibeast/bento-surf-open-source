@@ -1,3 +1,11 @@
+import {
+  communityMutationInputSchema,
+  communityWorkspaceInputSchema,
+} from "./mcp-community-contract";
+import { mcpProductMutationSchema } from "./mcp-product-contract";
+import { APP_PAGE_SYSTEMS } from "./page-systems";
+import { newsletterMutationInputSchema } from "./mcp-newsletter-contract";
+import { mutateNewsletterForMcp } from "./mcp-newsletter.server";
 import { BENNY_SKILLS, bennySkillReference } from "./benny-skills";
 import { getInstagramAudioCatalogForMcp } from "./instagram-audio.server";
 import {
@@ -972,6 +980,7 @@ export const defaultBentoMcpOperations = {
   listMcpUploadedMedia,
   getStoreWorkspace,
   mutateProduct,
+  mutateNewsletter: mutateNewsletterForMcp,
   mutateDiscount,
   mutateOrderBump,
   mutateAudience,
@@ -1122,6 +1131,11 @@ const autoDmInputSchema = z.object({
 
 const pageMutationInputSchema = z.discriminatedUnion("action", [
   z.object({
+    action: z.literal("set_app_visibility"),
+    system: z.enum(APP_PAGE_SYSTEMS),
+    visible: z.boolean(),
+  }),
+  z.object({
     action: z.literal("create"),
     name: z.string().min(1).max(40),
     url: z.url().nullable().optional(),
@@ -1191,55 +1205,7 @@ const blockMutationInputSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("delete"), id: z.uuid() }),
 ]);
 
-const commerceKindInputSchema = z.enum([
-  "digital_product",
-  "coaching_call",
-  "course",
-  "webinar",
-  "paid_community",
-  "membership",
-  "custom_product",
-  "lead_form",
-  "bento_affiliate",
-]);
-const productDraftInputSchema = z.object({
-  kind: commerceKindInputSchema,
-  title: z.string().min(1).max(120),
-  subtitle: z.string().max(180).default(""),
-  description: z.string().max(20_000).default(""),
-  cover_url: z.url().nullable().optional(),
-  pricing_type: z.enum(["free", "one_time", "subscription"]),
-  price_amount: z.number().int().min(0).max(100_000_000),
-  currency: z
-    .string()
-    .regex(/^[a-z]{3}$/)
-    .default("usd"),
-  billing_interval: z.enum(["day", "week", "month", "year"]).nullable().optional(),
-  cta_label: z.string().min(1).max(40),
-  settings: z.record(z.string(), z.unknown()).default({}),
-  inventory_limit: z.number().int().positive().max(1_000_000).nullable().optional(),
-  noindex: z.boolean().optional(),
-});
-const productMutationInputSchema = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("create"),
-    product: productDraftInputSchema,
-    addToBento: z.boolean().default(true),
-    pageId: z.uuid().nullable().optional(),
-  }),
-  z.object({ action: z.literal("update"), id: z.uuid(), product: productDraftInputSchema }),
-  z.object({
-    action: z.literal("set_status"),
-    id: z.uuid(),
-    status: z.enum(["published", "archived"]),
-  }),
-  z.object({
-    action: z.literal("add_to_page"),
-    productId: z.uuid(),
-    pageId: z.uuid().nullable().optional(),
-  }),
-  z.object({ action: z.literal("delete"), productId: z.uuid() }),
-]);
+const productMutationInputSchema = mcpProductMutationSchema;
 
 const discountMutationInputSchema = z.discriminatedUnion("action", [
   z.object({
@@ -1362,68 +1328,8 @@ const calendarMutationInputSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-const communityMutationInputSchema = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("invite_member"),
-    productId: z.uuid(),
-    email: z.email(),
-    name: z.string().max(120).optional(),
-    role: z.enum(["member", "moderator"]).default("member"),
-    notificationsEnabled: z.boolean().default(true),
-  }),
-  z.object({
-    action: z.literal("set_member_status"),
-    grantId: z.uuid(),
-    status: z.enum(["active", "revoked"]),
-  }),
-  z.object({
-    action: z.literal("update_member"),
-    grantId: z.uuid(),
-    role: z.enum(["member", "moderator"]),
-    notificationsEnabled: z.boolean(),
-  }),
-  z.object({
-    action: z.literal("create_post"),
-    productId: z.uuid(),
-    body: z.string().min(1).max(10_000),
-    pinned: z.boolean().default(false),
-    resources: z
-      .array(z.object({ label: z.string().max(80), url: z.url() }))
-      .max(5)
-      .default([]),
-  }),
-  z.object({
-    action: z.literal("pin_post"),
-    productId: z.uuid(),
-    postId: z.uuid(),
-    pinned: z.boolean(),
-  }),
-  z.object({ action: z.literal("delete_post"), productId: z.uuid(), postId: z.uuid() }),
-  z.object({
-    action: z.literal("create_comment"),
-    productId: z.uuid(),
-    postId: z.uuid(),
-    body: z.string().min(1).max(3_000),
-  }),
-  z.object({
-    action: z.literal("moderate"),
-    productId: z.uuid(),
-    contentId: z.uuid(),
-    kind: z.enum(["post", "comment"]),
-    status: z.enum(["published", "hidden", "removed"]),
-    reason: z.string().max(500).optional(),
-  }),
-  z.object({
-    action: z.literal("update_settings"),
-    productId: z.uuid(),
-    welcomeMessage: z.string().min(1).max(2_000),
-    rules: z.string().max(5_000),
-    allowMemberPosts: z.boolean(),
-  }),
-  z.object({ action: z.literal("delete_community"), productId: z.uuid() }),
-]);
-
 const profileUpdateInputSchema = z.object({
+  store_page_enabled: z.boolean().optional(),
   username: z.string().min(3).max(64).optional(),
   display_name: z.string().max(60).optional(),
   bio: z.string().max(280).optional(),
@@ -2904,11 +2810,32 @@ function registerBentoTools(
   );
 
   server.registerTool(
+    "manage_newsletter",
+    {
+      title: "Manage Newsletter publications",
+      description:
+        "Create or update owned Newsletter publications, select the default, archive with title confirmation, or save a paid offer using the connected payment provider. This action does not send newsletter issues.",
+      inputSchema: newsletterMutationInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        openWorldHint: true,
+        destructiveHint: true,
+        idempotentHint: false,
+      },
+    },
+    async (input) => {
+      const result = await operations.mutateNewsletter(creatorContext(), input);
+      return textResult(`Completed newsletter action: ${input.action}.`, { result });
+    },
+  );
+
+  server.registerTool(
     "get_community_workspace",
     {
       title: "Get Community workspace",
-      description: "Load a paid community or membership, its members, posts, and comments.",
-      inputSchema: z.object({ productId: z.uuid().optional() }),
+      description:
+        "Load owned communities, channels, members, channel feeds, comments, and aggregate likes.",
+      inputSchema: communityWorkspaceInputSchema,
       annotations: {
         readOnlyHint: true,
         openWorldHint: false,
@@ -2916,8 +2843,12 @@ function registerBentoTools(
         idempotentHint: true,
       },
     },
-    async ({ productId }) => {
-      const community = await operations.getCommunityWorkspace(creatorContext(), productId);
+    async ({ productId, channelId }) => {
+      const community = await operations.getCommunityWorkspace(
+        creatorContext(),
+        productId,
+        channelId,
+      );
       return readResult("Loaded the Bento Community workspace.", { community });
     },
   );
@@ -2927,7 +2858,7 @@ function registerBentoTools(
     {
       title: "Manage Community",
       description:
-        "Invite or update members, publish/pin/delete posts, reply, moderate content, update community settings, or delete a community.",
+        "Manage owned community channels, posting permissions, member access, posts, replies, moderation, profile picture, cover and settings. Member reactions require a verified member browser session.",
       inputSchema: communityMutationInputSchema,
       annotations: {
         readOnlyHint: false,

@@ -2,6 +2,9 @@ import { loadPublicCreatorPage } from "./profile.functions";
 import { loadPublicCreatorChrome } from "./public-creator-chrome.server";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Newsletter tables are introduced by a pending migration. */
 import { createServerFn } from "@tanstack/react-start";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/integrations/supabase/types";
+import { COMMERCE_CURRENCIES } from "./commerce-currency";
 import { setSystemPageVisibility, reconcileNewsletterPageVisibility } from "./pages.functions";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -30,27 +33,30 @@ import {
   uniquePublicationSlug,
   type NewsletterPublicationSummary,
 } from "./newsletter-publications";
-import { NEWSLETTER_TEMPLATE_IDS, resolveNewsletterTemplate } from "./newsletter-templates";
+import { resolveNewsletterTemplate } from "./newsletter-templates";
+import {
+  archiveNewsletterPublicationInput,
+  newsletterPublicationIdInput,
+  newsletterPublicationInput,
+  newsletterTemplateId,
+  paidNewsletterOfferSchema,
+  updateNewsletterPublicationInput,
+} from "./newsletter-input";
+
+export {
+  archiveNewsletterPublicationInput,
+  newsletterPublicationIdInput,
+  newsletterPublicationInput,
+  paidNewsletterOfferSchema,
+  updateNewsletterPublicationInput,
+} from "./newsletter-input";
 
 const uuid = z.string().uuid();
 
-const newsletterPublicationStatus = z.enum(["draft", "published"]);
-const newsletterTemplateId = z.enum(NEWSLETTER_TEMPLATE_IDS);
-const newsletterPublicationInput = z.object({
-  title: z.string().trim().min(1).max(120),
-  description: z.string().trim().max(1_000),
-  senderName: z.string().trim().min(1).max(120),
-  replyToEmail: z.string().trim().email().max(254).nullable().optional(),
-  postalAddress: z.string().trim().min(1).max(500),
-  accentColor: z
-    .string()
-    .regex(/^#[0-9a-f]{6}$/i)
-    .nullable()
-    .optional(),
-  logoUrl: z.string().url().max(2_048).nullable().optional(),
-  defaultTemplateId: newsletterTemplateId.default("editorial"),
-  status: newsletterPublicationStatus.default("draft"),
-});
+export type NewsletterCreatorContext = {
+  userId: string;
+  supabase: SupabaseClient<Database>;
+};
 
 function newsletterPublicationRow(data: z.infer<typeof newsletterPublicationInput>) {
   return {
@@ -197,123 +203,140 @@ export const getMyNewsletterPublication = createServerFn({ method: "GET" })
     loadMyNewsletterPublication(supabaseAdmin as any, context.userId, data.publicationId),
   );
 
+export async function createNewsletterPublicationForCreator(
+  context: NewsletterCreatorContext,
+  input: unknown,
+) {
+  const data = newsletterPublicationInput.parse(input);
+  await requirePlanEntitlement(context.userId, "emailMarketing", "Upgrade to use Newsletter.");
+  const db = supabaseAdmin as any;
+  const { data: existing, error: existingError } = await db
+    .from("newsletter_publications")
+    .select("slug")
+    .eq("creator_id", context.userId);
+  if (existingError) throw new Error(existingError.message);
+  let slug = uniquePublicationSlug(
+    data.title,
+    (existing ?? []).map((publication: any) => publication.slug),
+  );
+  if (!slug) throw new Error("Publication title must include a letter or number.");
+  let isDefault = !existing?.length;
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const result = await db
+      .from("newsletter_publications")
+      .insert({
+        creator_id: context.userId,
+        slug,
+        is_default: isDefault,
+        ...newsletterPublicationRow(data),
+      })
+      .select("*")
+      .maybeSingle();
+    if (!result.error) {
+      if (!result.data) throw new Error("Publication could not be created.");
+      return result.data;
+    }
+    if (result.error.code !== "23505") throw new Error(result.error.message);
+
+    const constraint = newsletterPublicationConstraint(result.error);
+    if (constraint === "default" && isDefault) {
+      isDefault = false;
+      continue;
+    }
+    if (constraint === "slug") {
+      const { data: current, error: currentError } = await db
+        .from("newsletter_publications")
+        .select("slug")
+        .eq("creator_id", context.userId);
+      if (currentError) throw new Error(currentError.message);
+      slug = uniquePublicationSlug(
+        data.title,
+        (current ?? []).map((publication: any) => publication.slug),
+      );
+      isDefault = isDefault && !current?.length;
+      continue;
+    }
+    throw new Error(result.error.message);
+  }
+  throw new Error("Publication could not be created after resolving concurrent changes.");
+}
+
 export const createNewsletterPublication = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input) => newsletterPublicationInput.parse(input))
-  .handler(async ({ data, context }) => {
-    await requirePlanEntitlement(context.userId, "emailMarketing", "Upgrade to use Newsletter.");
-    const db = supabaseAdmin as any;
-    const { data: existing, error: existingError } = await db
-      .from("newsletter_publications")
-      .select("slug")
-      .eq("creator_id", context.userId);
-    if (existingError) throw new Error(existingError.message);
-    let slug = uniquePublicationSlug(
-      data.title,
-      (existing ?? []).map((publication: any) => publication.slug),
-    );
-    if (!slug) throw new Error("Publication title must include a letter or number.");
-    let isDefault = !existing?.length;
+  .handler(({ data, context }) => createNewsletterPublicationForCreator(context, data));
 
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const result = await db
-        .from("newsletter_publications")
-        .insert({
-          creator_id: context.userId,
-          slug,
-          is_default: isDefault,
-          ...newsletterPublicationRow(data),
-        })
-        .select("*")
-        .maybeSingle();
-      if (!result.error) {
-        if (!result.data) throw new Error("Publication could not be created.");
-        return result.data;
-      }
-      if (result.error.code !== "23505") throw new Error(result.error.message);
-
-      const constraint = newsletterPublicationConstraint(result.error);
-      if (constraint === "default" && isDefault) {
-        isDefault = false;
-        continue;
-      }
-      if (constraint === "slug") {
-        const { data: current, error: currentError } = await db
-          .from("newsletter_publications")
-          .select("slug")
-          .eq("creator_id", context.userId);
-        if (currentError) throw new Error(currentError.message);
-        slug = uniquePublicationSlug(
-          data.title,
-          (current ?? []).map((publication: any) => publication.slug),
-        );
-        isDefault = isDefault && !current?.length;
-        continue;
-      }
-      throw new Error(result.error.message);
-    }
-    throw new Error("Publication could not be created after resolving concurrent changes.");
-  });
+export async function updateNewsletterPublicationForCreator(
+  context: NewsletterCreatorContext,
+  input: unknown,
+) {
+  const data = updateNewsletterPublicationInput.parse(input);
+  await requirePlanEntitlement(context.userId, "emailMarketing", "Upgrade to use Newsletter.");
+  const { publicationId, ...publicationInput } = data;
+  const { data: publication, error } = await (supabaseAdmin as any)
+    .from("newsletter_publications")
+    .update(newsletterPublicationRow(publicationInput))
+    .eq("id", publicationId)
+    .eq("creator_id", context.userId)
+    .select("*")
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!publication) throw new Error("Newsletter publication not found.");
+  await reconcileNewsletterPageVisibility(context.supabase, context.userId);
+  return publication;
+}
 
 export const updateNewsletterPublication = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((input) => newsletterPublicationInput.extend({ publicationId: uuid }).parse(input))
-  .handler(async ({ data, context }) => {
-    await requirePlanEntitlement(context.userId, "emailMarketing", "Upgrade to use Newsletter.");
-    const { publicationId, ...publicationInput } = data;
-    const { data: publication, error } = await (supabaseAdmin as any)
-      .from("newsletter_publications")
-      .update(newsletterPublicationRow(publicationInput))
-      .eq("id", publicationId)
-      .eq("creator_id", context.userId)
-      .select("*")
-      .maybeSingle();
-    if (error) throw new Error(error.message);
-    if (!publication) throw new Error("Newsletter publication not found.");
-    await reconcileNewsletterPageVisibility(context.supabase, context.userId);
-    return publication;
-  });
+  .validator((input) => updateNewsletterPublicationInput.parse(input))
+  .handler(({ data, context }) => updateNewsletterPublicationForCreator(context, data));
+
+export async function setDefaultNewsletterPublicationForCreator(
+  context: NewsletterCreatorContext,
+  input: unknown,
+) {
+  const data = newsletterPublicationIdInput.parse(input);
+  const { data: publication, error } = await (supabaseAdmin as any).rpc(
+    "set_default_newsletter_publication",
+    {
+      p_creator_id: context.userId,
+      p_publication_id: data.publicationId,
+    },
+  );
+  if (error) throw new Error(error.message);
+  if (!publication) throw new Error("Newsletter publication not found.");
+  return publication;
+}
 
 export const setDefaultNewsletterPublication = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((input) => z.object({ publicationId: uuid }).parse(input))
-  .handler(async ({ data, context }) => {
-    const { data: publication, error } = await (supabaseAdmin as any).rpc(
-      "set_default_newsletter_publication",
-      {
-        p_creator_id: context.userId,
-        p_publication_id: data.publicationId,
-      },
-    );
-    if (error) throw new Error(error.message);
-    if (!publication) throw new Error("Newsletter publication not found.");
-    return publication;
-  });
+  .validator((input) => newsletterPublicationIdInput.parse(input))
+  .handler(({ data, context }) => setDefaultNewsletterPublicationForCreator(context, data));
+
+export async function archiveNewsletterPublicationForCreator(
+  context: NewsletterCreatorContext,
+  input: unknown,
+) {
+  const data = archiveNewsletterPublicationInput.parse(input);
+  const { data: archived, error } = await (supabaseAdmin as any).rpc(
+    "archive_newsletter_publication",
+    {
+      p_creator_id: context.userId,
+      p_publication_id: data.publicationId,
+      p_confirmation: data.confirmation,
+    },
+  );
+  if (error) throw new Error(error.message);
+  if (!archived) throw new Error("Newsletter publication not found.");
+  await reconcileNewsletterPageVisibility(context.supabase, context.userId);
+  return archived;
+}
 
 export const archiveNewsletterPublication = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((input) =>
-    z
-      .object({
-        publicationId: uuid,
-        confirmation: z.string().min(1).max(120),
-      })
-      .parse(input),
-  )
-  .handler(async ({ data, context }) => {
-    const { data: archived, error } = await (supabaseAdmin as any).rpc(
-      "archive_newsletter_publication",
-      {
-        p_creator_id: context.userId,
-        p_publication_id: data.publicationId,
-        p_confirmation: data.confirmation,
-      },
-    );
-    if (error) throw new Error(error.message);
-    if (!archived) throw new Error("Newsletter publication not found.");
-    await reconcileNewsletterPageVisibility(context.supabase, context.userId);
-    return archived;
-  });
+  .validator((input) => archiveNewsletterPublicationInput.parse(input))
+  .handler(({ data, context }) => archiveNewsletterPublicationForCreator(context, data));
 
 export const getMyNewsletter = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
@@ -342,131 +365,147 @@ export const getMyNewsletter = createServerFn({ method: "GET" })
     return loaded;
   });
 
-const paidNewsletterOfferSchema = z.object({
-  publicationId: uuid,
-  priceAmount: z.number().int().positive().max(100_000_000),
-  currency: z
-    .string()
-    .trim()
-    .regex(/^[a-z]{3}$/i)
-    .transform((value) => value.toLowerCase()),
-  billingInterval: z.enum(["month", "year"]),
-});
-
-export const savePaidNewsletterOffer = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator((input) => paidNewsletterOfferSchema.parse(input))
-  .handler(async ({ data, context }) => {
-    const db = supabaseAdmin as any;
-    const { data: publication, error: publicationError } = await db
-      .from("newsletter_publications")
-      .select("*")
-      .eq("id", data.publicationId)
-      .eq("creator_id", context.userId)
-      .maybeSingle();
-    if (publicationError) throw new Error(publicationError.message);
-    if (!publication) throw new Error("Newsletter publication not found.");
-    if (publication.status === "archived") {
-      throw new Error("Archived newsletters cannot accept new paid subscriptions.");
-    }
-    await requirePlanEntitlement(
-      context.userId,
-      "emailMarketing",
-      "Upgrade to sell paid newsletter subscriptions.",
-    );
-
-    const paymentSetup = await requireCreatorStorePaymentSetup(context.userId);
-    const stagingMock =
-      !paymentSetup.selectedProvider &&
-      process.env.APP_ENV === "staging" &&
-      process.env.COMMERCE_PAYMENT_PROVIDER === "mock";
-    if (!stagingMock) {
-      const compatibility = creatorPaymentCompatibility(
-        paymentSetup.selectedProvider || "",
-        "newsletter",
-        "subscription",
-        { billingInterval: data.billingInterval, currency: data.currency },
-      );
-      if (!compatibility.supported) {
-        throw new Error(
-          compatibility.reason || "This payment gateway cannot sell this newsletter.",
-        );
-      }
-    }
-
-    let productSlugs: { slug: string; publicSlug: string };
+export async function savePaidNewsletterOfferForCreator(
+  context: NewsletterCreatorContext,
+  input: unknown,
+) {
+  const data = paidNewsletterOfferSchema.parse(input);
+  const db = supabaseAdmin as any;
+  const { data: publication, error: publicationError } = await db
+    .from("newsletter_publications")
+    .select("*")
+    .eq("id", data.publicationId)
+    .eq("creator_id", context.userId)
+    .maybeSingle();
+  if (publicationError) throw new Error(publicationError.message);
+  if (!publication) throw new Error("Newsletter publication not found.");
+  if (publication.status === "archived") {
+    throw new Error("Archived newsletters cannot accept new paid subscriptions.");
+  }
+  await requirePlanEntitlement(
+    context.userId,
+    "emailMarketing",
+    "Upgrade to sell paid newsletter subscriptions.",
+  );
+  let currency = data.currency;
+  if (!currency) {
     if (publication.paid_product_id) {
-      const { data: currentProduct, error: currentProductError } = await db
+      const { data: currentOffer, error: currentOfferError } = await db
         .from("commerce_products")
-        .select("slug,public_slug")
+        .select("currency")
         .eq("id", publication.paid_product_id)
         .eq("creator_id", context.userId)
         .eq("kind", "newsletter")
         .maybeSingle();
-      if (currentProductError) throw new Error(currentProductError.message);
-      if (!currentProduct) throw new Error("Paid newsletter offer could not be loaded.");
-      productSlugs = { slug: currentProduct.slug, publicSlug: currentProduct.public_slug };
+      if (currentOfferError) throw new Error(currentOfferError.message);
+      if (!currentOffer) throw new Error("Paid newsletter offer could not be loaded.");
+      currency = paidNewsletterOfferSchema.shape.currency.unwrap().parse(currentOffer.currency);
     } else {
-      const { data: profile, error: profileError } = await db
+      const { data: profile, error: profileError } = await context.supabase
         .from("profiles")
-        .select("username")
+        .select("commerce_default_currency")
         .eq("id", context.userId)
         .maybeSingle();
-      if (profileError) throw new Error(profileError.message);
-      if (!profile?.username) throw new Error("Creator profile not found.");
-      const title = `${publication.title} paid newsletter`;
-      const [slug, publicSlug] = await Promise.all([
-        uniqueProductSlug(db, profile.username, title),
-        uniquePublicProductSlug(db, context.userId, title),
-      ]);
-      productSlugs = { slug, publicSlug };
+      if (profileError || !profile) throw new Error("Default currency could not be loaded.");
+      currency = z.enum(COMMERCE_CURRENCIES).parse(profile.commerce_default_currency);
     }
-    const productInput = {
-      creator_id: context.userId,
-      kind: "newsletter" as const,
-      status: "published" as const,
-      slug: productSlugs.slug,
-      public_slug: productSlugs.publicSlug,
-      title: `${publication.title} paid newsletter`,
-      subtitle: "Paid newsletter",
-      description: publication.description || `Paid posts from ${publication.title}.`,
-      cover_url: publication.cover_url || null,
-      pricing_type: "subscription" as const,
-      price_amount: data.priceAmount,
-      currency: data.currency,
-      billing_interval: data.billingInterval,
-      cta_label: "Subscribe",
-      settings: { newsletterPublicationId: publication.id },
-      inventory_limit: null,
-      noindex: false,
-      published_at: new Date().toISOString(),
-    };
-    const reason = commerceProductPublishabilityError(productInput);
-    if (reason) throw new Error(reason);
+  }
 
-    const productQuery = publication.paid_product_id
-      ? db
-          .from("commerce_products")
-          .update(productInput)
-          .eq("id", publication.paid_product_id)
-          .eq("creator_id", context.userId)
-          .eq("kind", "newsletter")
-      : db.from("commerce_products").insert(productInput);
-    const { data: product, error: productError } = await productQuery.select("*").maybeSingle();
-    if (productError) throw new Error(productError.message);
-    if (!product) throw new Error("Paid newsletter offer could not be saved.");
+  const paymentSetup = await requireCreatorStorePaymentSetup(context.userId);
+  const stagingMock =
+    !paymentSetup.selectedProvider &&
+    process.env.APP_ENV === "staging" &&
+    process.env.COMMERCE_PAYMENT_PROVIDER === "mock";
+  if (!stagingMock) {
+    const compatibility = creatorPaymentCompatibility(
+      paymentSetup.selectedProvider || "",
+      "newsletter",
+      "subscription",
+      { billingInterval: data.billingInterval, currency },
+    );
+    if (!compatibility.supported) {
+      throw new Error(compatibility.reason || "This payment gateway cannot sell this newsletter.");
+    }
+  }
 
-    const { data: linkedPublication, error: linkError } = await db
-      .from("newsletter_publications")
-      .update({ paid_product_id: product.id })
-      .eq("id", publication.id)
+  let productSlugs: { slug: string; publicSlug: string };
+  if (publication.paid_product_id) {
+    const { data: currentProduct, error: currentProductError } = await db
+      .from("commerce_products")
+      .select("slug,public_slug")
+      .eq("id", publication.paid_product_id)
       .eq("creator_id", context.userId)
-      .select("id")
+      .eq("kind", "newsletter")
       .maybeSingle();
-    if (linkError) throw new Error(linkError.message);
-    if (!linkedPublication) throw new Error("Paid newsletter offer could not be linked.");
-    return product;
-  });
+    if (currentProductError) throw new Error(currentProductError.message);
+    if (!currentProduct) throw new Error("Paid newsletter offer could not be loaded.");
+    productSlugs = { slug: currentProduct.slug, publicSlug: currentProduct.public_slug };
+  } else {
+    const { data: profile, error: profileError } = await db
+      .from("profiles")
+      .select("username")
+      .eq("id", context.userId)
+      .maybeSingle();
+    if (profileError) throw new Error(profileError.message);
+    if (!profile?.username) throw new Error("Creator profile not found.");
+    const title = `${publication.title} paid newsletter`;
+    const [slug, publicSlug] = await Promise.all([
+      uniqueProductSlug(db, profile.username, title),
+      uniquePublicProductSlug(db, context.userId, title),
+    ]);
+    productSlugs = { slug, publicSlug };
+  }
+  const productInput = {
+    creator_id: context.userId,
+    kind: "newsletter" as const,
+    status: "published" as const,
+    slug: productSlugs.slug,
+    public_slug: productSlugs.publicSlug,
+    title: `${publication.title} paid newsletter`,
+    subtitle: "Paid newsletter",
+    description: publication.description || `Paid posts from ${publication.title}.`,
+    cover_url: publication.cover_url || null,
+    pricing_type: "subscription" as const,
+    price_amount: data.priceAmount,
+    currency,
+    billing_interval: data.billingInterval,
+    cta_label: "Subscribe",
+    settings: { newsletterPublicationId: publication.id },
+    inventory_limit: null,
+    noindex: false,
+    published_at: new Date().toISOString(),
+  };
+  const reason = commerceProductPublishabilityError(productInput);
+  if (reason) throw new Error(reason);
+
+  const productQuery = publication.paid_product_id
+    ? db
+        .from("commerce_products")
+        .update(productInput)
+        .eq("id", publication.paid_product_id)
+        .eq("creator_id", context.userId)
+        .eq("kind", "newsletter")
+    : db.from("commerce_products").insert(productInput);
+  const { data: product, error: productError } = await productQuery.select("*").maybeSingle();
+  if (productError) throw new Error(productError.message);
+  if (!product) throw new Error("Paid newsletter offer could not be saved.");
+
+  const { data: linkedPublication, error: linkError } = await db
+    .from("newsletter_publications")
+    .update({ paid_product_id: product.id })
+    .eq("id", publication.id)
+    .eq("creator_id", context.userId)
+    .select("id")
+    .maybeSingle();
+  if (linkError) throw new Error(linkError.message);
+  if (!linkedPublication) throw new Error("Paid newsletter offer could not be linked.");
+  return product;
+}
+
+export const savePaidNewsletterOffer = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input) => paidNewsletterOfferSchema.parse(input))
+  .handler(({ data, context }) => savePaidNewsletterOfferForCreator(context, data));
 
 export async function hasPaidNewsletterAccess(input: { publicationId: string; email: string }) {
   const data = z

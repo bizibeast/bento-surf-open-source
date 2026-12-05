@@ -3,6 +3,8 @@ import { z } from "zod";
 import { sanitizeMcpReadData } from "./mcp-read-results";
 import { getSocialPostInputSchema, schedulerReadFiltersShape } from "./mcp-scheduler-read";
 import { readWorkspaceDataSchema } from "./mcp-workspace-data";
+import { communityWorkspaceInputSchema } from "./mcp-community-contract";
+import { newsletterMutationInputSchema } from "./mcp-newsletter-contract";
 import { webMcpUploadInputSchema } from "./webmcp-media";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { defaultBentoMcpOperations } from "./mcp.server";
@@ -18,6 +20,7 @@ export const BENTO_WEBMCP_READ_OPERATIONS = [
   "list_auto_dm_automations",
   "list_pages",
   "list_products",
+  "get_product",
   "list_bookings",
   "get_store_workspace",
   "get_calendar_workspace",
@@ -43,6 +46,7 @@ export const BENTO_WEBMCP_WRITE_OPERATIONS = [
   "manage_page",
   "manage_block",
   "manage_product",
+  "manage_newsletter",
   "manage_discount_code",
   "manage_order_bump",
   "manage_audience",
@@ -101,10 +105,11 @@ const webMcpReadSchemas = {
     .strict(),
   list_pages: z.object({}).strict(),
   list_products: z.object({ limit: z.number().int().min(1).max(100).default(30) }).strict(),
+  get_product: z.object({ productId: z.string().uuid() }).strict(),
   list_bookings: z.object({ limit: z.number().int().min(1).max(100).default(30) }).strict(),
   get_store_workspace: z.object({ publicationId: z.string().uuid().optional() }).strict(),
   get_calendar_workspace: z.object({}).strict(),
-  get_community_workspace: z.object({ productId: z.string().uuid().optional() }).strict(),
+  get_community_workspace: communityWorkspaceInputSchema.strict(),
   get_profile_workspace: z.object({}).strict(),
   get_analytics_workspace: z
     .object({ range: z.enum(["today", "3d", "7d", "30d", "90d", "all"]).default("30d") })
@@ -259,6 +264,52 @@ const productFields = [
   "published_at",
 ] as const;
 
+const WORKSPACE_PRODUCT_SETTINGS_BYTES = 16 * 1024;
+const PRODUCT_DETAIL_BYTES = 256 * 1024;
+function redactProductCredentials(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactProductCredentials);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, entry]) =>
+        /token|secret|password|credential|authorization|cookie|api[_-]?key|private[_-]?key|token[_-]?hash|upload[_-]?key|challenge/i.test(
+          key,
+        )
+          ? []
+          : [[key, redactProductCredentials(entry)]],
+      ),
+    );
+  return value;
+}
+function editableProduct(value: unknown, settingsLimit = WORKSPACE_PRODUCT_SETTINGS_BYTES) {
+  const original = asRecord(value);
+  const safe = asRecord(sanitizeMcpReadData(redactProductCredentials(value)));
+  const settings = safe.settings ?? {};
+  const serialized = JSON.stringify(settings);
+  const redacted = JSON.stringify(original.settings ?? {}) !== serialized;
+  const oversized = new TextEncoder().encode(serialized).byteLength > settingsLimit;
+  return {
+    ...project(safe, [...productFields, "updated_at"]),
+    ...(typeof safe.description === "string"
+      ? { description: safe.description.slice(0, 20_000) }
+      : {}),
+    settings: oversized ? null : settings,
+    settingsComplete: !oversized && !redacted,
+    ...(oversized
+      ? {
+          settingsReadError: `Settings exceed the ${settingsLimit}-byte limit. Use get_product for a larger detail read; preserve settings if still incomplete.`,
+        }
+      : redacted
+        ? {
+            settingsReadError:
+              "Credential fields were removed. Preserve hidden settings using the dashboard.",
+          }
+        : {}),
+  };
+}
+function editableProducts(value: unknown) {
+  return Array.isArray(value) ? value.slice(0, 50).map((product) => editableProduct(product)) : [];
+}
+
 const bookingFields = [
   "id",
   "product_id",
@@ -352,6 +403,7 @@ export function sanitizeBentoWebMcpReadResult(
   operation: BentoWebMcpReadOperation,
   result: unknown,
 ): unknown {
+  const original = asRecord(result);
   result = sanitizeMcpReadData(result);
   const data = asRecord(result);
   switch (operation) {
@@ -429,18 +481,50 @@ export function sanitizeBentoWebMcpReadResult(
       return projectList(result, productFields, 100);
     case "list_bookings":
       return projectList(result, bookingFields, 100);
+    case "get_product": {
+      const lessons = sanitizeMcpReadData(
+        redactProductCredentials(Array.isArray(original.lessons) ? original.lessons : []),
+      );
+      const lessonsOversized =
+        new TextEncoder().encode(JSON.stringify(lessons)).byteLength > PRODUCT_DETAIL_BYTES;
+      const lessonsComplete =
+        !original.hasMoreLessons &&
+        !lessonsOversized &&
+        JSON.stringify(lessons) === JSON.stringify(original.lessons ?? []);
+      return {
+        product: editableProduct(original.product, PRODUCT_DETAIL_BYTES),
+        lessons: lessonsOversized ? null : lessons,
+        lessonsComplete,
+        ...(!lessonsComplete
+          ? {
+              lessonsReadError:
+                "Lesson content was redacted or exceeds the 200-lesson / 256 KiB detail limit. Preserve lessons using the dashboard.",
+            }
+          : {}),
+      };
+    }
     case "get_store_workspace":
       return {
         publications: projectList(data.publications, [
           "id",
           "title",
           "slug",
+          "description",
+          "sender_name",
+          "reply_to_email",
+          "postal_address",
+          "logo_url",
+          "accent_color",
+          "default_template_id",
           "status",
           "is_default",
+          "paid_product_id",
+          "updated_at",
         ]),
         selectedPublicationId:
           typeof data.selectedPublicationId === "string" ? data.selectedPublicationId : null,
-        products: projectList(data.products, productFields),
+        products: editableProducts(original.products),
+        hasMoreProducts: Array.isArray(original.products) && original.products.length > 50,
         orders: projectList(data.orders, [
           "id",
           "product_id",
@@ -556,11 +640,34 @@ export function sanitizeBentoWebMcpReadResult(
     case "get_community_workspace":
       return {
         products: projectList(data.products, productFields),
-        selected: project(data.selected, productFields),
+        selected: editableProduct(original.selected),
+        selectedChannelId:
+          typeof data.selectedChannelId === "string" ? data.selectedChannelId : null,
+        channels: projectList(data.channels, [
+          "id",
+          "product_id",
+          "name",
+          "description",
+          "position",
+          "posting_mode",
+          "archived_at",
+          "created_at",
+          "updated_at",
+        ]),
+        stats: project(data.stats, [
+          "members",
+          "activeMembers",
+          "paidMembers",
+          "invitedMembers",
+          "posts",
+          "comments",
+        ]),
         members: projectList(data.members, [
           "id",
           "product_id",
           "member_name",
+          "member_avatar_url",
+          "community_notifications_enabled",
           "community_role",
           "status",
           "source",
@@ -570,6 +677,9 @@ export function sanitizeBentoWebMcpReadResult(
         posts: projectList(data.posts, [
           "id",
           "product_id",
+          "channel_id",
+          "like_count",
+          "author_avatar_url",
           "author_kind",
           "author_name",
           "title",
@@ -583,6 +693,8 @@ export function sanitizeBentoWebMcpReadResult(
         comments: projectList(data.comments, [
           "id",
           "post_id",
+          "channel_id",
+          "author_avatar_url",
           "parent_comment_id",
           "author_kind",
           "author_name",
@@ -608,6 +720,7 @@ export function sanitizeBentoWebMcpReadResult(
           "calendar_page_name",
           "social_insights_enabled",
           "store_page_enabled",
+          "commerce_default_currency",
           "account_timezone",
           "onboarded",
           "noindex",
@@ -1058,6 +1171,33 @@ export const runBentoWebMcpRead = createServerFn({ method: "POST" })
             context.userId,
             typeof input.limit === "number" ? input.limit : 30,
           );
+        case "get_product": {
+          const { data: product, error } = await context.supabase
+            .from("commerce_products")
+            .select(
+              "id,slug,public_slug,title,subtitle,description,kind,status,pricing_type,price_amount,currency,billing_interval,cta_label,cover_url,sales_count,inventory_limit,noindex,settings,created_at,updated_at,published_at",
+            )
+            .eq("creator_id", context.userId)
+            .eq("id", String(input.productId))
+            .maybeSingle();
+          if (error || !product) throw new Error("Product not found.");
+          if (product.kind !== "course") return { product, lessons: [], hasMoreLessons: false };
+          const { data: lessons, error: lessonError } = await context.supabase
+            .from("commerce_course_lessons")
+            .select(
+              "id,module_title,position,title,summary,content_type,content,is_preview,updated_at",
+            )
+            .eq("creator_id", context.userId)
+            .eq("product_id", product.id)
+            .order("position")
+            .limit(201);
+          if (lessonError) throw new Error("Course lessons could not be loaded.");
+          return {
+            product,
+            lessons: (lessons ?? []).slice(0, 200),
+            hasMoreLessons: (lessons ?? []).length > 200,
+          };
+        }
         case "list_bookings":
           return defaultBentoMcpOperations.listBookings(
             context.userId,
@@ -1074,6 +1214,7 @@ export const runBentoWebMcpRead = createServerFn({ method: "POST" })
           return defaultBentoMcpOperations.getCommunityWorkspace(
             creatorContext,
             typeof input.productId === "string" ? input.productId : undefined,
+            typeof input.channelId === "string" ? input.channelId : undefined,
           );
         case "get_profile_workspace":
           return defaultBentoMcpOperations.getProfileWorkspace(creatorContext);
@@ -1209,6 +1350,11 @@ export const runBentoWebMcpWrite = createServerFn({ method: "POST" })
         return defaultBentoMcpOperations.mutateBlock(creatorContext, input);
       case "manage_product":
         return defaultBentoMcpOperations.mutateProduct(creatorContext, input);
+      case "manage_newsletter":
+        return defaultBentoMcpOperations.mutateNewsletter(
+          creatorContext,
+          newsletterMutationInputSchema.parse(input),
+        );
       case "manage_discount_code":
         return defaultBentoMcpOperations.mutateDiscount(creatorContext, input);
       case "manage_order_bump":

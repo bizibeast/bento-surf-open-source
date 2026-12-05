@@ -1,9 +1,8 @@
 [install]
 # Supply-chain guard: skip package versions published less than seven days ago.
 minimumReleaseAge = 604800
-# Security patches are pinned in package.json. minimatch 11.0.1 fixes
-# GHSA-g3hv-75wg-m249 before it reaches the seven-day release age; its new
-# @isaacs/nonrecursive-glob-match dependency is pinned for the same reason.
-# cross-spawn 7.1.0 fixes GHSA-ghv9-86vm-4v8m; only this pinned
-# security release is exempted via its exact package.json override.
+# Security patches are pinned in package.json. The exact cross-spawn 7.1.1
+# override fixes GHSA-w3gc-668g-rf8f; minimatch 11.0.10 fixes
+# GHSA-3924-r96c-gp9w. Only the pinned security releases and their existing
+# explicitly reviewed transitive dependencies are exempt from the age delay.
 minimumReleaseAgeExcludes = ["cross-spawn", "source-map-js", "minimatch", "@isaacs/nonrecursive-glob-match"]

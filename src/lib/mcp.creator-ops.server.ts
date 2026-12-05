@@ -1,3 +1,8 @@
+import {
+  getCommerceCurrencyForCreator,
+  setCommerceCurrencyForCreator,
+} from "./commerce-currency.functions";
+import { mcpProductMutationSchema } from "./mcp-product-contract";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Creator tables can be ahead of generated database types. */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
@@ -10,6 +15,8 @@ import {
 } from "./blocks.functions";
 import {
   pageNameSchema,
+  pageSystemSchema,
+  setLinkAppPageVisibilityForCreator,
   pageUrlSchema,
   createPageForCreator,
   renamePageForCreator,
@@ -32,7 +39,7 @@ import { privateProductAssetKeys } from "./commerce-delete.functions";
 import {
   assertGenericCommerceProductMutationAllowed,
   commerceProductBlockContent,
-  isCommerceOfferKind,
+  commerceProductRequiresPayment,
   type CommerceProductRecord,
 } from "./commerce";
 import { verifyCommerceProductAssets } from "./commerce-assets.server";
@@ -61,6 +68,17 @@ import {
   queueCommunityInvite,
   randomCommunityAccessToken,
 } from "./community.functions";
+import {
+  communityMutationInputSchema,
+  communityWorkspaceInputSchema,
+} from "./mcp-community-contract";
+import {
+  listCommunityChannels,
+  requireCommunityChannel,
+  assertCommunityChannelWritable,
+} from "./community-channels.server";
+import { loadCommunityLikeSummaries } from "./community-likes.server";
+import { communityImageUrlSchema } from "./community-branding";
 import { normalizeCommunityResources } from "./community-member";
 import { editableProfileColumns, updateProfileForCreator } from "./profile.functions";
 import {
@@ -82,6 +100,11 @@ const uuid = z.string().uuid();
 
 export const pageMutationSchema = z.discriminatedUnion("action", [
   z.object({
+    action: z.literal("set_app_visibility"),
+    system: pageSystemSchema,
+    visible: z.boolean(),
+  }),
+  z.object({
     action: z.literal("create"),
     name: pageNameSchema,
     url: pageUrlSchema.nullable().optional(),
@@ -94,6 +117,8 @@ export async function mutatePage(context: CreatorMcpContext, input: unknown) {
   const data = pageMutationSchema.parse(input);
   await enforceRequestRateLimit("EXPENSIVE_API_RATE_LIMITER", "mcp-page", context.userId);
   const client = context.supabase;
+  if (data.action === "set_app_visibility")
+    return setLinkAppPageVisibilityForCreator(client, context.userId, data);
   if (data.action === "delete") {
     await deletePageForCreator(client, context.userId, data.id);
     return { id: data.id, deleted: true };
@@ -389,19 +414,27 @@ async function createProductBlock(
 
 export async function mutateProduct(context: CreatorMcpContext, input: unknown) {
   const client = context.supabase as any;
-  let candidate = input;
-  let ownedUpdate: Record<string, any> | null = null;
   if (input && typeof input === "object" && !Array.isArray(input)) {
     const supplied = input as Record<string, unknown>;
     if (
       supplied.action === "create" &&
       supplied.product &&
       typeof supplied.product === "object" &&
-      !Array.isArray(supplied.product) &&
       (supplied.product as Record<string, unknown>).kind === "newsletter"
     ) {
       assertGenericCommerceProductMutationAllowed("newsletter");
     }
+  }
+  const suppliedInput = mcpProductMutationSchema.parse(input);
+  if (suppliedInput.action === "set_default_currency")
+    return setCommerceCurrencyForCreator(context, { currency: suppliedInput.currency });
+  if (suppliedInput.action === "create" && suppliedInput.product.currency === undefined)
+    suppliedInput.product.currency = (await getCommerceCurrencyForCreator(context)).currency;
+  let candidate: unknown = suppliedInput;
+  input = suppliedInput;
+  let ownedUpdate: Record<string, any> | null = null;
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    const supplied = input as Record<string, unknown>;
     if (supplied.action === "update") {
       const id = z.string().uuid().parse(supplied.id);
       const { data: current, error } = await client
@@ -460,7 +493,8 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
     if (error || !product) throw new Error("Product not found.");
     assertGenericCommerceProductMutationAllowed(product.kind);
     await requireCommerceKind(context.userId, product.kind);
-    if (isCommerceOfferKind(product.kind)) await requireCreatorStorePaymentSetup(context.userId);
+    if (commerceProductRequiresPayment(product))
+      await requireCreatorStorePaymentSetup(context.userId);
     return createProductBlock(context, product, data.pageId);
   }
   if (data.action === "set_status") {
@@ -517,7 +551,7 @@ export async function mutateProduct(context: CreatorMcpContext, input: unknown) 
 
   await requireCommerceKind(context.userId, data.product.kind);
   if (
-    isCommerceOfferKind(data.product.kind) &&
+    commerceProductRequiresPayment(data.product) &&
     (data.product.kind !== "coaching_call" || data.addToBento)
   ) {
     await requireCreatorStorePaymentSetup(context.userId);
@@ -915,7 +949,9 @@ export async function getStoreWorkspace(context: CreatorMcpContext, publicationI
   const client = supabaseAdmin as any;
   const { data: publications, error: publicationsError } = await client
     .from("newsletter_publications")
-    .select("id,title,slug,status,is_default")
+    .select(
+      "id,title,slug,description,sender_name,reply_to_email,postal_address,logo_url,accent_color,default_template_id,status,is_default,paid_product_id,updated_at",
+    )
     .eq("creator_id", context.userId)
     .neq("status", "archived")
     .order("is_default", { ascending: false })
@@ -1255,7 +1291,23 @@ export async function mutateAudience(context: CreatorMcpContext, input: unknown)
   }
 }
 
-export async function getCommunityWorkspace(context: CreatorMcpContext, productId?: string) {
+// Explicit allowlists keep credentials, pending avatar keys and future private columns out of MCP.
+const communityMemberFields =
+  "id,order_id,product_id,buyer_email,member_name,source,status,expires_at,last_accessed_at,created_at,updated_at,community_role,community_notifications_enabled";
+const communityPostFields =
+  "id,channel_id,author_kind,author_name,body,is_pinned,resources,moderation_status,moderation_reason,created_at,updated_at";
+const communityCommentFields =
+  "id,post_id,author_kind,author_name,body,moderation_status,moderation_reason,created_at,updated_at";
+function communityPublicRow(row: any, fields: string) {
+  return Object.fromEntries(fields.split(",").map((field) => [field, row[field]]));
+}
+
+export async function getCommunityWorkspace(
+  context: CreatorMcpContext,
+  productId?: string,
+  channelId?: string,
+) {
+  communityWorkspaceInputSchema.parse({ productId, channelId });
   const client = supabaseAdmin as any;
   const { data: products, error: productsError } = await client
     .from("commerce_products")
@@ -1265,102 +1317,117 @@ export async function getCommunityWorkspace(context: CreatorMcpContext, productI
     .neq("status", "archived")
     .order("created_at", { ascending: false });
   if (productsError) throw new Error("Communities could not be loaded.");
-  const selected =
-    products?.find((product: any) => product.id === productId) || products?.[0] || null;
-  if (!selected)
-    return { products: products || [], selected: null, members: [], posts: [], comments: [] };
-  const [members, posts, comments] = await Promise.all([
+  const selected = productId
+    ? products?.find((product: any) => product.id === productId)
+    : products?.[0] || null;
+  if (productId && !selected) throw new Error("Community not found.");
+  const emptyStats = {
+    members: 0,
+    activeMembers: 0,
+    paidMembers: 0,
+    invitedMembers: 0,
+    posts: 0,
+    comments: 0,
+  };
+  if (!selected) {
+    if (channelId) throw new Error("Channel not found.");
+    return {
+      products: products || [],
+      selected: null,
+      members: [],
+      posts: [],
+      comments: [],
+      channels: [],
+      selectedChannelId: null,
+      stats: emptyStats,
+    };
+  }
+  const channels = await listCommunityChannels(client, selected.id, context.userId, {
+    includeArchived: true,
+  });
+  const channel = channelId
+    ? channels.find((candidate) => candidate.id === channelId)
+    : channels.find((candidate) => !candidate.archived_at && candidate.name === "General") ||
+      channels.find((candidate) => !candidate.archived_at);
+  if (channelId && !channel) throw new Error("Channel not found.");
+  const scoped = (table: string) =>
+    client
+      .from(table)
+      .select("id", { count: "exact", head: true })
+      .eq("creator_id", context.userId)
+      .eq("product_id", selected.id);
+  // Counts use database aggregates, not the bounded member/feed snapshots.
+  const [members, posts, ...counts] = await Promise.all([
     client
       .from("commerce_access_grants")
-      .select("*")
-      .eq("creator_id", context.userId)
-      .eq("product_id", selected.id)
-      .order("created_at", { ascending: false }),
-    client
-      .from("commerce_community_posts")
-      .select("*")
+      .select(communityMemberFields)
       .eq("creator_id", context.userId)
       .eq("product_id", selected.id)
       .order("created_at", { ascending: false })
       .limit(200),
-    client
-      .from("commerce_community_comments")
-      .select("*")
-      .eq("creator_id", context.userId)
-      .eq("product_id", selected.id)
-      .order("created_at", { ascending: true })
-      .limit(500),
+    channel
+      ? client
+          .from("commerce_community_posts")
+          .select(communityPostFields)
+          .eq("creator_id", context.userId)
+          .eq("product_id", selected.id)
+          .eq("channel_id", channel.id)
+          .order("is_pinned", { ascending: false })
+          .order("created_at", { ascending: false })
+          .limit(200)
+      : Promise.resolve({ data: [], error: null }),
+    scoped("commerce_access_grants"),
+    scoped("commerce_access_grants").eq("status", "active"),
+    scoped("commerce_access_grants").eq("source", "purchase"),
+    scoped("commerce_access_grants").eq("source", "manual"),
+    scoped("commerce_community_posts"),
+    scoped("commerce_community_comments").eq("moderation_status", "published"),
   ]);
-  if (members.error || posts.error || comments.error) {
+  if (members.error || posts.error || counts.some((count) => count.error))
     throw new Error("Community workspace could not be loaded.");
-  }
+  const postIds = (posts.data || []).map((post: any) => post.id);
+  const [comments, likeSummaries] = await Promise.all([
+    postIds.length
+      ? client
+          .from("commerce_community_comments")
+          .select(communityCommentFields)
+          .eq("creator_id", context.userId)
+          .eq("product_id", selected.id)
+          .in("post_id", postIds)
+          .order("created_at", { ascending: true })
+          .limit(1_000)
+      : Promise.resolve({ data: [], error: null }),
+    loadCommunityLikeSummaries(client, {
+      productId: selected.id,
+      creatorId: context.userId,
+      postIds,
+      memberGrantId: null,
+    }),
+  ]);
+  if (comments.error) throw new Error("Community workspace could not be loaded.");
   return {
     products: products || [],
     selected,
-    members: members.data || [],
-    posts: posts.data || [],
-    comments: comments.data || [],
+    members: (members.data || []).map((member: any) =>
+      communityPublicRow(member, communityMemberFields),
+    ),
+    posts: (posts.data || []).map((post: any) => ({
+      ...communityPublicRow(post, communityPostFields),
+      like_count: likeSummaries.get(post.id)?.like_count ?? 0,
+    })),
+    comments: (comments.data || []).map((comment: any) =>
+      communityPublicRow(comment, communityCommentFields),
+    ),
+    channels,
+    selectedChannelId: channel?.id || null,
+    stats: Object.fromEntries(
+      Object.keys(emptyStats).map((key, index) => [key, counts[index].count ?? 0]),
+    ) as typeof emptyStats,
   };
 }
 
-const communityMutationSchema = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("invite_member"),
-    productId: uuid,
-    email: z.string().trim().email().max(254),
-    name: z.string().trim().max(120).optional(),
-    role: z.enum(["member", "moderator"]).default("member"),
-    notificationsEnabled: z.boolean().default(true),
-  }),
-  z.object({
-    action: z.literal("set_member_status"),
-    grantId: uuid,
-    status: z.enum(["active", "revoked"]),
-  }),
-  z.object({
-    action: z.literal("update_member"),
-    grantId: uuid,
-    role: z.enum(["member", "moderator"]),
-    notificationsEnabled: z.boolean(),
-  }),
-  z.object({
-    action: z.literal("create_post"),
-    productId: uuid,
-    body: z.string().trim().min(1).max(10_000),
-    pinned: z.boolean().default(false),
-    resources: z
-      .array(z.object({ label: z.string().trim().max(80), url: z.string().trim().max(2_000) }))
-      .max(5)
-      .default([]),
-  }),
-  z.object({ action: z.literal("pin_post"), productId: uuid, postId: uuid, pinned: z.boolean() }),
-  z.object({ action: z.literal("delete_post"), productId: uuid, postId: uuid }),
-  z.object({
-    action: z.literal("create_comment"),
-    productId: uuid,
-    postId: uuid,
-    body: z.string().trim().min(1).max(3_000),
-  }),
-  z.object({
-    action: z.literal("moderate"),
-    productId: uuid,
-    contentId: uuid,
-    kind: z.enum(["post", "comment"]),
-    status: z.enum(["published", "hidden", "removed"]),
-    reason: z.string().trim().max(500).optional(),
-  }),
-  z.object({
-    action: z.literal("update_settings"),
-    productId: uuid,
-    welcomeMessage: z.string().trim().min(1).max(2_000),
-    rules: z.string().trim().max(5_000),
-    allowMemberPosts: z.boolean(),
-  }),
-  z.object({ action: z.literal("delete_community"), productId: uuid }),
-]);
-
 export async function mutateCommunity(context: CreatorMcpContext, input: unknown) {
-  const data = communityMutationSchema.parse(input);
+  const data = communityMutationInputSchema.parse(input);
   await enforceRequestRateLimit("EXPENSIVE_API_RATE_LIMITER", "mcp-community", context.userId);
   await requirePlanEntitlement(
     context.userId,
@@ -1397,6 +1464,7 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
       .is("order_id", null)
       .eq("buyer_email", email)
       .maybeSingle();
+    if (existing.error) throw new Error("Community member could not be loaded.");
     const saved = existing.data
       ? await client
           .from("commerce_access_grants")
@@ -1418,25 +1486,30 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
     return { grantId: saved.data.id, emailQueued: emailResult.queued };
   }
   if (data.action === "set_member_status") {
-    const { data: grant } = await client
+    const { data: grant, error: grantError } = await client
       .from("commerce_access_grants")
       .select("id,product_id,buyer_email,member_name")
       .eq("id", data.grantId)
       .eq("creator_id", context.userId)
       .maybeSingle();
-    if (!grant) throw new Error("Community member not found.");
+    if (grantError || !grant) throw new Error("Community member not found.");
+    const product = await creatorCommunityProduct(context.userId, grant.product_id);
     if (data.status === "revoked") {
-      await client
+      const revoked = await client
         .from("commerce_access_grants")
         .update({ status: "revoked" })
         .eq("id", grant.id)
-        .eq("creator_id", context.userId);
+        .eq("product_id", product.id)
+        .eq("creator_id", context.userId)
+        .select("id")
+        .maybeSingle();
+      if (revoked.error || !revoked.data)
+        throw new Error("Community member status could not be updated.");
       return { status: "revoked", emailQueued: false };
     }
-    const product = await creatorCommunityProduct(context.userId, grant.product_id);
     const identity = await creatorCommunityIdentity(context.userId);
     const token = randomCommunityAccessToken();
-    await client
+    const activated = await client
       .from("commerce_access_grants")
       .update({
         status: "active",
@@ -1445,7 +1518,12 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
         last_accessed_at: null,
       })
       .eq("id", grant.id)
-      .eq("creator_id", context.userId);
+      .eq("product_id", product.id)
+      .eq("creator_id", context.userId)
+      .select("id")
+      .maybeSingle();
+    if (activated.error || !activated.data)
+      throw new Error("Community member status could not be updated.");
     const emailResult = await queueCommunityInvite({
       grantId: grant.id,
       token,
@@ -1457,6 +1535,14 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
     return { status: "active", emailQueued: emailResult.queued };
   }
   if (data.action === "update_member") {
+    const existing = await client
+      .from("commerce_access_grants")
+      .select("id,product_id")
+      .eq("id", data.grantId)
+      .eq("creator_id", context.userId)
+      .maybeSingle();
+    if (existing.error || !existing.data) throw new Error("Community member not found.");
+    const product = await creatorCommunityProduct(context.userId, existing.data.product_id);
     const { data: grant, error } = await client
       .from("commerce_access_grants")
       .update({
@@ -1464,6 +1550,7 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
         community_notifications_enabled: data.notificationsEnabled,
       })
       .eq("id", data.grantId)
+      .eq("product_id", product.id)
       .eq("creator_id", context.userId)
       .select("id,community_role,community_notifications_enabled")
       .maybeSingle();
@@ -1472,7 +1559,57 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
   }
 
   const product = await creatorCommunityProduct(context.userId, data.productId);
+  if (data.action === "create_channel") {
+    // The database locks the product and atomically enforces the twenty-channel cap.
+    const { data: channel, error } = await client
+      .from("commerce_community_channels")
+      .insert({
+        product_id: product.id,
+        creator_id: context.userId,
+        name: data.name,
+        description: data.description,
+        posting_mode: data.postingMode,
+      })
+      .select("*")
+      .single();
+    if (error || !channel) throw new Error(error?.message || "Channel could not be created.");
+    return channel;
+  }
+  if (data.action === "save_channel") {
+    const channel = await requireCommunityChannel(client, {
+      productId: product.id,
+      creatorId: context.userId,
+      channelId: data.channelId,
+      allowArchived: true,
+    });
+    const changed = "This channel changed while you were editing. Refresh and try again.";
+    if (new Date(channel.updated_at).getTime() !== new Date(data.expectedUpdatedAt).getTime())
+      throw new Error(changed);
+    const { data: updated, error } = await client
+      .from("commerce_community_channels")
+      .update({
+        name: data.name,
+        description: data.description,
+        posting_mode: data.postingMode,
+        archived_at: data.archived ? channel.archived_at || new Date().toISOString() : null,
+      })
+      .eq("id", channel.id)
+      .eq("product_id", product.id)
+      .eq("creator_id", context.userId)
+      .eq("updated_at", channel.updated_at)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!updated) throw new Error(changed);
+    return updated;
+  }
   if (data.action === "create_post") {
+    const channel = await requireCommunityChannel(client, {
+      productId: product.id,
+      creatorId: context.userId,
+      channelId: data.channelId,
+    });
+    assertCommunityChannelWritable(channel);
     const identity = await creatorCommunityIdentity(context.userId);
     const resources = normalizeCommunityResources(data.resources);
     if (
@@ -1485,6 +1622,7 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
       .from("commerce_community_posts")
       .insert({
         product_id: product.id,
+        channel_id: channel.id,
         creator_id: context.userId,
         access_grant_id: null,
         author_kind: "creator",
@@ -1500,9 +1638,10 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
       product,
       creatorName: identity.name,
       postId: post.id,
+      channelId: channel.id,
       body: data.body,
     });
-    return { ...post, notifications };
+    return { ...post, notifications, like_count: 0 };
   }
   if (data.action === "pin_post") {
     const { data: post, error } = await client
@@ -1530,15 +1669,21 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
   }
   if (data.action === "create_comment") {
     const identity = await creatorCommunityIdentity(context.userId);
-    const { data: post } = await client
+    const { data: post, error: postError } = await client
       .from("commerce_community_posts")
-      .select("id,access_grant_id")
+      .select("id,channel_id")
       .eq("id", data.postId)
       .eq("product_id", product.id)
       .eq("creator_id", context.userId)
       .neq("moderation_status", "removed")
       .maybeSingle();
-    if (!post) throw new Error("Community post not found.");
+    if (postError || !post) throw new Error("Community post not found.");
+    const channel = await requireCommunityChannel(client, {
+      productId: product.id,
+      creatorId: context.userId,
+      channelId: post.channel_id,
+    });
+    assertCommunityChannelWritable(channel);
     const { data: comment, error } = await client
       .from("commerce_community_comments")
       .insert({
@@ -1577,21 +1722,40 @@ export async function mutateCommunity(context: CreatorMcpContext, input: unknown
     product.settings && typeof product.settings === "object" && !Array.isArray(product.settings)
       ? product.settings
       : {};
+  const changed = "This community changed while you were editing. Refresh and try again.";
+  if (
+    data.expectedUpdatedAt &&
+    new Date(data.expectedUpdatedAt).getTime() !== new Date(product.updated_at).getTime()
+  )
+    throw new Error(changed);
+  const patch =
+    data.action === "update_branding"
+      ? {
+          cover_url: communityImageUrlSchema.parse(data.communityCoverUrl),
+          settings: {
+            ...settings,
+            communityAvatarUrl: communityImageUrlSchema.parse(data.communityAvatarUrl),
+          },
+        }
+      : {
+          settings: {
+            ...settings,
+            welcomeMessage: data.welcomeMessage,
+            rules: data.rules,
+            allowMemberPosts: data.allowMemberPosts,
+          },
+        };
   const { data: updated, error } = await client
     .from("commerce_products")
-    .update({
-      settings: {
-        ...settings,
-        welcomeMessage: data.welcomeMessage,
-        rules: data.rules,
-        allowMemberPosts: data.allowMemberPosts,
-      },
-    })
+    .update(patch)
     .eq("id", product.id)
     .eq("creator_id", context.userId)
+    .eq("updated_at", product.updated_at)
     .select("*")
-    .single();
-  if (error || !updated) throw new Error("Community settings could not be updated.");
+    .maybeSingle();
+  if (error) throw new Error(error.message || "Community settings could not be updated.");
+  if (!updated) throw new Error(changed);
+  if (data.action === "update_branding") await invalidateCreatorPageCaches(client, context.userId);
   return updated;
 }
 
@@ -1599,7 +1763,7 @@ export async function getProfileWorkspace(context: CreatorMcpContext) {
   const [profile, usage, paymentAccounts] = await Promise.all([
     context.supabase
       .from("profiles")
-      .select(editableProfileColumns)
+      .select(`${editableProfileColumns},commerce_default_currency`)
       .eq("id", context.userId)
       .single(),
     Promise.all([

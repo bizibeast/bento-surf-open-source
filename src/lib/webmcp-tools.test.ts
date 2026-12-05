@@ -1,3 +1,7 @@
+import { z } from "zod";
+import { mcpProductMutationSchema } from "./mcp-product-contract";
+import { communityMutationInputSchema } from "./mcp-community-contract";
+import { newsletterMutationInputSchema } from "./mcp-newsletter-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAuthenticatedWebMcpTools } from "./webmcp-tools";
 
@@ -20,7 +24,7 @@ describe("authenticated WebMCP tools", () => {
 
   it("exposes every authenticated operation with unique names", () => {
     const tools = createAuthenticatedWebMcpTools(vi.fn());
-    expect(tools).toHaveLength(43);
+    expect(tools).toHaveLength(45);
     expect(new Set(tools.map((tool) => tool.name)).size).toBe(tools.length);
     expect(tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining([
@@ -263,40 +267,14 @@ describe("authenticated WebMCP tools", () => {
         }>;
       };
 
-    expect(schema("manage_product")).toMatchObject({
-      additionalProperties: false,
-      properties: {
-        action: {
-          enum: ["create", "update", "set_status", "delete", "add_to_page"],
-        },
-        product: { type: "object", additionalProperties: false },
-      },
+    expect(schema("manage_product")).toEqual({
+      type: "object",
+      ...z.toJSONSchema(mcpProductMutationSchema, { io: "input" }),
     });
-    expect(schema("manage_product").properties).not.toHaveProperty("kind");
-    expect(
-      (
-        schema("manage_product").properties.product as {
-          properties: { kind: { enum: string[] } };
-        }
-      ).properties.kind.enum,
-    ).not.toContain("newsletter");
-    expect(
-      (
-        schema("manage_product").properties.product as {
-          properties: Record<string, Record<string, unknown>>;
-        }
-      ).properties.billing_interval,
-    ).toMatchObject({
-      type: ["string", "null"],
-      enum: ["day", "week", "month", "year", null],
+    expect(schema("manage_newsletter")).toEqual({
+      type: "object",
+      ...z.toJSONSchema(newsletterMutationInputSchema, { io: "input" }),
     });
-    expect(schema("manage_product").oneOf).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ required: ["action", "product"] }),
-        expect.objectContaining({ required: ["action", "id", "product"] }),
-        expect.objectContaining({ required: ["action", "id", "status"] }),
-      ]),
-    );
 
     expect(schema("manage_discount_code")).toMatchObject({
       additionalProperties: false,
@@ -331,42 +309,10 @@ describe("authenticated WebMCP tools", () => {
       },
     });
 
-    expect(schema("manage_community")).toMatchObject({
-      additionalProperties: false,
-      properties: {
-        action: {
-          enum: [
-            "invite_member",
-            "set_member_status",
-            "update_member",
-            "create_post",
-            "pin_post",
-            "delete_post",
-            "create_comment",
-            "moderate",
-            "update_settings",
-            "delete_community",
-          ],
-        },
-        grantId: { format: "uuid" },
-        notificationsEnabled: { type: "boolean" },
-        contentId: { format: "uuid" },
-        kind: { enum: ["post", "comment"] },
-        reason: { type: "string" },
-        resources: { type: "array" },
-      },
+    expect(schema("manage_community")).toEqual({
+      type: "object",
+      ...z.toJSONSchema(communityMutationInputSchema, { io: "input" }),
     });
-    expect(schema("manage_community").properties).not.toHaveProperty("memberId");
-    expect(schema("manage_community").oneOf).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          required: ["action", "grantId", "role", "notificationsEnabled"],
-        }),
-        expect.objectContaining({
-          required: ["action", "productId", "contentId", "kind", "status"],
-        }),
-      ]),
-    );
   });
 
   it("keeps action branches strict while allowing their runtime-supported optional fields", () => {
@@ -395,12 +341,10 @@ describe("authenticated WebMCP tools", () => {
     for (const toolName of [
       "manage_page",
       "manage_block",
-      "manage_product",
       "manage_discount_code",
       "manage_order_bump",
       "manage_audience",
       "manage_calendar",
-      "manage_community",
       "manage_earn",
     ]) {
       const oneOf = (
@@ -514,11 +458,22 @@ describe("authenticated WebMCP tools", () => {
       body: { minLength: 1, maxLength: 50_000 },
     });
     expect(tools.manage_calendar.properties.name).toMatchObject({ minLength: 1, maxLength: 40 });
-    expect(tools.manage_community.properties).toMatchObject({
+    const communityBranches = (
+      tools.manage_community as unknown as {
+        oneOf: Array<{ properties: Record<string, Record<string, unknown>> }>;
+      }
+    ).oneOf;
+    const community = (action: string) =>
+      communityBranches.find((branch) => branch.properties.action.const === action)!.properties;
+    expect(community("invite_member")).toMatchObject({
       email: { maxLength: 254 },
       name: { maxLength: 120 },
+    });
+    expect(community("create_post")).toMatchObject({
       body: { minLength: 1, maxLength: 10_000 },
       resources: { maxItems: 5 },
+    });
+    expect(community("update_settings")).toMatchObject({
       welcomeMessage: { minLength: 1, maxLength: 2_000 },
       rules: { maxLength: 5_000 },
     });
@@ -527,4 +482,104 @@ describe("authenticated WebMCP tools", () => {
       currency: { pattern: "^[A-Za-z]{3}$" },
     });
   });
+});
+
+describe("creator browser parity discovery and completion", () => {
+  beforeEach(() => {
+    runRead.mockReset();
+    runWrite.mockReset();
+  });
+  afterEach(() => vi.restoreAllMocks());
+  type Schema = {
+    properties: Record<string, Schema>;
+    required?: string[];
+    enum?: string[];
+    const?: string;
+    [key: string]: unknown;
+  };
+  const tools = () =>
+    Object.fromEntries(createAuthenticatedWebMcpTools(vi.fn()).map((tool) => [tool.name, tool]));
+  const variant = (name: string, action: string) =>
+    (
+      tools()[name].inputSchema as {
+        oneOf: Array<{ properties: Record<string, Schema>; required: string[] }>;
+      }
+    ).oneOf.find((branch) => branch.properties.action.const === action)!;
+  it("advertises complete creates, genuine partial updates, priority DM/bundle and default currency", () => {
+    const create = variant("manage_product", "create").properties.product;
+    const update = variant("manage_product", "update").properties.product;
+    expect(create.required).toEqual(
+      expect.arrayContaining(["kind", "title", "pricing_type", "price_amount", "cta_label"]),
+    );
+    expect(create.required).not.toContain("currency");
+    expect(create.properties.kind.enum).toEqual(expect.arrayContaining(["priority_dm", "bundle"]));
+    expect(update.required ?? []).toEqual([]);
+    expect(JSON.stringify(update)).not.toContain('"default"');
+    expect(variant("manage_product", "set_default_currency").properties.currency.enum).toEqual(
+      expect.arrayContaining(["usd", "inr", "aud", "cad", "eur", "gbp"]),
+    );
+  });
+  it("advertises channel filtering, channel versions and branding from the shared community contract", () => {
+    expect(tools().get_community_workspace.inputSchema).toMatchObject({
+      properties: { channelId: { format: "uuid" } },
+    });
+    expect(variant("manage_community", "create_post").properties.channelId).toMatchObject({
+      format: "uuid",
+    });
+    expect(variant("manage_community", "save_channel").required).toContain("expectedUpdatedAt");
+    expect(variant("manage_community", "update_branding").properties).toHaveProperty(
+      "communityCoverUrl",
+    );
+  });
+  it("advertises app visibility, owned product details and publication lifecycle separately", () => {
+    expect(variant("manage_page", "set_app_visibility").properties.system.enum).toContain(
+      "priority_dm",
+    );
+    expect(tools().get_product.inputSchema).toMatchObject({ required: ["productId"] });
+    expect(variant("manage_newsletter", "save_paid_offer").required).toEqual(
+      expect.arrayContaining(["publicationId", "priceAmount", "billingInterval"]),
+    );
+    expect(variant("manage_newsletter", "create_publication").required).not.toContain("status");
+    expect(tools().manage_newsletter.description).toMatch(/publication/i);
+  });
+  it("confirms newsletter changes, dispatches through the authenticated write and waits for refresh", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const tool = createAuthenticatedWebMcpTools(refresh).find(
+      (tool) => tool.name === "manage_newsletter",
+    )!;
+    runWrite.mockResolvedValue({ publicationId: "publication", updated: true });
+    const input = { action: "set_default", publicationId: "11111111-1111-4111-8111-111111111111" };
+    await tool.execute(input, { signal: new AbortController().signal });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(runWrite).toHaveBeenCalledWith({
+      data: { operation: "manage_newsletter", input, confirmed: true },
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+});
+
+it("does not dispatch newsletter lifecycle writes without approval or after cancellation", async () => {
+  runWrite.mockReset();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const refresh = vi.fn();
+  const tool = createAuthenticatedWebMcpTools(refresh).find(
+    (candidate) => candidate.name === "manage_newsletter",
+  )!;
+  const input = { action: "set_default", publicationId: "11111111-1111-4111-8111-111111111111" };
+  await expect(tool.execute(input, { signal: new AbortController().signal })).rejects.toThrow(
+    "did not approve",
+  );
+  const controller = new AbortController();
+  controller.abort();
+  await expect(tool.execute(input, { signal: controller.signal })).rejects.toThrow();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(runWrite).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+
+it("declares an object root for every authenticated WebMCP input schema", () => {
+  for (const tool of createAuthenticatedWebMcpTools(vi.fn()))
+    expect(tool.inputSchema).toMatchObject({ type: "object" });
 });

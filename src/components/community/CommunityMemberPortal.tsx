@@ -1,5 +1,6 @@
+import { flushSync } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -85,6 +86,26 @@ function safeWebMcpText(value: unknown, maxLength = 2_000) {
     .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "[secret redacted]")
     .trim()
     .slice(0, maxLength);
+}
+
+const COMMUNITY_AVATAR_BYTES = 1024 * 1024;
+function communityAvatarFile(input: Record<string, unknown>) {
+  if (!["image/png", "image/jpeg", "image/webp"].includes(String(input.mimeType))) {
+    throw new Error("Choose a PNG, JPEG or WebP profile picture.");
+  }
+  const base64 = input.base64;
+  if (
+    typeof base64 !== "string" ||
+    !base64.length ||
+    base64.length > 4 * Math.ceil(COMMUNITY_AVATAR_BYTES / 3) ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)
+  ) {
+    throw new Error("Provide raw base64 for a profile picture up to 1 MiB.");
+  }
+  const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+  if (!bytes.length || bytes.length > COMMUNITY_AVATAR_BYTES)
+    throw new Error("Choose a profile picture up to 1 MiB.");
+  return new File([bytes], "avatar", { type: String(input.mimeType) });
 }
 
 function LocalDateTime({ value, dateOnly = false }: { value: string; dateOnly?: boolean }) {
@@ -207,7 +228,7 @@ export function CommunityPortal({
   onLiked?: (result: { post_id: string; like_count: number; liked_by_member: boolean }) => void;
   channels?: CommunityChannel[];
   activeChannelId?: string | null;
-  onChannelChange?: (id: string) => void;
+  onChannelChange?: (id: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
 }) {
   const [tab, setTab] = useState<"feed" | "settings">("feed");
   const [postDrafts, setPostDrafts] = useState<Record<string, string>>({});
@@ -222,54 +243,225 @@ export function CommunityPortal({
   const setBody = (value: string) =>
     setPostDrafts((current) => ({ ...current, [draftKey]: value }));
   const archived = Boolean(activeChannel?.archived_at);
-  const visibleChannels = channels?.filter((channel) => !channel.archived_at) ?? [];
+  const visibleChannels = useMemo(
+    () => channels?.filter((channel) => !channel.archived_at) ?? [],
+    [channels],
+  );
   const noChannels = channels !== undefined && !visibleChannels.length;
   const canPost =
     !noChannels &&
     product.settings?.allowMemberPosts !== false &&
     activeChannel?.posting_mode !== "creator" &&
     !archived;
-  async function uploadAvatar(file: File) {
-    setUploadError(null);
-    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-      setUploadError("Choose a PNG, JPEG or WebP profile picture.");
-      return;
-    }
-    if (!file.size || file.size > 1024 * 1024) {
-      setUploadError("Choose a profile picture up to 1 MiB.");
-      return;
-    }
-    setUploading(true);
-    try {
-      const extension = file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1];
-      const response = await fetch("/api/community/avatar", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": file.type,
-          "x-bento-community-token": token,
-          "x-bento-file-extension": extension,
-        },
-        body: file,
+  const identity = `${token}:${grant.id}:${selectedChannelId ?? ""}`;
+  const scopeEpochRef = useRef({ identity, epoch: 0 });
+  if (scopeEpochRef.current.identity !== identity)
+    scopeEpochRef.current = { identity, epoch: scopeEpochRef.current.epoch + 1 };
+  const scopeEpoch = scopeEpochRef.current.epoch;
+  const scopeRef = useRef({
+    token,
+    grantId: grant.id,
+    channelId: selectedChannelId,
+    archived,
+    noChannels,
+    posts,
+    channels,
+  });
+  scopeRef.current = {
+    token,
+    grantId: grant.id,
+    channelId: selectedChannelId,
+    archived,
+    noChannels,
+    posts,
+    channels,
+  };
+  const mountedRef = useRef(true);
+  const navigationRef = useRef<AbortController | null>(null);
+  const navigationScopeRef = useRef<{
+    source: string | null;
+    target: string;
+    token: string;
+    grantId: string;
+  } | null>(null);
+  useEffect(() => {
+    const pending = navigationScopeRef.current;
+    if (
+      pending &&
+      (pending.token !== token ||
+        pending.grantId !== grant.id ||
+        (selectedChannelId !== pending.source && selectedChannelId !== pending.target) ||
+        !channels?.some((channel) => channel.id === pending.target && !channel.archived_at))
+    )
+      navigationRef.current?.abort();
+  }, [selectedChannelId, token, grant.id, channels]);
+  const uploadBusyRef = useRef(false);
+  const registeredAvatarRef = useRef<string | null>(grant.member_avatar_url ?? null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      navigationRef.current?.abort();
+    };
+  }, []);
+  const assertScope = useCallback(
+    (signal?: AbortSignal, postId?: string) => {
+      signal?.throwIfAborted();
+      const current = scopeRef.current;
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current.epoch !== scopeEpoch ||
+        current.token !== token ||
+        current.grantId !== grant.id ||
+        current.channelId !== selectedChannelId
+      )
+        throw new Error("The community view changed. Try again.");
+      if (
+        postId &&
+        (current.archived ||
+          current.noChannels ||
+          !current.posts.some(
+            (item) =>
+              item.id === postId &&
+              (!item.channel_id || item.channel_id === current.channelId) &&
+              (!item.moderation_status || item.moderation_status === "published"),
+          ))
+      )
+        throw new Error("Choose a post visible in the active community channel.");
+    },
+    [token, grant.id, selectedChannelId, scopeEpoch],
+  );
+  const changeChannel = useCallback(
+    async (channelId: string, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
+      const current = scopeRef.current;
+      if (
+        !mountedRef.current ||
+        !onChannelChange ||
+        !current.channels?.some((channel) => channel.id === channelId && !channel.archived_at)
+      )
+        throw new Error("Choose a visible available community channel.");
+      navigationRef.current?.abort();
+      const navigation = new AbortController();
+      navigationRef.current = navigation;
+      navigationScopeRef.current = {
+        source: current.channelId,
+        target: channelId,
+        token: current.token,
+        grantId: current.grantId,
+      };
+      const abort = () => navigation.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      let rejectAbort: () => void = () => {};
+      const aborted = new Promise<never>((_resolve, reject) => {
+        rejectAbort = () =>
+          reject(new DOMException("Channel selection was canceled.", "AbortError"));
+        navigation.signal.addEventListener("abort", rejectAbort, { once: true });
       });
-      const result = (await response.json()) as { avatarUrl?: string; error?: string };
-      if (!response.ok) throw new Error(result.error || "Profile picture could not be uploaded.");
-      const nextUrl = safeMediaUrl(result.avatarUrl);
-      if (!nextUrl) throw new Error("Profile picture could not be uploaded.");
-      setAvatarUrl(nextUrl);
-    } catch (error) {
-      setUploadError(
-        error instanceof Error ? error.message : "Profile picture could not be uploaded.",
-      );
-    } finally {
-      setUploading(false);
-    }
-  }
+      try {
+        flushSync(() => setTab("feed"));
+        if (channelId !== current.channelId) {
+          const loading = onChannelChange(channelId, { signal: navigation.signal });
+          await Promise.race([Promise.resolve(loading), aborted]);
+        }
+        signal?.throwIfAborted();
+        navigation.signal.throwIfAborted();
+        const loaded = scopeRef.current;
+        if (
+          !mountedRef.current ||
+          loaded.token !== current.token ||
+          loaded.grantId !== current.grantId ||
+          loaded.channelId !== channelId ||
+          !loaded.channels?.some((channel) => channel.id === channelId && !channel.archived_at) ||
+          loaded.posts.some((post) => post.channel_id && post.channel_id !== channelId)
+        )
+          throw new Error(
+            "The requested channel feed did not finish loading or the community view changed.",
+          );
+        return {
+          activeChannelId: channelId,
+          postCount: loaded.posts.filter(
+            (post) => !post.moderation_status || post.moderation_status === "published",
+          ).length,
+        };
+      } finally {
+        signal?.removeEventListener("abort", abort);
+        navigation.signal.removeEventListener("abort", rejectAbort);
+        if (navigationRef.current === navigation) {
+          navigationRef.current = null;
+          navigationScopeRef.current = null;
+        }
+      }
+    },
+    [onChannelChange],
+  );
+  const uploadAvatar = useCallback(
+    async (file: File, signal?: AbortSignal) => {
+      setUploadError(null);
+      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+        setUploadError("Choose a PNG, JPEG or WebP profile picture.");
+        if (signal) throw new Error("Choose a PNG, JPEG or WebP profile picture.");
+        return;
+      }
+      if (!file.size || file.size > 1024 * 1024) {
+        setUploadError("Choose a profile picture up to 1 MiB.");
+        if (signal) throw new Error("Choose a profile picture up to 1 MiB.");
+        return;
+      }
+      assertScope(signal);
+      if (uploadBusyRef.current) throw new Error("A profile picture is already uploading.");
+      uploadBusyRef.current = true;
+      setUploading(true);
+      try {
+        const extension = file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1];
+        const response = await fetch("/api/community/avatar", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": file.type,
+            "x-bento-community-token": token,
+            "x-bento-file-extension": extension,
+          },
+          body: file,
+          ...(signal ? { signal } : {}),
+        });
+        const result = (await response.json()) as { avatarUrl?: string; error?: string };
+        if (!response.ok) throw new Error(result.error || "Profile picture could not be uploaded.");
+        const nextUrl = safeMediaUrl(result.avatarUrl);
+        if (!nextUrl) throw new Error("Profile picture could not be uploaded.");
+        assertScope(signal);
+        registeredAvatarRef.current = nextUrl;
+        flushSync(() => {
+          setAvatarUrl(nextUrl);
+          setTab("settings");
+        });
+        return nextUrl;
+      } catch (error) {
+        if (signal?.aborted || !mountedRef.current) throw error;
+        setUploadError(
+          error instanceof Error ? error.message : "Profile picture could not be uploaded.",
+        );
+        if (signal)
+          throw new Error("Profile picture could not be uploaded. Check the visible upload error.");
+      } finally {
+        uploadBusyRef.current = false;
+        if (mountedRef.current) flushSync(() => setUploading(false));
+      }
+    },
+    [assertScope, token],
+  );
   const commentInputs = useRef<Record<string, HTMLInputElement | null>>({});
   const [pendingLikes, setPendingLikes] = useState<ReadonlySet<string>>(new Set());
   const [likeErrors, setLikeErrors] = useState<Record<string, string | null>>({});
   const like = useMutation({
-    mutationFn: (input: { postId: string; liked: boolean }) => {
+    mutationFn: (input: {
+      postId: string;
+      liked: boolean;
+      signal?: AbortSignal;
+      check?: () => void;
+    }) => {
+      input.check?.();
+      assertScope(input.signal, input.postId);
       if (archived) throw new Error("This channel is archived.");
       return setCommerceCommunityPostLike({
         data: { token, postId: input.postId, liked: input.liked },
@@ -279,8 +471,13 @@ export function CommunityPortal({
       setPendingLikes((current) => new Set(current).add(input.postId));
       setLikeErrors((current) => ({ ...current, [input.postId]: null }));
     },
-    onSuccess: (result) => onLiked?.(result),
+    onSuccess: (result, input) => {
+      input.check?.();
+      assertScope(input.signal, input.postId);
+      flushSync(() => onLiked?.(result));
+    },
     onError: (error, input) => {
+      if (input.signal?.aborted || !mountedRef.current) return;
       setLikeErrors((current) => ({
         ...current,
         [input.postId]:
@@ -288,11 +485,14 @@ export function CommunityPortal({
       }));
     },
     onSettled: (_result, _error, input) => {
-      setPendingLikes((current) => {
-        const next = new Set(current);
-        next.delete(input.postId);
-        return next;
-      });
+      if (!mountedRef.current) return;
+      flushSync(() =>
+        setPendingLikes((current) => {
+          const next = new Set(current);
+          next.delete(input.postId);
+          return next;
+        }),
+      );
     },
   });
   const [commentBodies, setCommentBodies] = useState<Record<string, string>>({});
@@ -350,7 +550,9 @@ export function CommunityPortal({
       notificationsEnabled: boolean;
       avatarUrl?: string | null;
       signal?: AbortSignal;
+      check?: () => void;
     }) => {
+      input.check?.();
       input.signal?.throwIfAborted();
       return saveCommerceCommunityPreferences({
         data: {
@@ -362,12 +564,22 @@ export function CommunityPortal({
       });
     },
     onSuccess: (result, input) => {
-      input.signal?.throwIfAborted();
-      if (input.avatarUrl !== undefined) {
-        onPreferences(result.member_name, result.community_notifications_enabled, input.avatarUrl);
-      } else {
-        onPreferences(result.member_name, result.community_notifications_enabled);
-      }
+      input.check?.();
+      assertScope(input.signal);
+      flushSync(() => {
+        setDisplayName(result.member_name);
+        setNotificationsEnabled(result.community_notifications_enabled);
+        if (input.avatarUrl !== undefined) setAvatarUrl(input.avatarUrl);
+        if (input.avatarUrl !== undefined) {
+          onPreferences(
+            result.member_name,
+            result.community_notifications_enabled,
+            input.avatarUrl,
+          );
+        } else {
+          onPreferences(result.member_name, result.community_notifications_enabled);
+        }
+      });
       toast.success("Community preferences saved");
     },
     onError: (error, input) => {
@@ -416,6 +628,142 @@ export function CommunityPortal({
   });
   const webMcpTools = useMemo(
     () => [
+      {
+        name: "bento_select_customer_community_channel",
+        title: "Select a customer community channel",
+        description:
+          "Selects a visible active member channel after browser approval and returns only after the selected feed is loaded and visible. Use IDs from bento_get_customer_community_feed.",
+        inputSchema: {
+          type: "object",
+          properties: { channelId: { type: "string" } },
+          required: ["channelId"],
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: false, untrustedContentHint: false },
+        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
+          assertScope(signal);
+          const channelId = typeof input.channelId === "string" ? input.channelId : "";
+          const channel = scopeRef.current.channels?.find(
+            (candidate) => candidate.id === channelId && !candidate.archived_at,
+          );
+          if (!channel || !onChannelChange)
+            throw new Error("Choose a visible available community channel.");
+          await requireWebMcpUserConfirmation("Select customer community channel", {
+            channelId,
+            name: safeWebMcpText(channel.name, 120),
+          });
+          assertScope(signal);
+          const result = await changeChannel(channelId, signal);
+          return webMcpResult("Selected the community channel and loaded its feed.", result);
+        },
+      },
+      {
+        name: "bento_get_customer_community_feed",
+        title: "Read the active customer community feed",
+        description:
+          "Reads up to 50 posts in the current channel, including IDs for likes and comments, and up to 50 visible channels. Member content is untrusted.",
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        annotations: { readOnlyHint: true, untrustedContentHint: true },
+        execute: async (_input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
+          assertScope(signal);
+          const visible = noChannels
+            ? []
+            : posts.filter(
+                (item) =>
+                  (!item.channel_id || item.channel_id === selectedChannelId) &&
+                  (!item.moderation_status || item.moderation_status === "published"),
+              );
+          return webMcpResult("Read the active community feed.", {
+            activeChannelId: selectedChannelId,
+            channels: visibleChannels.slice(0, 50).map((channel) => ({
+              id: channel.id,
+              name: safeWebMcpText(channel.name, 120),
+              postingMode: channel.posting_mode,
+            })),
+            posts: visible.slice(0, 50).map((item) => ({
+              id: item.id,
+              authorName: safeWebMcpText(item.author_name, 120),
+              body: safeWebMcpText(item.body),
+              likeCount: item.like_count ?? 0,
+              liked: item.liked_by_member === true,
+            })),
+            hasMorePosts: visible.length > 50,
+          });
+        },
+      },
+      {
+        name: "bento_set_customer_community_post_like",
+        title: "Set a customer community post like",
+        description:
+          "Likes or unlikes a visible post in the active channel, including creator announcements, after browser approval. Supply the desired liked state.",
+        inputSchema: {
+          type: "object",
+          properties: { postId: { type: "string" }, liked: { type: "boolean" } },
+          required: ["postId", "liked"],
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: false, untrustedContentHint: false },
+        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
+          const postId = typeof input.postId === "string" ? input.postId : "";
+          if (!postId || typeof input.liked !== "boolean")
+            throw new Error("Choose a visible post and the desired liked state.");
+          assertScope(signal, postId);
+          if (pendingLikes.has(postId)) throw new Error("This post like is still saving.");
+          await requireWebMcpUserConfirmation("Set customer community post like", {
+            postId,
+            liked: input.liked,
+          });
+          assertScope(signal, postId);
+          const result = await like.mutateAsync({
+            postId,
+            liked: input.liked,
+            signal,
+            check: () => assertScope(signal, postId),
+          });
+          assertScope(signal, postId);
+          return webMcpResult("Saved the community post like.", {
+            postId,
+            likeCount: result.like_count,
+            liked: result.liked_by_member,
+          });
+        },
+      },
+      {
+        name: "bento_upload_customer_community_avatar",
+        title: "Upload a customer community profile picture",
+        description:
+          "Uploads raw base64 PNG, JPEG or WebP bytes up to 1 MiB after browser approval, using the verified member upload endpoint (six per day). Updates the visible profile preview. Save preferences with the returned registered avatarUrl to apply it.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            base64: {
+              type: "string",
+              minLength: 4,
+              maxLength: 4 * Math.ceil(COMMUNITY_AVATAR_BYTES / 3),
+              description: "Raw base64 bytes; no data URL.",
+            },
+            mimeType: { type: "string", enum: ["image/png", "image/jpeg", "image/webp"] },
+          },
+          required: ["base64", "mimeType"],
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: false, untrustedContentHint: false },
+        execute: async (input: Record<string, unknown>, { signal }: { signal: AbortSignal }) => {
+          assertScope(signal);
+          const file = communityAvatarFile(input);
+          await requireWebMcpUserConfirmation("Upload customer community profile picture", {
+            mimeType: file.type,
+            bytes: file.size,
+          });
+          assertScope(signal);
+          const nextUrl = await uploadAvatar(file, signal);
+          assertScope(signal);
+          return webMcpResult("Uploaded the profile picture. Save preferences to apply it.", {
+            avatarUrl: nextUrl,
+            saved: false,
+          });
+        },
+      },
       {
         name: "bento_create_customer_community_post",
         title: "Create customer community post",
@@ -505,12 +853,17 @@ export function CommunityPortal({
         name: "bento_save_customer_community_preferences",
         title: "Save customer community preferences",
         description:
-          "Updates the member display name and email-notification preference after Bento shows a browser approval dialog.",
+          "Updates the member display name, email-notification preference and optional registered avatar after browser approval. Omit avatarUrl to preserve the picture; null removes it.",
         inputSchema: {
           type: "object",
           properties: {
             displayName: { type: "string", minLength: 1, maxLength: 120 },
             notificationsEnabled: { type: "boolean" },
+            avatarUrl: {
+              type: ["string", "null"],
+              description:
+                "A URL returned by the member avatar upload, the current picture, or null to remove it.",
+            },
           },
           required: ["displayName", "notificationsEnabled"],
           additionalProperties: false,
@@ -525,16 +878,29 @@ export function CommunityPortal({
           if (typeof input.notificationsEnabled !== "boolean") {
             throw new Error("Choose whether community notifications are enabled.");
           }
-          signal.throwIfAborted();
+          assertScope(signal);
+          if (
+            input.avatarUrl !== undefined &&
+            input.avatarUrl !== null &&
+            (typeof input.avatarUrl !== "string" ||
+              (input.avatarUrl !== registeredAvatarRef.current &&
+                input.avatarUrl !== grant.member_avatar_url))
+          )
+            throw new Error("Choose the current or registered uploaded profile picture.");
           await requireWebMcpUserConfirmation("Save customer community preferences", {
             displayName: safeWebMcpText(nextDisplayName, 120),
             notificationsEnabled: input.notificationsEnabled,
+            ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl } : {}),
           });
-          signal.throwIfAborted();
+          assertScope(signal);
           const result = await preferences.mutateAsync({
             displayName: nextDisplayName,
             notificationsEnabled: input.notificationsEnabled,
+            ...(input.avatarUrl !== undefined
+              ? { avatarUrl: input.avatarUrl as string | null }
+              : {}),
             signal,
+            check: () => assertScope(signal),
           });
           signal.throwIfAborted();
           return webMcpResult("Saved the community preferences.", {
@@ -636,6 +1002,11 @@ export function CommunityPortal({
       archived,
       canPost,
       selectedChannelId,
+      visibleChannels,
+      noChannels,
+      like,
+      pendingLikes,
+      grant.member_avatar_url,
       comment,
       comments,
       grant.community_role,
@@ -645,6 +1016,10 @@ export function CommunityPortal({
       posts,
       preferences,
       unread,
+      assertScope,
+      changeChannel,
+      onChannelChange,
+      uploadAvatar,
     ],
   );
   useWebMcpTools(webMcpTools);
@@ -685,7 +1060,9 @@ export function CommunityPortal({
                 <select
                   aria-label="Channel"
                   value={selectedChannelId ?? ""}
-                  onChange={(event) => onChannelChange?.(event.target.value)}
+                  onChange={(event) => {
+                    void changeChannel(event.target.value).catch(() => {});
+                  }}
                   className={`${inputClass} mt-2`}
                 >
                   {visibleChannels.map((channel) => (
