@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   createBooking: vi.fn(),
   cancelBooking: vi.fn(),
   createPost: vi.fn(),
+  setLike: vi.fn(),
+  requestCode: vi.fn(),
+  verifyCode: vi.fn(),
   createComment: vi.fn(),
   savePreferences: vi.fn(),
   markNotificationsRead: vi.fn(),
@@ -23,10 +26,16 @@ vi.mock("@/lib/commerce.functions", () => ({
   createCommerceBooking: mocks.createBooking,
   cancelCommerceBooking: mocks.cancelBooking,
   createCommerceCommunityPost: mocks.createPost,
+  setCommerceCommunityPostLike: mocks.setLike,
   createCommerceCommunityComment: mocks.createComment,
   saveCommerceCommunityPreferences: mocks.savePreferences,
   markCommerceCommunityNotificationsRead: mocks.markNotificationsRead,
   moderateCommerceCommunityContent: mocks.moderateContent,
+}));
+
+vi.mock("@/lib/community-auth.functions", () => ({
+  requestCommunityEmailCode: mocks.requestCode,
+  verifyCommunityEmailCode: mocks.verifyCode,
 }));
 
 vi.mock("@/lib/booking.functions", () => ({
@@ -42,7 +51,9 @@ import {
   commerceAccessWebMcpTools,
   CommunityPortal,
   CoursePortal,
+  loadCommunityChannelForPortal,
 } from "./access.$token";
+import { CommunityEmailGate } from "@/components/community/CommunityEmailGate";
 import { useWebMcpTools } from "@/lib/webmcp";
 
 const ACCESS_TOKEN = "private-access-token-that-must-never-leak";
@@ -236,6 +247,107 @@ afterEach(() => {
 });
 
 describe("private customer access WebMCP", () => {
+  it("loads member channels through verified access and propagates errors or cancellation before applying a feed", async () => {
+    const channelId = "22222222-2222-4222-8222-222222222222";
+    const data = { ...accessData(), selectedCommunityChannelId: channelId };
+    mocks.getCommerceAccess.mockResolvedValue(data);
+    await expect(loadCommunityChannelForPortal(ACCESS_TOKEN, channelId)).resolves.toBe(data);
+    expect(mocks.getCommerceAccess).toHaveBeenCalledWith({
+      data: { token: ACCESS_TOKEN, channelId },
+    });
+    mocks.getCommerceAccess.mockRejectedValueOnce(new Error("This channel could not be loaded."));
+    await expect(loadCommunityChannelForPortal(ACCESS_TOKEN, channelId)).rejects.toThrow(
+      "could not be loaded",
+    );
+    mocks.getCommerceAccess.mockResolvedValueOnce({
+      ...data,
+      selectedCommunityChannelId: "another-channel",
+    });
+    await expect(loadCommunityChannelForPortal(ACCESS_TOKEN, channelId)).rejects.toThrow(
+      "unavailable",
+    );
+    const controller = new AbortController();
+    controller.abort();
+    mocks.getCommerceAccess.mockClear();
+    await expect(
+      loadCommunityChannelForPortal(ACCESS_TOKEN, channelId, controller.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.getCommerceAccess).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending shared channel load before its server response arrives", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.getCommerceAccess.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const controller = new AbortController();
+    const pending = loadCommunityChannelForPortal(
+      ACCESS_TOKEN,
+      "requested-channel",
+      controller.signal,
+    );
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    finish({ ...accessData(), selectedCommunityChannelId: "requested-channel" });
+  });
+
+  it("registers only gate tools before verification and aborts every registration on unmount", async () => {
+    mocks.requestCode.mockResolvedValue({ ok: true, challengeId: "private-challenge" });
+    const view = render(<CommunityEmailGate token={ACCESS_TOKEN} onVerified={vi.fn()} />);
+    await waitFor(() => expect(registerTool).toHaveBeenCalledTimes(2));
+    expect(registerTool.mock.calls.map(([tool]) => tool.name)).toEqual([
+      "bento_request_customer_community_email_code",
+      "bento_verify_customer_community_email_code",
+    ]);
+    const result = await act(() =>
+      execute(registeredTool("bento_request_customer_community_email_code"), {
+        email: "buyer@example.com",
+      }),
+    );
+    expect(JSON.stringify(result)).not.toMatch(/buyer@example|private-challenge|private-access/);
+    const signals = registerTool.mock.calls.map(([, options]) => options.signal as AbortSignal);
+    view.unmount();
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("registers member parity tools with lifecycle cleanup and works without browser WebMCP support", async () => {
+    const data = accessData();
+    const component = (
+      <CommunityPortal
+        product={data.product}
+        posts={data.posts}
+        comments={data.comments}
+        notifications={data.communityNotifications}
+        grant={data.grant}
+        token={ACCESS_TOKEN}
+        onPost={vi.fn()}
+        onComment={vi.fn()}
+        onPreferences={vi.fn()}
+        onNotificationsRead={vi.fn()}
+        onModerated={vi.fn()}
+        onLiked={vi.fn()}
+      />
+    );
+    const view = render(component, { wrapper: Wrapper });
+    await waitFor(() =>
+      expect(registeredTool("bento_upload_customer_community_avatar")).toBeTruthy(),
+    );
+    expect(registeredTool("bento_get_customer_community_feed")).toBeTruthy();
+    expect(registeredTool("bento_set_customer_community_post_like")).toBeTruthy();
+    expect(registerTool.mock.calls.some(([tool]) => tool.name.includes("email_code"))).toBe(false);
+    const signals = registerTool.mock.calls.map(([, options]) => options.signal as AbortSignal);
+    view.unmount();
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    registerTool.mockClear();
+    delete (document as Document & { modelContext?: unknown }).modelContext;
+    render(component, { wrapper: Wrapper });
+    expect(screen.getByText("Member feed")).toBeVisible();
+    expect(registerTool).not.toHaveBeenCalled();
+  });
+
   it("discovers a bounded portal reader and strips tokens, emails, and private URLs", async () => {
     const data = accessData();
     render(<ToolHarness tools={commerceAccessWebMcpTools(data, NOW) as unknown as WebMcpTool[]} />);
@@ -453,6 +565,8 @@ describe("private customer access WebMCP", () => {
     );
     const communityActions: Array<[string, Record<string, unknown>]> = [
       ["bento_create_customer_community_post", { body: "Hello" }],
+      ["bento_set_customer_community_post_like", { postId: POST_ID, liked: true }],
+      ["bento_upload_customer_community_avatar", { base64: "aW1hZ2U=", mimeType: "image/png" }],
       ["bento_create_customer_community_comment", { postId: POST_ID, body: "Reply" }],
       [
         "bento_save_customer_community_preferences",

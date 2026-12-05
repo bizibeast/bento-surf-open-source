@@ -2,11 +2,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { getPlan } from "./plan.server";
+import { requireCreatorStorePaymentSetup } from "./payment-connection-policy.server";
+import { verifyCommerceProductAssets } from "./commerce-assets.server";
 
 vi.mock("./request-security.server", () => ({ enforceRequestRateLimit: vi.fn() }));
 vi.mock("./plan.server", () => ({
   getPlan: vi.fn().mockResolvedValue("store"),
   requirePlanEntitlement: vi.fn(),
+}));
+vi.mock("./commerce-assets.server", () => ({ verifyCommerceProductAssets: vi.fn() }));
+vi.mock("./commerce.functions", async (original) => ({
+  ...(await original<any>()),
+  uniqueProductSlug: vi.fn().mockResolvedValue("guide"),
+  uniquePublicProductSlug: vi.fn().mockResolvedValue("guide"),
+  validateCommerceProductPublication: vi.fn(),
 }));
 vi.mock("./payment-connection-policy.server", () => ({
   requireCreatorStorePaymentSetup: vi.fn(),
@@ -35,6 +44,7 @@ const context: CreatorMcpContext = {
 };
 
 describe("MCP owned-page behavior", () => {
+  beforeEach(() => vi.mocked(getPlan).mockReset().mockResolvedValue("store"));
   function clientFor(pageRows: any[] = []) {
     const rows: Record<string, any[]> = {
       pages: pageRows,
@@ -44,6 +54,7 @@ describe("MCP owned-page behavior", () => {
         {
           id: context.userId,
           username: "owner",
+          commerce_default_currency: "usd",
           calendar_page_enabled: false,
           calendar_page_name: "Calendar",
         },
@@ -287,6 +298,54 @@ describe("MCP owned-page behavior", () => {
     expect(test.rows.pages[0].is_visible).toBe(true);
     await updateCreatorProfile(test.ctx, { store_page_enabled: false });
     expect(test.rows.pages[0].is_visible).toBe(false);
+  });
+
+  it("manages app navigation through the shared entitlement gate and preserves owned page identity", async () => {
+    const own = {
+      ...systemRow(),
+      system: "store",
+      slug: "__system_store",
+      name: "My shop",
+      is_visible: false,
+    };
+    const foreign = {
+      ...own,
+      id: "99999999-9999-4999-8999-999999999999",
+      user_id: "another-creator",
+      is_visible: true,
+    };
+    const test = clientFor([foreign, own]);
+    vi.mocked(getPlan).mockResolvedValueOnce("free");
+    await expect(
+      mutatePage(test.ctx, { action: "set_app_visibility", system: "store", visible: true }),
+    ).rejects.toThrow(/Upgrade/);
+    expect(own.is_visible).toBe(false);
+    vi.mocked(getPlan).mockResolvedValueOnce("store");
+    await expect(
+      mutatePage(test.ctx, { action: "set_app_visibility", system: "store", visible: true }),
+    ).resolves.toMatchObject({
+      id: own.id,
+      slug: own.slug,
+      name: "My shop",
+      is_visible: true,
+      visibility_source: "manual",
+    });
+    vi.mocked(getPlan).mockResolvedValue("free");
+    await mutatePage(test.ctx, { action: "set_app_visibility", system: "store", visible: false });
+    expect(test.rows.pages).toHaveLength(2);
+    expect(own).toMatchObject({ id: systemRow().id, slug: "__system_store", is_visible: false });
+    expect(foreign.is_visible).toBe(true);
+  });
+
+  it("uses the shared app-page URL conflict check before showing Community", async () => {
+    const test = clientFor([
+      { id: "existing", user_id: context.userId, system: null, slug: "community" },
+    ]);
+    vi.mocked(getPlan).mockResolvedValueOnce("store");
+    await expect(
+      mutatePage(test.ctx, { action: "set_app_visibility", system: "community", visible: true }),
+    ).rejects.toThrow(/Rename your existing/);
+    expect(test.rows.pages).toHaveLength(1);
   });
 
   it("uses hosted-only counts in the MCP profile workspace", async () => {
@@ -633,5 +692,259 @@ describe("Bento MCP creator-operation validation", () => {
         },
       }),
     ).rejects.toThrow("valid timezone");
+  });
+});
+
+describe("MCP commerce executor parity", () => {
+  const productId = "77777777-7777-4777-8777-777777777777";
+  function productRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: productId,
+      creator_id: context.userId,
+      kind: "course",
+      title: "Complete course",
+      subtitle: "Keep this subtitle",
+      description: "Keep the long description",
+      cover_url: "https://example.com/cover.png",
+      pricing_type: "free",
+      price_amount: 0,
+      currency: "eur",
+      billing_interval: null,
+      cta_label: "Enroll",
+      inventory_limit: 17,
+      noindex: true,
+      status: "draft",
+      settings: {
+        calendarVisibility: "unlisted",
+        files: [{ id: "asset", key: "private/course-file" }],
+        lessons: [{ id: "lesson", title: "Welcome", url: "https://example.com/lesson" }],
+        buyerQuestions: ["What are your goals?"],
+        thankYou: "Original thanks",
+      },
+      ...overrides,
+    };
+  }
+  function database(products: any[] = [], currency = "usd") {
+    const rows: Record<string, any[]> = {
+      profiles: [
+        { id: context.userId, username: "owner", commerce_default_currency: currency },
+        { id: "foreign", username: "another", commerce_default_currency: "gbp" },
+      ],
+      commerce_products: products,
+      blocks: [],
+      pages: [],
+    };
+    const calls: any[] = [];
+    const from = (table: string) => {
+      const call: any = { table, filters: [], action: "select" };
+      calls.push(call);
+      const result = () => {
+        let selected = (rows[table] || []).filter((r) =>
+          call.filters.every(([key, value]: any) => r[key] === value),
+        );
+        if (call.action === "insert") {
+          selected = [{ id: productId, ...call.value }];
+          rows[table].push(selected[0]);
+        }
+        if (call.action === "update") selected.forEach((r) => Object.assign(r, call.value));
+        if (call.action === "delete")
+          rows[table] = rows[table].filter((r) => !selected.includes(r));
+        return {
+          data: call.single
+            ? selected[0]
+              ? { ...selected[0] }
+              : null
+            : selected.map((r) => ({ ...r })),
+          error: null,
+        };
+      };
+      const q: any = {
+        select: (columns: string) => {
+          call.columns = columns;
+          return q;
+        },
+        eq: (key: string, value: unknown) => {
+          call.filters.push([key, value]);
+          return q;
+        },
+        is: (key: string, value: unknown) => {
+          call.filters.push([key, value]);
+          return q;
+        },
+        update: (value: unknown) => {
+          call.action = "update";
+          call.value = value;
+          return q;
+        },
+        insert: (value: unknown) => {
+          call.action = "insert";
+          call.value = value;
+          return q;
+        },
+        delete: () => {
+          call.action = "delete";
+          return q;
+        },
+        order: () => q,
+        limit: () => q,
+        single: async () => {
+          call.single = true;
+          return result();
+        },
+        maybeSingle: async () => {
+          call.single = true;
+          return result();
+        },
+        then: (resolve: any) => Promise.resolve(result()).then(resolve),
+      };
+      return q;
+    };
+    return { rows, calls, ctx: { ...context, supabase: { from } as never } };
+  }
+  const draft = (overrides: Record<string, unknown> = {}) => ({
+    kind: "digital_product",
+    title: "Guide",
+    pricing_type: "free",
+    price_amount: 0,
+    cta_label: "Download",
+    ...overrides,
+  });
+  beforeEach(() => {
+    vi.mocked(getPlan).mockReset().mockResolvedValue("store");
+    vi.mocked(requireCreatorStorePaymentSetup)
+      .mockReset()
+      .mockRejectedValue(new Error("Connect a payment provider"));
+    vi.mocked(verifyCommerceProductAssets).mockClear();
+  });
+
+  it.each([{ title: "Renamed course" }, { settings: { thankYou: "New thanks" } }])(
+    "preserves omitted product data for executor patch %j",
+    async (patch) => {
+      const current = productRow();
+      const expected = structuredClone(current);
+      const test = database([current]);
+      const updated = await mutateProduct(test.ctx, {
+        action: "update",
+        id: productId,
+        product: patch,
+      });
+      expect(updated).toMatchObject({
+        currency: "eur",
+        subtitle: expected.subtitle,
+        description: expected.description,
+        cover_url: expected.cover_url,
+        inventory_limit: 17,
+        noindex: true,
+        settings: {
+          calendarVisibility: "unlisted",
+          files: expected.settings.files,
+          lessons: expected.settings.lessons,
+          buyerQuestions: expected.settings.buyerQuestions,
+        },
+      });
+      expect(updated).toMatchObject(patch);
+      expect(verifyCommerceProductAssets).toHaveBeenCalledWith(
+        context.userId,
+        "course",
+        expect.objectContaining({ lessons: expected.settings.lessons }),
+      );
+      expect(requireCreatorStorePaymentSetup).not.toHaveBeenCalled();
+      expect(
+        test.calls.find((c) => c.action === "update" && c.table === "commerce_products").filters,
+      ).toEqual([
+        ["id", productId],
+        ["creator_id", context.userId],
+      ]);
+    },
+  );
+
+  it.each([
+    { currency: undefined, expected: "inr" },
+    { currency: "cad", expected: "cad" },
+  ])("uses account currency with explicit override $currency", async ({ currency, expected }) => {
+    const test = database([], "inr");
+    const result = await mutateProduct(test.ctx, {
+      action: "create",
+      product: draft(currency ? { currency } : {}),
+      addToBento: false,
+    });
+    expect(result.product.currency).toBe(expected);
+    expect(result.product.status).toBe("published");
+    expect(requireCreatorStorePaymentSetup).not.toHaveBeenCalled();
+    const currencyReads = test.calls.filter(
+      (c) => c.table === "profiles" && c.columns === "commerce_default_currency",
+    );
+    expect(currencyReads).toHaveLength(currency ? 0 : 1);
+    for (const read of currencyReads) expect(read.filters).toEqual([["id", context.userId]]);
+  });
+
+  it("creates a free product and its Bento block without payment setup", async () => {
+    const test = database();
+    const result = await mutateProduct(test.ctx, {
+      action: "create",
+      product: draft(),
+      addToBento: true,
+    });
+    expect(result.product).toMatchObject({
+      currency: "usd",
+      pricing_type: "free",
+      status: "published",
+    });
+    expect(result.block).toMatchObject({ type: "commerce", user_id: context.userId });
+    expect(requireCreatorStorePaymentSetup).not.toHaveBeenCalled();
+  });
+
+  it("adds a free product to the owned Bento page without payment setup", async () => {
+    const test = database([productRow()]);
+    await expect(
+      mutateProduct(test.ctx, { action: "add_to_page", productId }),
+    ).resolves.toMatchObject({ type: "commerce", user_id: context.userId });
+    expect(test.rows.blocks).toHaveLength(1);
+    expect(requireCreatorStorePaymentSetup).not.toHaveBeenCalled();
+  });
+
+  it.each(["create", "add_to_page"])("still requires payment setup for paid %s", async (action) => {
+    const test = database([productRow({ pricing_type: "one_time", price_amount: 500 })]);
+    await expect(
+      mutateProduct(
+        test.ctx,
+        action === "create"
+          ? {
+              action,
+              product: draft({ pricing_type: "one_time", price_amount: 500, currency: "usd" }),
+              addToBento: false,
+            }
+          : { action, productId },
+      ),
+    ).rejects.toThrow(/Connect a payment provider/);
+    expect(requireCreatorStorePaymentSetup).toHaveBeenCalledWith(context.userId);
+    expect(test.rows.blocks).toHaveLength(0);
+    expect(test.calls.some((c) => c.action === "insert")).toBe(false);
+  });
+
+  it("saves default currency only on the authenticated creator profile", async () => {
+    const test = database();
+    await expect(
+      mutateProduct(test.ctx, {
+        action: "set_default_currency",
+        currency: "eur",
+        userId: "foreign",
+      }),
+    ).resolves.toEqual({ currency: "eur" });
+    expect(test.rows.profiles[0].commerce_default_currency).toBe("eur");
+    expect(test.rows.profiles[1].commerce_default_currency).toBe("gbp");
+    expect(test.calls.find((c) => c.action === "update").filters).toEqual([["id", context.userId]]);
+    await expect(
+      mutateProduct(test.ctx, { action: "set_default_currency", currency: "xxx" }),
+    ).rejects.toThrow();
+    expect(test.rows.profiles[0].commerce_default_currency).toBe("eur");
+  });
+
+  it("rejects a product partial update belonging to another creator before writes", async () => {
+    const test = database([productRow({ creator_id: "foreign" })]);
+    await expect(
+      mutateProduct(test.ctx, { action: "update", id: productId, product: { title: "Stolen" } }),
+    ).rejects.toThrow(/Product not found/);
+    expect(test.calls.some((c) => c.action === "update")).toBe(false);
   });
 });

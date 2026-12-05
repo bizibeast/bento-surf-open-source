@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { CommunityIdentity } from "@/components/community/CommunityIdentity";
@@ -344,6 +345,38 @@ const needsCommunityVerification = (
 ): value is CommunityVerificationRequired =>
   Boolean(value && "requiresCommunityVerification" in value);
 
+// Route tests exercise this shared channel loader without mounting a router.
+// eslint-disable-next-line react-refresh/only-export-components
+export async function loadCommunityChannelForPortal(
+  token: string,
+  channelId: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  let rejectAbort: () => void = () => {};
+  const canceled = new Promise<never>((_resolve, reject) => {
+    rejectAbort = () => reject(new DOMException("Channel selection was canceled.", "AbortError"));
+    signal?.addEventListener("abort", rejectAbort, { once: true });
+  });
+  let result: CommerceAccessLoad;
+  try {
+    result = (await Promise.race([
+      getCommerceAccess({ data: { token, channelId } }),
+      canceled,
+    ])) as CommerceAccessLoad;
+    signal?.throwIfAborted();
+  } finally {
+    signal?.removeEventListener("abort", rejectAbort);
+  }
+  if (
+    result &&
+    !needsCommunityVerification(result) &&
+    result.selectedCommunityChannelId !== channelId
+  )
+    throw new Error("The requested community channel is unavailable.");
+  return result;
+}
+
 function CommerceAccessPage() {
   const initial = Route.useLoaderData() as CommerceAccessLoad;
   const { token } = Route.useParams();
@@ -360,6 +393,12 @@ function CommerceAccessSession({ token, initial }: { token: string; initial: Com
   const [channelLoading, setChannelLoading] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
   const channelRequest = useRef(0);
+  useEffect(
+    () => () => {
+      channelRequest.current += 1;
+    },
+    [],
+  );
   const now = useLiveNow(data?.serverNow || "1970-01-01T00:00:00.000Z");
   const acceptAccess = (result: CommerceAccessLoad) => {
     if (needsCommunityVerification(result)) {
@@ -370,20 +409,27 @@ function CommerceAccessSession({ token, initial }: { token: string; initial: Com
       setVerificationRequired(false);
     }
   };
-  const loadChannel = async (channelId: string) => {
+  const loadChannel = async (channelId: string, options?: { signal?: AbortSignal }) => {
+    options?.signal?.throwIfAborted();
     const request = ++channelRequest.current;
     setChannelLoading(true);
     setChannelError(null);
     try {
-      const result = await getCommerceAccess({ data: { token, channelId } });
-      if (request === channelRequest.current) acceptAccess(result as CommerceAccessLoad);
+      const result = await loadCommunityChannelForPortal(token, channelId, options?.signal);
+      options?.signal?.throwIfAborted();
+      if (request !== channelRequest.current)
+        throw new Error("The community channel selection changed.");
+      flushSync(() => acceptAccess(result));
     } catch (error) {
-      if (request === channelRequest.current)
-        setChannelError(
-          error instanceof Error ? error.message : "This channel could not be loaded.",
+      if (request === channelRequest.current && !options?.signal?.aborted)
+        flushSync(() =>
+          setChannelError(
+            error instanceof Error ? error.message : "This channel could not be loaded.",
+          ),
         );
+      throw error;
     } finally {
-      if (request === channelRequest.current) setChannelLoading(false);
+      if (request === channelRequest.current) flushSync(() => setChannelLoading(false));
     }
   };
   const webMcpTools = useMemo(
@@ -583,7 +629,7 @@ function CommerceAccessSession({ token, initial }: { token: string; initial: Com
                 product={product}
                 channels={data.communityChannels}
                 activeChannelId={data.selectedCommunityChannelId}
-                onChannelChange={(id) => void loadChannel(id)}
+                onChannelChange={loadChannel}
                 posts={data.posts || []}
                 comments={data.comments || []}
                 notifications={data.communityNotifications || []}

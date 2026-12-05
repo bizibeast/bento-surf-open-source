@@ -1,3 +1,11 @@
+import { z } from "zod";
+import { mcpProductMutationSchema } from "./mcp-product-contract";
+import {
+  communityMutationInputSchema,
+  communityWorkspaceInputSchema,
+} from "./mcp-community-contract";
+import { newsletterMutationInputSchema } from "./mcp-newsletter-contract";
+import { APP_PAGE_SYSTEMS } from "./page-systems";
 import { MCP_WORKSPACE_COLLECTIONS, WORKSPACE_DATA_DESCRIPTION } from "./mcp-workspace-data";
 import { WEBMCP_INLINE_BASE64_CHARS, webMcpUploadInputSchema } from "./webmcp-media";
 import {
@@ -7,7 +15,6 @@ import {
   type BentoWebMcpWriteOperation,
 } from "./webmcp.functions";
 import { requireWebMcpUserConfirmation, webMcpResult, type WebMcpTool } from "./webmcp";
-import { COMMERCE_PRODUCT_KINDS } from "./commerce";
 import { INSTAGRAM_DM_TRIGGER_TYPES } from "./instagram-auto-dm";
 import { FACEBOOK_DM_TRIGGER_TYPES } from "./facebook-auto-dm";
 import { TWITTER_DM_TRIGGER_TYPES } from "./twitter-auto-dm";
@@ -116,7 +123,7 @@ function readTool(
   title: string,
   description: string,
   operation: BentoWebMcpReadOperation,
-  inputSchema = objectSchema(),
+  inputSchema: Record<string, unknown> = objectSchema(),
 ): WebMcpTool {
   return {
     name,
@@ -169,6 +176,26 @@ function writeTool(
   };
 }
 
+function contractWriteTool(
+  name: string,
+  title: string,
+  description: string,
+  operation: BentoWebMcpWriteOperation,
+  contract: z.ZodType,
+  refresh: () => Promise<void>,
+): WebMcpTool {
+  const tool = writeTool(name, title, description, operation, {}, [], refresh);
+  return {
+    ...tool,
+    inputSchema: { type: "object", ...z.toJSONSchema(contract, { io: "input" }) },
+    async execute(input, options) {
+      options.signal.throwIfAborted();
+      contract.parse(input);
+      return tool.execute(input, options);
+    },
+  };
+}
+
 export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): WebMcpTool[] {
   const platform = string("Social platform.", {
     enum: ["instagram", "facebook", "twitter", "linkedin", "tiktok", "youtube", "threads"],
@@ -176,47 +203,6 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
   const autoDmPlatform = string("Auto-DM platform.", {
     enum: ["instagram", "facebook", "twitter"],
   });
-  const product = objectSchema(
-    {
-      kind: string("Product kind.", {
-        enum: COMMERCE_PRODUCT_KINDS.filter((kind) => kind !== "newsletter"),
-      }),
-      title: string("Product title.", { minLength: 1, maxLength: 120 }),
-      subtitle: string("Product subtitle.", { maxLength: 180 }),
-      description: string("Product description.", { maxLength: 20_000 }),
-      cover_url: nullableString("Optional public cover URL.", { maxLength: 2_048 }),
-      pricing_type: string("Pricing type.", {
-        enum: ["free", "one_time", "subscription"],
-      }),
-      price_amount: number("Price in minor units.", {
-        minimum: 0,
-        maximum: 100_000_000,
-        multipleOf: 1,
-      }),
-      currency: string("Three-letter lowercase currency code.", {
-        pattern: "^[a-z]{3}$",
-      }),
-      billing_interval: nullableString("Subscription billing interval.", {
-        enum: ["day", "week", "month", "year", null],
-      }),
-      cta_label: string("Product call-to-action label.", {
-        minLength: 1,
-        maxLength: 40,
-      }),
-      settings: {
-        type: "object",
-        description: "Kind-specific product settings.",
-        additionalProperties: true,
-      },
-      inventory_limit: nullableNumber("Optional inventory limit.", {
-        minimum: 1,
-        maximum: 1_000_000,
-        multipleOf: 1,
-      }),
-      noindex: boolean("Whether search engines should avoid indexing this product."),
-    },
-    ["kind", "title", "pricing_type", "price_amount", "cta_label"],
-  );
   const weeklyRule = objectSchema(
     {
       day: number("Weekday from Sunday (0) through Saturday (6).", {
@@ -678,11 +664,18 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
     readTool(
       "get_store_workspace",
       "Store workspace",
-      "Loads products, orders, leads, contacts, discounts, order bumps, publications, Posts, audience lists, and campaigns.",
+      "Loads products with editable settings (16 KiB each), orders, leads, contacts, discounts, order bumps, publications, Posts, audience lists, and campaigns. If settingsComplete is false, use get_product before editing; preserve settings if the detail is also incomplete.",
       "get_store_workspace",
       objectSchema({
         publicationId: id("Optional owned publication ID to scope Newsletter data."),
       }),
+    ),
+    readTool(
+      "get_product",
+      "Read owned product details",
+      "Reads one authenticated creator-owned product, its full editable settings up to 256 KiB and up to 200 course lessons. Returns explicit completeness flags when credentials are redacted or size limits prevent a full read. Never replace settings or lessons if their completeness flag is false; use the dashboard to preserve hidden content.",
+      "get_product",
+      objectSchema({ productId: id("Owned product ID.") }, ["productId"]),
     ),
     readTool(
       "get_calendar_workspace",
@@ -693,9 +686,9 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
     readTool(
       "get_community_workspace",
       "Community workspace",
-      "Loads communities, members, posts, and comments.",
+      "Loads owned communities, branding, member summaries, channels, current channel posts and comments, like counts and member counts. Use channelId to scope the visible feed.",
       "get_community_workspace",
-      objectSchema({ productId: id("Optional community product ID.") }),
+      z.toJSONSchema(communityWorkspaceInputSchema.strict(), { io: "input" }),
     ),
     readTool(
       "get_profile_workspace",
@@ -1078,13 +1071,17 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
     writeTool(
       "manage_page",
       "Manage Bento page",
-      "Creates, renames, or deletes a secondary Bento page.",
+      "Creates, renames, or deletes a secondary Bento page, or changes a built-in app page visibility subject to plan entitlement.",
       "manage_page",
       {
-        action: string("Page action.", { enum: ["create", "rename", "delete"] }),
+        action: string("Page action.", {
+          enum: ["create", "rename", "delete", "set_app_visibility"],
+        }),
         id: id("Page ID for rename or delete."),
         name: string("Page name for create or rename."),
         url: nullableString("Optional external page URL."),
+        system: string("Built-in app page.", { enum: [...APP_PAGE_SYSTEMS] }),
+        visible: boolean("Whether the built-in app is visible on the public page."),
       },
       ["action"],
       refresh,
@@ -1092,6 +1089,7 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
         create: { required: ["name"], optional: ["url"] },
         rename: ["id", "name"],
         delete: ["id"],
+        set_app_visibility: ["system", "visible"],
       }),
     ),
     writeTool(
@@ -1161,31 +1159,21 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
         delete: ["id"],
       }),
     ),
-    writeTool(
+    contractWriteTool(
       "manage_product",
       "Manage Bento product",
-      "Creates, updates, publishes, archives, deletes, or adds a product, session, course, webinar, community, or lead form to a page.",
+      "Creates complete products, applies partial product edits, manages publication and page placement, or sets the default commerce currency. Omitted currency on create uses the profile default. Read get_product before replacing settings; preserve settings when settingsComplete is false.",
       "manage_product",
-      {
-        action: string("Product action.", {
-          enum: ["create", "update", "set_status", "delete", "add_to_page"],
-        }),
-        id: id("Product ID for update or status changes."),
-        productId: id("Product ID for delete or add-to-page."),
-        pageId: nullableId("Optional destination page ID."),
-        product,
-        addToBento: boolean("Whether a newly created product is added to the Bento page."),
-        status: string("Publication status.", { enum: ["published", "archived"] }),
-      },
-      ["action"],
+      mcpProductMutationSchema,
       refresh,
-      discriminatedVariants("action", {
-        create: { required: ["product"], optional: ["addToBento", "pageId"] },
-        update: ["id", "product"],
-        set_status: ["id", "status"],
-        add_to_page: { required: ["productId"], optional: ["pageId"] },
-        delete: ["productId"],
-      }),
+    ),
+    contractWriteTool(
+      "manage_newsletter",
+      "Manage newsletter publication",
+      "Creates or updates a Newsletter publication, selects its default, archives it after name confirmation, or saves its paid offer. Publication visibility and paid offers affect the public site. This tool does not send newsletter issues.",
+      "manage_newsletter",
+      newsletterMutationInputSchema,
+      refresh,
     ),
     writeTool(
       "manage_discount_code",
@@ -1367,84 +1355,13 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
         disconnect_connection: ["type", "id"],
       }),
     ),
-    writeTool(
+    contractWriteTool(
       "manage_community",
       "Manage Community",
-      "Manages members, posts, comments, moderation, settings, and community deletion.",
+      "Manages community members, channel-aware posts and comments, moderation, channels, branding, settings and deletion. Channel edits use the current expectedUpdatedAt from get_community_workspace. Member invitations can send email.",
       "manage_community",
-      {
-        action: string("Community action.", {
-          enum: [
-            "invite_member",
-            "set_member_status",
-            "update_member",
-            "create_post",
-            "pin_post",
-            "delete_post",
-            "create_comment",
-            "moderate",
-            "update_settings",
-            "delete_community",
-          ],
-        }),
-        productId: id("Community product ID."),
-        grantId: id("Member grant ID."),
-        postId: id("Post ID."),
-        contentId: id("Post or comment ID to moderate."),
-        email: string("Invitee email.", { format: "email", maxLength: 254 }),
-        name: string("Member name.", { maxLength: 120 }),
-        role: string("Community role.", { enum: ["member", "moderator"] }),
-        notificationsEnabled: boolean("Whether the member receives community notifications."),
-        body: string("Post or comment body.", { minLength: 1, maxLength: 10_000 }),
-        pinned: boolean("Pinned state."),
-        resources: {
-          ...array(
-            "Post resources.",
-            objectSchema(
-              {
-                label: string("Resource label.", { maxLength: 80 }),
-                url: string("Resource URL.", { maxLength: 2_000 }),
-              },
-              ["label", "url"],
-            ),
-          ),
-          maxItems: 5,
-        },
-        kind: string("Moderation target type.", { enum: ["post", "comment"] }),
-        status: string("Member or moderation status.", {
-          enum: ["active", "revoked", "published", "hidden", "removed"],
-        }),
-        reason: string("Optional moderation reason.", { maxLength: 500 }),
-        welcomeMessage: string("Community welcome message.", {
-          minLength: 1,
-          maxLength: 2_000,
-        }),
-        rules: string("Community rules.", { maxLength: 5_000 }),
-        allowMemberPosts: boolean("Whether members can create posts."),
-      },
-      ["action"],
+      communityMutationInputSchema,
       refresh,
-      discriminatedVariants("action", {
-        invite_member: {
-          required: ["productId", "email"],
-          optional: ["name", "role", "notificationsEnabled"],
-        },
-        set_member_status: ["grantId", "status"],
-        update_member: ["grantId", "role", "notificationsEnabled"],
-        create_post: { required: ["productId", "body"], optional: ["pinned", "resources"] },
-        pin_post: ["productId", "postId", "pinned"],
-        delete_post: ["productId", "postId"],
-        create_comment: {
-          required: ["productId", "postId", "body"],
-          properties: { body: { maxLength: 3_000 } },
-        },
-        moderate: {
-          required: ["productId", "contentId", "kind", "status"],
-          optional: ["reason"],
-        },
-        update_settings: ["productId", "welcomeMessage", "rules", "allowMemberPosts"],
-        delete_community: ["productId"],
-      }),
     ),
     writeTool(
       "update_profile",

@@ -1,5 +1,49 @@
-import { describe, expect, it } from "vitest";
-import { parseBentoWebMcpReadInput, sanitizeBentoWebMcpReadResult } from "./webmcp.functions";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  parseBentoWebMcpReadInput,
+  sanitizeBentoWebMcpReadResult,
+  runBentoWebMcpRead,
+  runBentoWebMcpWrite,
+} from "./webmcp.functions";
+
+const parity = vi.hoisted(() => ({
+  from: vi.fn(),
+  middleware: vi.fn(),
+  operations: {
+    mutateNewsletter: vi.fn(),
+    mutateProduct: vi.fn(),
+    mutatePage: vi.fn(),
+    mutateCommunity: vi.fn(),
+    getCommunityWorkspace: vi.fn(),
+  },
+}));
+vi.mock("./mcp.server", () => ({ defaultBentoMcpOperations: parity.operations }));
+vi.mock("@/integrations/supabase/auth-middleware", () => ({
+  requireSupabaseAuth: { authenticated: true },
+}));
+vi.mock("@tanstack/react-start", () => ({
+  createServerFn: () => {
+    let validate = (input: unknown) => input;
+    const builder = {
+      middleware: (middleware: unknown) => {
+        parity.middleware(middleware);
+        return builder;
+      },
+      validator: (validator: typeof validate) => {
+        validate = validator;
+        return builder;
+      },
+      handler: (handler: (input: unknown) => unknown) => (input: { data: unknown }) =>
+        Promise.resolve().then(() =>
+          handler({
+            data: validate(input.data),
+            context: { userId: "authenticated-owner", supabase: { from: parity.from } },
+          }),
+        ),
+    };
+    return builder;
+  },
+}));
 
 describe("WebMCP read input validation", () => {
   it.each([
@@ -371,4 +415,233 @@ describe("WebMCP read result projection", () => {
     });
     expect(JSON.stringify(result)).not.toMatch(/providerToken|metadata/);
   });
+});
+
+describe("creator browser parity read/write wiring", () => {
+  beforeEach(() => {
+    Object.values(parity.operations).forEach((operation) => operation.mockReset());
+    parity.from.mockReset();
+  });
+  const write = (
+    operation: "manage_product" | "manage_page" | "manage_newsletter" | "manage_community",
+    input: Record<string, unknown>,
+  ) => runBentoWebMcpWrite({ data: { operation, input, confirmed: true } });
+  it("forwards publication lifecycle and partial product patches with trusted ownership context", async () => {
+    const publicationId = "11111111-1111-4111-8111-111111111111";
+    await write("manage_newsletter", { action: "set_default", publicationId });
+    expect(parity.operations.mutateNewsletter).toHaveBeenCalledWith(
+      { userId: "authenticated-owner", supabase: expect.any(Object) },
+      { action: "set_default", publicationId },
+    );
+    await write("manage_product", {
+      action: "update",
+      id: publicationId,
+      product: { title: "Renamed" },
+    });
+    expect(parity.operations.mutateProduct).toHaveBeenCalledWith(expect.anything(), {
+      action: "update",
+      id: publicationId,
+      product: { title: "Renamed" },
+    });
+    await write("manage_page", {
+      action: "set_app_visibility",
+      system: "community",
+      visible: false,
+    });
+    expect(parity.operations.mutatePage).toHaveBeenCalledWith(expect.anything(), {
+      action: "set_app_visibility",
+      system: "community",
+      visible: false,
+    });
+    expect(parity.middleware).toHaveBeenCalledWith([{ authenticated: true }]);
+  });
+  it("forwards a validated channel filter and projects safe channel, branding and like data", async () => {
+    const productId = "11111111-1111-4111-8111-111111111111";
+    const channelId = "22222222-2222-4222-8222-222222222222";
+    parity.operations.getCommunityWorkspace.mockResolvedValue({
+      selected: {
+        id: productId,
+        settings: { communityAvatarUrl: "/cdn/community.png", communityCoverUrl: "/cdn/cover.png" },
+      },
+      selectedChannelId: channelId,
+      channels: [
+        { id: channelId, name: "General", posting_mode: "members", creator_id: "private-owner" },
+      ],
+      posts: [
+        {
+          id: "post",
+          channel_id: channelId,
+          like_count: 3,
+          member_avatar_upload_key: "never-output",
+        },
+      ],
+      members: [
+        {
+          id: "grant",
+          member_avatar_url: "/cdn/member.png",
+          token_hash: "never-output",
+          member_avatar_upload_key: "never-output",
+        },
+      ],
+      stats: { members: 4, activeMembers: 3 },
+    });
+    const result = await runBentoWebMcpRead({
+      data: { operation: "get_community_workspace", input: { productId, channelId } },
+    });
+    expect(parity.operations.getCommunityWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "authenticated-owner" }),
+      productId,
+      channelId,
+    );
+    expect(result).toMatchObject({
+      selectedChannelId: channelId,
+      channels: [{ id: channelId }],
+      posts: [{ channel_id: channelId, like_count: 3 }],
+      stats: { members: 4 },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/never-output|private-owner/);
+  });
+  it("preserves editable product settings and marks oversized settings instead of silently truncating", () => {
+    const result = sanitizeBentoWebMcpReadResult("get_store_workspace", {
+      products: [
+        {
+          id: "product",
+          settings: {
+            lessons: [{ id: "lesson", title: "Intro" }],
+            buyerQuestions: ["What do you need?"],
+            api_key: "secret-key",
+          },
+        },
+        { id: "big", settings: { lessons: [{ body: "x".repeat(300_000) }] } },
+      ],
+    }) as { products: Array<Record<string, unknown>> };
+    expect(result.products[0].settings).toEqual({
+      lessons: [{ id: "lesson", title: "Intro" }],
+      buyerQuestions: ["What do you need?"],
+    });
+    expect(result.products[0].settingsComplete).toBe(false);
+    expect(result.products[1].settings).toBeNull();
+    expect(result.products[1].settingsComplete).toBe(false);
+    expect(result.products[1].settingsReadError).toMatch(/get_product|limit/i);
+  });
+});
+
+it("reads product detail only under the authenticated owner and scopes bounded course lessons", async () => {
+  const productId = "11111111-1111-4111-8111-111111111111";
+  const productQuery = {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    maybeSingle: vi.fn().mockResolvedValue({
+      data: {
+        id: productId,
+        kind: "course",
+        description: "x".repeat(5000),
+        settings: {
+          lessons: [{ id: "lesson", title: "Intro" }],
+          provider_api_key: "never-output",
+        },
+      },
+      error: null,
+    }),
+  };
+  const lessonQuery = {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    order: vi.fn().mockReturnThis(),
+    limit: vi.fn().mockResolvedValue({
+      data: [
+        {
+          id: "lesson",
+          title: "Intro",
+          content: { text: "Read this", auth_token: "never-output" },
+        },
+      ],
+      error: null,
+    }),
+  };
+  parity.from.mockImplementation((table) =>
+    table === "commerce_products" ? productQuery : lessonQuery,
+  );
+  const result = await runBentoWebMcpRead({
+    data: { operation: "get_product", input: { productId } },
+  });
+  expect(productQuery.eq).toHaveBeenCalledWith("creator_id", "authenticated-owner");
+  expect(productQuery.eq).toHaveBeenCalledWith("id", productId);
+  expect(lessonQuery.eq).toHaveBeenCalledWith("creator_id", "authenticated-owner");
+  expect(lessonQuery.eq).toHaveBeenCalledWith("product_id", productId);
+  expect(lessonQuery.limit).toHaveBeenCalledWith(201);
+  expect(result).toMatchObject({
+    product: { description: "x".repeat(5000), settingsComplete: false },
+    lessons: [{ id: "lesson", content: { text: "Read this" } }],
+    lessonsComplete: false,
+  });
+  expect(JSON.stringify(result)).not.toContain("never-output");
+  productQuery.maybeSingle.mockResolvedValue({ data: null, error: null });
+  parity.from.mockClear();
+  await expect(
+    runBentoWebMcpRead({ data: { operation: "get_product", input: { productId } } }),
+  ).rejects.toThrow("Product not found");
+  expect(parity.from).toHaveBeenCalledTimes(1);
+});
+
+it("rejects invalid detail/channel identifiers and newsletter data before any underlying call", async () => {
+  parity.operations.mutateNewsletter.mockClear();
+  expect(() => parseBentoWebMcpReadInput("get_product", { productId: "other-owner" })).toThrow();
+  expect(() =>
+    parseBentoWebMcpReadInput("get_community_workspace", { channelId: "invalid" }),
+  ).toThrow();
+  await expect(
+    runBentoWebMcpWrite({
+      data: {
+        operation: "manage_newsletter",
+        input: { action: "set_default", publicationId: "invalid" },
+        confirmed: true,
+      },
+    }),
+  ).rejects.toThrow();
+  expect(parity.operations.mutateNewsletter).not.toHaveBeenCalled();
+});
+
+it("preserves default currency in the creator profile and declares complete safe settings", () => {
+  expect(
+    sanitizeBentoWebMcpReadResult("get_profile_workspace", {
+      profile: { commerce_default_currency: "eur", access_token: "secret" },
+    }),
+  ).toMatchObject({ profile: { commerce_default_currency: "eur" } });
+  expect(
+    sanitizeBentoWebMcpReadResult("get_product", {
+      product: {
+        id: "owned",
+        settings: {
+          buyerQuestions: ["Tell me more"],
+          lessons: [{ id: "intro", title: "Introduction" }],
+        },
+      },
+      lessons: [],
+    }),
+  ).toMatchObject({ product: { settingsComplete: true }, lessonsComplete: true });
+});
+
+it("preserves owned publication fields required to update an existing publication", () => {
+  const publication = {
+    id: "publication",
+    title: "Notes",
+    slug: "notes",
+    description: "Weekly notes",
+    sender_name: "Creator",
+    reply_to_email: "creator@example.com",
+    postal_address: "123 Main Street",
+    logo_url: "/cdn/logo.png",
+    accent_color: "#123456",
+    default_template_id: "editorial",
+    status: "published",
+    is_default: true,
+    paid_product_id: "paid-offer",
+    updated_at: "2026-12-05T00:00:00Z",
+  };
+  const result = sanitizeBentoWebMcpReadResult("get_store_workspace", {
+    publications: [{ ...publication, provider_token: "never-output", creator_id: "private-owner" }],
+  });
+  expect(result).toMatchObject({ publications: [publication] });
+  expect(JSON.stringify(result)).not.toMatch(/never-output|private-owner/);
 });

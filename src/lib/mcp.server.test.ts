@@ -539,6 +539,12 @@ const bentoMcpToolAnnotations = {
     idempotentHint: false,
   },
   get_store_workspace: readOnlyAnnotations,
+  manage_newsletter: {
+    readOnlyHint: false,
+    openWorldHint: true,
+    destructiveHint: true,
+    idempotentHint: false,
+  },
   manage_product: {
     readOnlyHint: false,
     openWorldHint: true,
@@ -729,6 +735,7 @@ describe("Bento MCP tools", () => {
         "manage_block",
         "get_store_workspace",
         "manage_product",
+        "manage_newsletter",
         "manage_calendar",
         "manage_community",
         "get_profile_workspace",
@@ -1969,5 +1976,179 @@ describe("external post read compatibility", () => {
       settings: {},
       media: [{ key: "owner/asset.png" }],
     });
+  });
+});
+
+describe("creator app feature parity", () => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const channelId = "10000000-0000-4000-8000-000000000002";
+  function registry(overrides: Partial<typeof defaultBentoMcpOperations> = {}) {
+    return createBentoAppTools(
+      {
+        userId: String(authInfo.extra!.userId),
+        accessToken: authInfo.token,
+        supabase: {} as Parameters<typeof createBentoAppTools>[0]["supabase"],
+      },
+      "https://app.bento.surf",
+      { ...defaultBentoMcpOperations, ...overrides },
+    );
+  }
+  it("accepts a real partial product patch without injecting destructive defaults", async () => {
+    const mutateProduct = vi.fn(async (_context, input) => input);
+    await registry({ mutateProduct })
+      .get("manage_product")!
+      .execute({
+        action: "update",
+        id,
+        product: { title: "Renamed" },
+      });
+    expect(mutateProduct.mock.calls[0][1]).toEqual({
+      action: "update",
+      id,
+      product: { title: "Renamed" },
+    });
+  });
+  it.each(["priority_dm", "bundle"])(
+    "advertises %s and defers omitted creation currency to the account",
+    async (kind) => {
+      const mutateProduct = vi.fn(async (_context, input) => input);
+      await registry({ mutateProduct })
+        .get("manage_product")!
+        .execute({
+          action: "create",
+          product: {
+            kind,
+            title: "Offer",
+            pricing_type: "free",
+            price_amount: 0,
+            cta_label: "Open",
+          },
+        });
+      expect(mutateProduct.mock.calls[0][1]).toMatchObject({ product: { kind } });
+      expect(
+        (mutateProduct.mock.calls[0][1] as { product: Record<string, unknown> }).product,
+      ).not.toHaveProperty("currency");
+    },
+  );
+  it("exposes default currency and Link app visibility through their actual actions", async () => {
+    const mutateProduct = vi.fn(async (_context, input) => input);
+    const mutatePage = vi.fn(async (_context, input) => input);
+    await registry({ mutateProduct, mutatePage })
+      .get("manage_product")!
+      .execute({ action: "set_default_currency", currency: "inr" });
+    await registry({ mutatePage })
+      .get("manage_page")!
+      .execute({ action: "set_app_visibility", system: "community", visible: true });
+    expect(mutateProduct.mock.calls[0][1]).toEqual({
+      action: "set_default_currency",
+      currency: "inr",
+    });
+    expect(mutatePage.mock.calls[0][1]).toEqual({
+      action: "set_app_visibility",
+      system: "community",
+      visible: true,
+    });
+  });
+  it("preserves the owned Store navigation toggle", async () => {
+    const updateCreatorProfile = vi.fn(async (_context, input) => input);
+    await registry({ updateCreatorProfile })
+      .get("update_profile")!
+      .execute({ store_page_enabled: true });
+    expect(updateCreatorProfile.mock.calls[0][1]).toEqual({ store_page_enabled: true });
+  });
+  it("discovers channel mutation and passes a selected channel to the read operation", async () => {
+    const getCommunityWorkspace = vi.fn(async () => ({}));
+    const mutateCommunity = vi.fn(async (_context, input) => input);
+    const tools = registry({
+      getCommunityWorkspace:
+        getCommunityWorkspace as unknown as typeof defaultBentoMcpOperations.getCommunityWorkspace,
+      mutateCommunity,
+    });
+    await tools.get("get_community_workspace")!.execute({ productId: id, channelId });
+    expect(getCommunityWorkspace).toHaveBeenCalledWith(expect.anything(), id, channelId);
+    await tools.get("manage_community")!.execute({
+      action: "create_channel",
+      productId: id,
+      name: "Updates",
+      postingMode: "creator",
+    });
+    expect(mutateCommunity.mock.calls[0][1]).toMatchObject({
+      action: "create_channel",
+      productId: id,
+      postingMode: "creator",
+    });
+  });
+});
+
+// Exercise SDK conversion as well as the in-app registry: clients consume tools/list.
+describe("MCP creator contracts over JSON-RPC", () => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  it("lists serializable Community and Newsletter actions and executes partial edits", async () => {
+    const mutateProduct = vi.fn(async (_context, input) => input);
+    const mutateNewsletter = vi.fn(async (_context, input) => input);
+    const mutateCommunity = vi.fn(async (_context, input) => input);
+    const handler = createMcpHandler(() =>
+      createBentoMcpServer(authInfo, "https://mcp.bento.surf", {
+        ...defaultBentoMcpOperations,
+        mutateProduct,
+        mutateNewsletter,
+        mutateCommunity,
+      }),
+    );
+    const rpc = async (method: string, params: Record<string, unknown>) =>
+      payload(
+        await handler.fetch(request({ jsonrpc: "2.0", id: 1, method, params }), { authInfo }),
+      );
+    const listed = await rpc("tools/list", {});
+    expect(listed.error).toBeUndefined();
+    const schemas = JSON.stringify(listed.result.tools);
+    for (const action of [
+      "create_channel",
+      "save_channel",
+      "update_branding",
+      "set_default_currency",
+      "set_app_visibility",
+      "save_paid_offer",
+      "create_publication",
+    ]) {
+      expect(schemas).toContain(action);
+    }
+    for (const [name, args] of [
+      ["manage_product", { action: "update", id, product: { title: "Only title" } }],
+      [
+        "manage_newsletter",
+        {
+          action: "save_paid_offer",
+          publicationId: id,
+          priceAmount: 1000,
+          billingInterval: "month",
+          currency: "INR",
+        },
+      ],
+      [
+        "manage_community",
+        {
+          action: "update_branding",
+          productId: id,
+          communityAvatarUrl: "https://example.com/avatar.png",
+          communityCoverUrl: null,
+        },
+      ],
+    ] as const) {
+      const called = await rpc("tools/call", { name, arguments: args });
+      expect(called.error).toBeUndefined();
+      expect(called.result.isError).not.toBe(true);
+      expect(JSON.parse(called.result.content[1].text)).toEqual(called.result.structuredContent);
+    }
+    expect(mutateProduct.mock.calls[0][1]).toEqual({
+      action: "update",
+      id,
+      product: { title: "Only title" },
+    });
+    expect(mutateNewsletter.mock.calls[0][1]).toMatchObject({
+      action: "save_paid_offer",
+      currency: "inr",
+    });
+    expect(mutateCommunity).toHaveBeenCalledOnce();
   });
 });
