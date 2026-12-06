@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Provider references use service-role tables. */
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { z } from "zod";
 import {
   isHostedAccessKind,
   type CommerceBuyerAnswer,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/commerce-growth.server";
 import { publicProductSuccessPath, publicProductUrl } from "@/lib/application-urls";
 import { creatorPaymentCompatibility } from "@/lib/payment-providers";
+import { commercePayWhatYouWantSettings } from "@/lib/commerce-pay-what-you-want";
 import {
   creemApiKeyForAccount,
   creemEnvironmentForAccount,
@@ -34,10 +36,106 @@ type CheckoutProduct = {
   price_amount: number;
   currency: string;
   billing_interval: "day" | "week" | "month" | "year" | null;
+  settings?: unknown;
 };
 
 type CreemProduct = { id: string };
 type CreemCheckout = { id: string; checkout_url: string };
+
+const DISCOUNT_PAGE_SIZE = 100;
+const DISCOUNT_MAX_PAGES = 2;
+const discountPageSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        status: z.enum(["active", "inactive", "deleted", "draft", "expired", "scheduled"]),
+        expiry_date: z
+          .string()
+          .refine((value) => Number.isFinite(Date.parse(value)))
+          .nullable()
+          .optional(),
+        applies_to_products: z.array(z.string().min(1)).nullable().optional(),
+      }),
+    )
+    .max(DISCOUNT_PAGE_SIZE),
+  pagination: z.object({
+    total_records: z.number().int().nonnegative(),
+    total_pages: z.number().int().nonnegative(),
+    current_page: z.number().int().positive(),
+    next_page: z.number().int().positive().nullable(),
+    prev_page: z.number().int().positive().nullable(),
+  }),
+});
+
+/**
+ * Creem accepts customer-entered coupons even without discount_code in our
+ * checkout request. Read the complete bounded catalogue before opening a PWYW
+ * checkout; never modify the merchant's coupons. The webhook must also verify
+ * the amount actually collected because coupons can change after this check.
+ */
+export async function assertCreemPayWhatYouWantDiscountsDisabled(
+  account: CreemPaymentAccount,
+  providerProductId: string | null,
+) {
+  const verificationError =
+    "Creem pay what you want requires verified disabled hosted discounts. The creator must review Creem discount codes before accepting this payment.";
+  const apiKey = await creemApiKeyForAccount(account);
+  const environment = creemEnvironmentForAccount(account);
+  let totalRecords: number | undefined;
+  const seenIds = new Set<string>();
+  for (let pageNumber = 1; pageNumber <= DISCOUNT_MAX_PAGES; pageNumber += 1) {
+    let page: z.infer<typeof discountPageSchema>;
+    try {
+      page = discountPageSchema.parse(
+        await creemRequest<unknown>(
+          apiKey,
+          environment,
+          `/v1/discounts/search?page_number=${pageNumber}&page_size=${DISCOUNT_PAGE_SIZE}`,
+        ),
+      );
+    } catch {
+      throw new Error(verificationError);
+    }
+    const pagination = page.pagination;
+    const expectedPages = Math.ceil(pagination.total_records / DISCOUNT_PAGE_SIZE);
+    const expectedNextPage = pageNumber < pagination.total_pages ? pageNumber + 1 : null;
+    if (
+      pagination.total_records > DISCOUNT_PAGE_SIZE * DISCOUNT_MAX_PAGES ||
+      pagination.total_pages > DISCOUNT_MAX_PAGES ||
+      (pagination.total_pages !== expectedPages &&
+        !(pagination.total_records === 0 && pagination.total_pages === 1)) ||
+      pagination.current_page !== pageNumber ||
+      pagination.prev_page !== (pageNumber === 1 ? null : pageNumber - 1) ||
+      pagination.next_page !== expectedNextPage ||
+      (totalRecords !== undefined && totalRecords !== pagination.total_records) ||
+      page.items.length !==
+        Math.min(
+          DISCOUNT_PAGE_SIZE,
+          pagination.total_records - (pageNumber - 1) * DISCOUNT_PAGE_SIZE,
+        )
+    ) {
+      throw new Error(verificationError);
+    }
+    totalRecords = pagination.total_records;
+    for (const discount of page.items) {
+      if (seenIds.has(discount.id)) throw new Error(verificationError);
+      seenIds.add(discount.id);
+      if (
+        ["active", "scheduled"].includes(discount.status) &&
+        (!discount.expiry_date || Date.parse(discount.expiry_date) > Date.now()) &&
+        (!discount.applies_to_products?.length ||
+          (providerProductId !== null && discount.applies_to_products.includes(providerProductId)))
+      ) {
+        throw new Error(
+          "Creem pay what you want requires disabled hosted discounts. The creator must disable applicable Creem discount codes before accepting this payment.",
+        );
+      }
+    }
+    if (pagination.next_page === null) return;
+  }
+  throw new Error(verificationError);
+}
 
 function randomAccessToken() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -50,7 +148,19 @@ async function sha256(value: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function productSyncHash(product: CheckoutProduct) {
+type CreemCatalogueProduct = Pick<
+  CheckoutProduct,
+  | "id"
+  | "creator_id"
+  | "title"
+  | "description"
+  | "price_amount"
+  | "currency"
+  | "billing_interval"
+  | "settings"
+> & { pricing_type: string };
+
+async function productSyncHash(product: CreemCatalogueProduct) {
   return sha256(
     JSON.stringify({
       title: product.title,
@@ -62,7 +172,34 @@ async function productSyncHash(product: CheckoutProduct) {
       // Bump when the remotely-synced checkout configuration changes so
       // existing creator products are recreated with the safe return URL.
       checkoutConfigVersion: 3,
+      ...(commercePayWhatYouWantSettings(product) ? { payWhatYouWant: true } : {}),
     }),
+  );
+}
+
+/** Check publication without creating or changing a remote catalogue product. */
+export async function validateCreemPayWhatYouWantPublication(product: CreemCatalogueProduct) {
+  const payWhatYouWant = commercePayWhatYouWantSettings(product);
+  if (!payWhatYouWant) return;
+  const account = await getCreemPaymentAccount(product.creator_id);
+  if (!account) throw new Error("This creator has not connected Creem yet.");
+  const { data: existing, error } = await (supabaseAdmin as any)
+    .from("commerce_product_provider_refs")
+    .select("provider_product_id,sync_hash")
+    .eq("product_id", product.id)
+    .eq("provider", "creem")
+    .eq("provider_account_id", account.provider_account_id)
+    .maybeSingle();
+  if (error) throw new Error("Creem pay-what-you-want discount eligibility could not be verified.");
+  const syncHash = await productSyncHash({
+    ...product,
+    price_amount: payWhatYouWant.minimumAmount,
+  });
+  // A changed hash creates a fresh PWYW SKU during checkout. Old SKU coupons
+  // do not apply there, but store-wide coupons must still block publication.
+  await assertCreemPayWhatYouWantDiscountsDisabled(
+    account,
+    existing?.sync_hash === syncHash ? existing.provider_product_id : null,
   );
 }
 
@@ -82,6 +219,8 @@ function billingPeriod(interval: CheckoutProduct["billing_interval"]) {
 
 async function syncedCreemProduct(product: CheckoutProduct, account: CreemPaymentAccount) {
   const db = supabaseAdmin as any;
+  const payWhatYouWant = commercePayWhatYouWantSettings(product);
+  if (payWhatYouWant) product = { ...product, price_amount: payWhatYouWant.minimumAmount };
   const syncHash = await productSyncHash(product);
   const { data: existing, error } = await db
     .from("commerce_product_provider_refs")
@@ -168,6 +307,9 @@ export async function createCreemCommerceCheckout(input: {
   }
 
   const remoteProductId = await syncedCreemProduct(input.product, account);
+  if (commercePayWhatYouWantSettings(input.product)) {
+    await assertCreemPayWhatYouWantDiscountsDisabled(account, remoteProductId);
+  }
   const accessToken = isHostedAccessKind(input.product.kind as CommerceProductKind)
     ? randomAccessToken()
     : null;
@@ -190,6 +332,7 @@ export async function createCreemCommerceCheckout(input: {
     access_token_hash: accessToken ? await sha256(accessToken) : null,
     metadata: {
       provider_product_id: remoteProductId,
+      ...(commercePayWhatYouWantSettings(input.product) ? { pay_what_you_want: true } : {}),
       ...(encryptedAccessToken ? { access_token_ciphertext: encryptedAccessToken } : {}),
       ...(input.buyerAnswers?.length ? { buyer_answers: input.buyerAnswers } : {}),
     },
@@ -219,6 +362,9 @@ export async function createCreemCommerceCheckout(input: {
           product_id: remoteProductId,
           request_id: sessionId,
           units: 1,
+          ...(commercePayWhatYouWantSettings(input.product)
+            ? { custom_price: input.product.price_amount }
+            : {}),
           customer: { email: buyerEmail },
           success_url: `${(process.env.VITE_PUBLIC_URL || "http://localhost:8080").replace(/\/$/, "")}${publicProductSuccessPath(
             input.product.creator_username,

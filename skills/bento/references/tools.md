@@ -74,6 +74,9 @@ Common product settings:
 - `lead_form`: `fields` and `confirmationMessage`.
 - `bento_affiliate`: `targetUrl`.
 
+Positive one-time offers can also use pay-what-you-want pricing; see the Store
+example below for the settings and public checkout contract.
+
 ## One video, one draft, several networks
 
 List accounts first. Replace the example UUIDs with the connected account IDs. Upload
@@ -308,3 +311,64 @@ can select that uploaded URL, retain the current image or clear it; they cannot
 attach an arbitrary image. Actions retain the browser's membership and channel
 permissions, request interaction confirmation, and finish after visible state
 updates. No member token or private storage key is required as a tool argument.
+
+## Pay what you want Store offers
+
+Pay-what-you-want offers keep `pricing_type: "one_time"`. Set
+`settings.payWhatYouWant.minimumAmount` to a positive integer in minor currency
+units and keep `price_amount` equal to that minimum. Set `maximumAmount` to an
+integer at least the minimum, or `null` for no creator maximum. Both amounts have
+a ceiling of 99,999,999 minor units. Zero/free claims and subscriptions do not
+support this option; payment providers can impose higher transaction minimums.
+
+This `manage_product` example creates a custom offer with a $5 minimum and
+a $25 maximum:
+
+```json
+{
+  "action": "create",
+  "addToBento": true,
+  "product": {
+    "kind": "custom_product",
+    "title": "Personal guide review",
+    "pricing_type": "one_time",
+    "price_amount": 500,
+    "currency": "usd",
+    "cta_label": "Choose your price",
+    "settings": {
+      "fulfillmentInstructions": "I will email your review within three business days.",
+      "payWhatYouWant": {
+        "minimumAmount": 500,
+        "maximumAmount": 2500
+      }
+    }
+  }
+}
+```
+
+Product updates accept partial patches and merge settings keys with the existing
+settings. When changing the minimum, send the new `price_amount` and matching
+`settings.payWhatYouWant.minimumAmount` together. Omitted settings keys stay
+unchanged. Preserve existing website sections when replacing `settings.website`.
+To disable pay-what-you-want pricing, send an update with
+`product.settings: {"payWhatYouWant": null}`. This update-only command removes
+the stored property while preserving delivery settings and other omitted keys;
+it can accompany a switch to fixed one-time or subscription pricing. A null
+`payWhatYouWant` value is invalid on creation and is never stored by this command.
+
+Buyer checkout stays on the public product page. Its WebMCP preparation and
+checkout tools require `payWhatYouWantAmount`, a positive integer in minor units,
+for these offers. That input is rejected for ordinary fixed, free and subscription
+offers and fixed Priority DM follow-ups. Preparation and checkout each validate
+the current creator limits. An old prepared quote does not authorize an amount
+outside updated limits.
+
+The minimum and maximum constrain the selected primary amount before tax. Fixed recording
+addons and fixed order bumps add above it, so the total can exceed the primary
+maximum. Coupons cannot be applied to pay-what-you-want offers. Products that
+require a buyer-selected amount must be purchased individually rather than as
+secondary bumps. A bundle can include their content as a normal entitlement under the bundle’s own price.
+
+Creem PWYW requires applicable provider-hosted discount codes to be disabled;
+publishing and checkout verify this with bounded provider reads. Scheduled coupons
+also block this mode. Polar and Creem enforce their documented currency minimums.

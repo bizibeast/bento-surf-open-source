@@ -14,6 +14,7 @@ import {
 } from "@/lib/commerce-growth.server";
 import { publicProductSuccessPath, publicProductUrl } from "@/lib/application-urls";
 import { creatorPaymentCompatibility } from "@/lib/payment-providers";
+import { commercePayWhatYouWantSettings } from "@/lib/commerce-pay-what-you-want";
 import {
   dodoClientForCreatorAccount,
   dodoEnvironmentForAccount,
@@ -33,6 +34,7 @@ type CheckoutProduct = {
   price_amount: number;
   currency: string;
   billing_interval: "day" | "week" | "month" | "year" | null;
+  settings?: unknown;
 };
 
 function randomAccessToken() {
@@ -57,6 +59,7 @@ async function productSyncHash(product: CheckoutProduct) {
       currency: product.currency,
       billingInterval: product.billing_interval,
       recurringConfigVersion: 2,
+      ...(commercePayWhatYouWantSettings(product) ? { payWhatYouWant: true } : {}),
     }),
   );
 }
@@ -86,6 +89,8 @@ async function syncedDodoProduct(
   account: NonNullable<Awaited<ReturnType<typeof getDodoCreatorPaymentAccount>>>,
 ) {
   const db = supabaseAdmin as any;
+  const payWhatYouWant = commercePayWhatYouWantSettings(product);
+  if (payWhatYouWant) product = { ...product, price_amount: payWhatYouWant.minimumAmount };
   const syncHash = await productSyncHash(product);
   const { data: existing, error } = await db
     .from("commerce_product_provider_refs")
@@ -134,6 +139,7 @@ async function syncedDodoProduct(
             discount: 0,
             price: product.price_amount,
             purchasing_power_parity: false,
+            ...(payWhatYouWant ? { pay_what_you_want: true } : {}),
           },
         },
   );
@@ -233,7 +239,17 @@ export async function createDodoCommerceCheckout(input: {
   if (accessToken) success.set("access", accessToken);
   try {
     const checkout = await client.checkoutSessions.create({
-      product_cart: [{ product_id: remoteProductId, quantity: 1 }],
+      product_cart: [
+        {
+          product_id: remoteProductId,
+          quantity: 1,
+          // Dodo only honors amount for a PWYW product. Supplying it pins
+          // the payable amount; omission would enable its hosted chooser.
+          ...(commercePayWhatYouWantSettings(input.product)
+            ? { amount: input.product.price_amount }
+            : {}),
+        },
+      ],
       customer: { email: buyerEmail, name: input.name || undefined },
       billing_currency: input.product.currency.toUpperCase() as Currency,
       feature_flags: {
@@ -242,6 +258,7 @@ export async function createDodoCommerceCheckout(input: {
         allow_customer_editing_name: !input.name?.trim(),
         allow_phone_number_collection: false,
         require_phone_number: false,
+        ...(commercePayWhatYouWantSettings(input.product) ? { allow_discount_code: false } : {}),
       },
       metadata: {
         bento_session_id: sessionId,

@@ -7,16 +7,22 @@ import {
   type CommerceCheckoutQuote,
 } from "./commerce-growth";
 import { creatorPaymentSupportsCheckoutAdjustments } from "./payment-providers";
+import { hasCommercePayWhatYouWantSettings } from "./commerce-pay-what-you-want";
 import {
   commerceBuyerQuestions,
   commerceBuyerQuestionSettingsError,
 } from "./commerce-buyer-questions";
 
 /** Secondary offers do not have a separate answer namespace in checkout yet. */
-export function secondaryCommerceIntakeError(product: {
-  kind: string;
-  settings?: unknown;
-}): string | null {
+export function secondaryCommerceIntakeError(
+  product: {
+    kind: string;
+    settings?: unknown;
+  },
+  options?: { includedInBundle?: boolean },
+): string | null {
+  if (!options?.includedInBundle && hasCommercePayWhatYouWantSettings(product))
+    return "Pay-what-you-want offers must be purchased separately so the buyer can choose an amount.";
   if (product.kind === "priority_dm")
     return "Priority messages must be purchased separately so the buyer can write their message.";
   const settingsError = commerceBuyerQuestionSettingsError(product.settings, product.kind);
@@ -35,6 +41,7 @@ type ProductForQuote = {
   pricing_type: "free" | "one_time" | "subscription";
   price_amount: number;
   currency: string;
+  settings?: unknown;
 };
 
 export type CommerceCheckoutGrowth = CommerceCheckoutQuote & {
@@ -62,6 +69,8 @@ export async function resolveCommerceCheckoutGrowth(input: {
 }): Promise<CommerceCheckoutGrowth> {
   const db = supabaseAdmin as any;
   const code = normalizeCommerceDiscountCode(input.discountCode || "");
+  if (code && hasCommercePayWhatYouWantSettings(input.product))
+    throw new Error("Discount codes are not available for pay-what-you-want offers.");
   const requestsAdjustment = commerceCheckoutRequestsAdjustedPrice({
     discountCode: code,
     bumpProductId: input.bumpProductId,

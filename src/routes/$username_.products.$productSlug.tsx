@@ -49,6 +49,11 @@ import {
   type CommerceProductRecord,
 } from "@/lib/commerce";
 import { calculateCommerceCheckoutQuote, type CommerceCheckoutQuote } from "@/lib/commerce-growth";
+import {
+  commercePayWhatYouWantError,
+  commercePayWhatYouWantSettings,
+  resolveCommercePayWhatYouWantAmount,
+} from "@/lib/commerce-pay-what-you-want";
 import { captureProductEvent } from "@/lib/posthog";
 import { safeMediaUrl, safeNavigationHref } from "@/lib/safe-url";
 import {
@@ -152,6 +157,7 @@ function PublicProductPage() {
               description: product.description,
               pricingType: product.pricing_type,
               priceAmount: product.price_amount,
+              payWhatYouWant: commercePayWhatYouWantSettings(product),
               currency: product.currency,
               billingInterval: product.billing_interval,
               inventoryRemaining:
@@ -417,6 +423,7 @@ function PublicProductPage() {
             product.price_amount,
             product.currency,
             product.billing_interval,
+            product.settings,
           )}
         </span>
         <span className="inline-flex items-center gap-2">
@@ -437,6 +444,32 @@ function PublicProductPage() {
       </footer>
     </PublicProductTheme>
   );
+}
+
+type CheckoutSelection = {
+  payWhatYouWantAmount?: number;
+  discountCode?: string;
+  bumpProductId?: string;
+  recordingAddon: boolean;
+};
+
+function checkoutSelectionKey(selection: CheckoutSelection) {
+  return JSON.stringify([
+    selection.payWhatYouWantAmount ?? null,
+    selection.discountCode || null,
+    selection.bumpProductId || null,
+    selection.recordingAddon,
+  ]);
+}
+
+function parseBuyerAmount(value: string) {
+  if (!/^\d+(?:\.\d{0,2})?$/.test(value)) {
+    throw new Error("Enter an amount with up to two decimal places.");
+  }
+  const [whole, fraction = ""] = value.split(".");
+  const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  if (!Number.isSafeInteger(amount)) throw new Error("Enter a valid amount.");
+  return amount;
 }
 
 function PurchaseCard({
@@ -489,6 +522,44 @@ function PurchaseCard({
   const [bumpProductId, setBumpProductId] = useState<string | undefined>();
   const [discountInput, setDiscountInput] = useState("");
   const [appliedDiscountCode, setAppliedDiscountCode] = useState<string | undefined>();
+  const payWhatYouWant = useMemo(() => commercePayWhatYouWantSettings(product), [product]);
+  const pricingError = commercePayWhatYouWantError(product);
+  useEffect(() => {
+    if (!payWhatYouWant) return;
+    setDiscountInput("");
+    setAppliedDiscountCode(undefined);
+  }, [payWhatYouWant]);
+  const [amountInput, setAmountInput] = useState(() =>
+    payWhatYouWant ? (payWhatYouWant.minimumAmount / 100).toFixed(2) : "",
+  );
+  let payWhatYouWantAmount: number | undefined;
+  let amountError: string | null = pricingError;
+  if (payWhatYouWant && !amountError) {
+    try {
+      payWhatYouWantAmount = resolveCommercePayWhatYouWantAmount(
+        product,
+        parseBuyerAmount(amountInput),
+      );
+    } catch (error) {
+      amountError = error instanceof Error ? error.message : "Enter a valid amount.";
+    }
+  }
+  const selectionKey = checkoutSelectionKey({
+    payWhatYouWantAmount,
+    discountCode: appliedDiscountCode,
+    bumpProductId,
+    recordingAddon,
+  });
+  const currentSelectionRef = useRef(selectionKey);
+  currentSelectionRef.current = selectionKey;
+  const [quotedSelectionKey, setQuotedSelectionKey] = useState<string | null>(
+    payWhatYouWant ? null : selectionKey,
+  );
+  const quotedSelectionRef = useRef(quotedSelectionKey);
+  quotedSelectionRef.current = quotedSelectionKey;
+  const [quotePending, setQuotePending] = useState(false);
+  const quotePendingRef = useRef(false);
+  const quoteIsStale = Boolean(payWhatYouWant) && selectionKey !== quotedSelectionKey;
   const [quote, setQuote] = useState<CommerceCheckoutQuote>(() =>
     calculateCommerceCheckoutQuote({ primaryAmount: product.price_amount }),
   );
@@ -525,6 +596,13 @@ function PurchaseCard({
         maxLength: 32,
         description: "Optional discount code.",
       },
+      payWhatYouWantAmount: {
+        type: "integer",
+        minimum: payWhatYouWant?.minimumAmount ?? 1,
+        ...(payWhatYouWant?.maximumAmount != null ? { maximum: payWhatYouWant.maximumAmount } : {}),
+        description:
+          "Required for pay-what-you-want products only: chosen primary price in integer minor currency units (for example, 1250 means USD 12.50). Prepare this amount before starting checkout.",
+      },
       bumpProductId: {
         type: "string",
         format: "uuid",
@@ -536,7 +614,24 @@ function PurchaseCard({
         description: "Whether the customer explicitly opted into marketing.",
       },
     };
-    const applyInputs = (input: Record<string, unknown>) => {
+    const inputSelection = (input: Record<string, unknown>): CheckoutSelection => {
+      const chosenAmount = input.payWhatYouWantAmount;
+      if (chosenAmount !== undefined && typeof chosenAmount !== "number") {
+        throw new Error("The chosen amount must be an integer in minor currency units.");
+      }
+      const resolvedAmount = resolveCommercePayWhatYouWantAmount(product, chosenAmount);
+      if (payWhatYouWant && input.discountCode) {
+        throw new Error("Discount codes cannot be used with pay-what-you-want pricing.");
+      }
+      return {
+        payWhatYouWantAmount: payWhatYouWant ? resolvedAmount : undefined,
+        discountCode:
+          typeof input.discountCode === "string" ? input.discountCode.trim() : undefined,
+        bumpProductId: typeof input.bumpProductId === "string" ? input.bumpProductId : undefined,
+        recordingAddon: input.recordingAddon === true,
+      };
+    };
+    const applyInputs = (input: Record<string, unknown>, selection = inputSelection(input)) => {
       const nextEmail = typeof input.email === "string" ? input.email.trim() : "";
       const nextName = typeof input.name === "string" ? input.name.trim() : "";
       const nextAnswers =
@@ -547,10 +642,13 @@ function PurchaseCard({
               ),
             )
           : {};
-      const nextDiscount =
-        typeof input.discountCode === "string" ? input.discountCode.trim() : undefined;
-      const nextBump = typeof input.bumpProductId === "string" ? input.bumpProductId : undefined;
-      const nextRecording = input.recordingAddon === true;
+      const nextDiscount = selection.discountCode;
+      const nextBump = selection.bumpProductId;
+      const nextRecording = selection.recordingAddon;
+      currentSelectionRef.current = checkoutSelectionKey(selection);
+      if (selection.payWhatYouWantAmount !== undefined) {
+        setAmountInput((selection.payWhatYouWantAmount / 100).toFixed(2));
+      }
       setEmail(nextEmail);
       setName(nextName);
       setAnswers(nextAnswers);
@@ -566,6 +664,7 @@ function PurchaseCard({
         discountCode: nextDiscount,
         bumpProductId: nextBump,
         recordingAddon: nextRecording,
+        payWhatYouWantAmount: selection.payWhatYouWantAmount,
         marketingConsent: input.marketingConsent === true,
       };
     };
@@ -578,26 +677,47 @@ function PurchaseCard({
         inputSchema: {
           type: "object",
           properties: customerProperties,
-          required: ["email"],
+          required: payWhatYouWant ? ["email", "payWhatYouWantAmount"] : ["email"],
           additionalProperties: false,
         },
         annotations: { readOnlyHint: false, untrustedContentHint: false },
         execute: async (input, { signal }) => {
           signal?.throwIfAborted();
           const next = applyInputs(input);
+          const requestId = ++quoteRequestRef.current;
+          const nextKey = checkoutSelectionKey(next);
+          quotedSelectionRef.current = null;
+          setQuotedSelectionKey(null);
+          quotePendingRef.current = true;
+          setQuotePending(true);
           signal?.throwIfAborted();
-          const nextQuote = await previewCommerceCheckout({
-            data: {
-              productId: product.id,
-              discountCode: next.discountCode,
-              bumpProductId: next.bumpProductId,
-              recordingAddon: next.recordingAddon,
-            },
-          });
-          signal?.throwIfAborted();
-          setQuote(nextQuote);
-          signal?.throwIfAborted();
-          return webMcpResult("Prepared the checkout for review.", { quote: nextQuote });
+          try {
+            const nextQuote = await previewCommerceCheckout({
+              data: {
+                productId: product.id,
+                discountCode: next.discountCode,
+                bumpProductId: next.bumpProductId,
+                recordingAddon: next.recordingAddon,
+                payWhatYouWantAmount: next.payWhatYouWantAmount,
+              },
+            });
+            signal?.throwIfAborted();
+            if (requestId !== quoteRequestRef.current || nextKey !== currentSelectionRef.current) {
+              throw new Error(
+                "The checkout selection changed. Prepare the current selection again.",
+              );
+            }
+            setQuote(nextQuote);
+            quotedSelectionRef.current = nextKey;
+            setQuotedSelectionKey(nextKey);
+            signal?.throwIfAborted();
+            return webMcpResult("Prepared the checkout for review.", { quote: nextQuote });
+          } finally {
+            if (requestId === quoteRequestRef.current) {
+              quotePendingRef.current = false;
+              setQuotePending(false);
+            }
+          }
         },
       },
     ];
@@ -676,15 +796,31 @@ function PurchaseCard({
           properties: {
             ...customerProperties,
           },
-          required: ["email"],
+          required: payWhatYouWant ? ["email", "payWhatYouWantAmount"] : ["email"],
           additionalProperties: false,
         },
         annotations: { readOnlyHint: false, untrustedContentHint: false },
         execute: async (input, { signal }) => {
           signal?.throwIfAborted();
+          const selection = inputSelection(input);
+          const assertCurrentQuote = () => {
+            const key = checkoutSelectionKey(selection);
+            if (
+              payWhatYouWant &&
+              (quotePendingRef.current ||
+                key !== currentSelectionRef.current ||
+                key !== quotedSelectionRef.current)
+            ) {
+              throw new Error(
+                "Prepare the current checkout amount and options before starting checkout.",
+              );
+            }
+          };
+          assertCurrentQuote();
           await requireWebMcpUserConfirmation("Start checkout with these details", input);
           signal?.throwIfAborted();
-          const next = applyInputs(input);
+          assertCurrentQuote();
+          const next = applyInputs(input, selection);
           signal?.throwIfAborted();
           const result = await createCommerceCheckout({
             data: {
@@ -692,6 +828,7 @@ function PurchaseCard({
               email: next.email,
               name: next.name || undefined,
               recordingAddon: next.recordingAddon,
+              payWhatYouWantAmount: next.payWhatYouWantAmount,
               newsletterOptIn: next.marketingConsent,
               discountCode: next.discountCode,
               bumpProductId: next.bumpProductId,
@@ -711,40 +848,57 @@ function PurchaseCard({
       });
     }
     return tools;
-  }, [product, buyerQuestionsVersion]);
+  }, [product, buyerQuestionsVersion, payWhatYouWant]);
   useWebMcpTools(webMcpTools);
   const quotePreview = useMutation({
-    mutationFn: (next: {
-      discountCode?: string;
-      bumpProductId?: string;
-      recordingAddon: boolean;
-    }) =>
+    mutationFn: (next: CheckoutSelection) =>
       previewCommerceCheckout({
         data: {
           productId: product.id,
           discountCode: next.discountCode,
           bumpProductId: next.bumpProductId,
           recordingAddon: next.recordingAddon,
+          payWhatYouWantAmount: next.payWhatYouWantAmount,
         },
       }),
   });
   const refreshQuote = (
-    next: {
-      discountCode?: string;
-      bumpProductId?: string;
-      recordingAddon: boolean;
-    },
+    next: CheckoutSelection,
     options?: {
       applyingCode?: boolean;
       onSuccess?: () => void;
       onError?: () => void;
     },
   ) => {
+    if (
+      pricingError ||
+      (payWhatYouWant && amountError && next.payWhatYouWantAmount === undefined)
+    ) {
+      ++quoteRequestRef.current;
+      quotedSelectionRef.current = null;
+      setQuotedSelectionKey(null);
+      quotePendingRef.current = false;
+      setQuotePending(false);
+      return;
+    }
+    next = {
+      ...next,
+      payWhatYouWantAmount: next.payWhatYouWantAmount ?? payWhatYouWantAmount,
+    };
     const requestId = ++quoteRequestRef.current;
+    const nextKey = checkoutSelectionKey(next);
+    currentSelectionRef.current = nextKey;
+    quotedSelectionRef.current = null;
+    setQuotedSelectionKey(null);
+    quotePendingRef.current = true;
+    setQuotePending(true);
     quotePreview.mutate(next, {
       onSuccess: (nextQuote) => {
-        if (requestId !== quoteRequestRef.current) return;
+        if (requestId !== quoteRequestRef.current || nextKey !== currentSelectionRef.current)
+          return;
         setQuote(nextQuote);
+        quotedSelectionRef.current = nextKey;
+        setQuotedSelectionKey(nextKey);
         if (options?.applyingCode) {
           setAppliedDiscountCode(next.discountCode);
           toast.success("Discount applied");
@@ -756,11 +910,19 @@ function PurchaseCard({
         options?.onError?.();
         toast.error(error instanceof Error ? error.message : "Price could not be updated");
       },
+      onSettled: () => {
+        if (requestId !== quoteRequestRef.current) return;
+        quotePendingRef.current = false;
+        setQuotePending(false);
+      },
     });
   };
   useEffect(() => {
     const recovered = readCheckoutRecovery(window.sessionStorage, product.id);
-    if (!recovered) return;
+    if (!recovered) {
+      if (payWhatYouWant && !pricingError) refreshQuote({ recordingAddon: false });
+      return;
+    }
     setEmail(recovered.email);
     setName(recovered.name);
     const canRestoreRecording =
@@ -771,20 +933,27 @@ function PurchaseCard({
       Number(product.settings?.recordingAddonPrice || 0) > 0;
     setRecordingAddon(canRestoreRecording);
     setRestoredCheckout(true);
-    if (canRestoreRecording) {
-      refreshQuote({ recordingAddon: true }, { onError: () => setRecordingAddon(false) });
+    if (canRestoreRecording || (payWhatYouWant && !pricingError)) {
+      refreshQuote(
+        { recordingAddon: canRestoreRecording },
+        { onError: () => setRecordingAddon(false) },
+      );
     }
     // Checkout recovery intentionally runs once for this product in the current tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product.id]);
   const checkout = useMutation({
-    mutationFn: () =>
-      createCommerceCheckout({
+    mutationFn: () => {
+      if (amountError || (payWhatYouWant && (quotePendingRef.current || quoteIsStale))) {
+        throw new Error(amountError || "Wait for the current amount to be quoted before checkout.");
+      }
+      return createCommerceCheckout({
         data: {
           productId: product.id,
           email,
           name: name || undefined,
           recordingAddon,
+          payWhatYouWantAmount,
           newsletterOptIn: marketingConsent,
           discountCode: appliedDiscountCode,
           bumpProductId,
@@ -792,7 +961,8 @@ function PurchaseCard({
           buyerQuestionsVersion,
           attribution: checkoutAttribution(),
         },
-      }),
+      });
+    },
     onSuccess: (result) => {
       captureProductEvent("commerce_checkout_started", {
         product_kind: product.kind,
@@ -884,11 +1054,13 @@ function PurchaseCard({
         <div className="flex items-start justify-between gap-4">
           <div>
             <div className="text-[10px] font-semibold uppercase tracking-[0.17em] text-muted-foreground">
-              {product.pricing_type === "subscription"
-                ? "Recurring access"
-                : product.pricing_type === "free"
-                  ? "No payment"
-                  : "One-time purchase"}
+              {payWhatYouWant
+                ? "Pay what you want"
+                : product.pricing_type === "subscription"
+                  ? "Recurring access"
+                  : product.pricing_type === "free"
+                    ? "No payment"
+                    : "One-time purchase"}
             </div>
             <div className="mt-2 font-display text-4xl">
               {pricingLabel(
@@ -915,12 +1087,23 @@ function PurchaseCard({
             This offer is temporarily unavailable. Please contact the creator or try again later.
           </div>
         )}
+        {pricingError && (
+          <p role="alert" className="mt-4 text-sm text-destructive">
+            This offer's pricing is unavailable. Please contact the creator.
+          </p>
+        )}
+        {payWhatYouWant && (quotePending || quoteIsStale) && (
+          <p role="status" className="mt-3 text-xs text-muted-foreground">
+            {quotePending ? "Updating your total…" : "Enter a valid amount to update your total."}
+          </p>
+        )}
         <form
           onSubmit={(event) => {
             event.preventDefault();
             if (product.kind === "lead_form") lead.mutate();
             else if (product.kind === "bento_affiliate") affiliate.mutate();
             else {
+              if (amountError || quotePending || quoteIsStale) return;
               writeCheckoutRecovery(window.sessionStorage, {
                 productId: product.id,
                 email,
@@ -940,6 +1123,64 @@ function PurchaseCard({
               {checkoutState === "canceled"
                 ? "Checkout was not completed. Your details are still here when you're ready."
                 : "Your checkout details were restored in this tab."}
+            </div>
+          )}
+          {payWhatYouWant && (
+            <div className="rounded-xl border border-border p-4">
+              <label htmlFor={`amount-${product.id}`} className="block text-sm font-semibold">
+                Your price ({product.currency.toUpperCase()})
+              </label>
+              <input
+                id={`amount-${product.id}`}
+                type="text"
+                inputMode="decimal"
+                required
+                value={amountInput}
+                disabled={checkout.isPending}
+                aria-invalid={Boolean(amountError)}
+                aria-describedby={`amount-range-${product.id}${amountError ? ` amount-error-${product.id}` : ""}`}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setAmountInput(value);
+                  ++quoteRequestRef.current;
+                  quotedSelectionRef.current = null;
+                  setQuotedSelectionKey(null);
+                  try {
+                    const amount = resolveCommercePayWhatYouWantAmount(
+                      product,
+                      parseBuyerAmount(value),
+                    );
+                    refreshQuote({ payWhatYouWantAmount: amount, bumpProductId, recordingAddon });
+                  } catch {
+                    currentSelectionRef.current = checkoutSelectionKey({
+                      bumpProductId,
+                      recordingAddon,
+                    });
+                    quotePendingRef.current = false;
+                    setQuotePending(false);
+                  }
+                }}
+                className={`${inputClass} mt-2`}
+              />
+              <p
+                id={`amount-range-${product.id}`}
+                className="mt-2 text-xs leading-5 text-muted-foreground"
+              >
+                Minimum {formatCommerceMoney(payWhatYouWant.minimumAmount, product.currency)}
+                {payWhatYouWant.maximumAmount == null
+                  ? " · No maximum"
+                  : ` · Maximum ${formatCommerceMoney(payWhatYouWant.maximumAmount, product.currency)}`}
+                . Optional extras and any taxes are added separately.
+              </p>
+              {amountError && (
+                <p
+                  id={`amount-error-${product.id}`}
+                  role="alert"
+                  className="mt-2 text-xs text-destructive"
+                >
+                  {amountError}
+                </p>
+              )}
             </div>
           )}
           {product.kind !== "bento_affiliate" && (
@@ -1112,7 +1353,7 @@ function PurchaseCard({
               </span>
             </label>
           )}
-          {product.pricing_type === "one_time" && (
+          {product.pricing_type === "one_time" && !payWhatYouWant && !pricingError && (
             <div className="rounded-2xl border border-border bg-muted p-3">
               <label
                 htmlFor={`discount-${product.id}`}
@@ -1179,6 +1420,24 @@ function PurchaseCard({
           )}
           {(quote.discountAmount > 0 || quote.bumpAmount > 0 || quote.recordingAddonAmount > 0) && (
             <div className="space-y-2 rounded-2xl border border-border px-4 py-3 text-xs">
+              {payWhatYouWant && (
+                <PriceRow
+                  label="Your chosen price"
+                  value={formatCommerceMoney(quote.primaryAmount, product.currency)}
+                />
+              )}
+              {quote.bumpAmount > 0 && (
+                <PriceRow
+                  label={orderBump?.product.title || "Order bump"}
+                  value={formatCommerceMoney(quote.bumpAmount, product.currency)}
+                />
+              )}
+              {quote.recordingAddonAmount > 0 && (
+                <PriceRow
+                  label="Fathom recording"
+                  value={formatCommerceMoney(quote.recordingAddonAmount, product.currency)}
+                />
+              )}
               <PriceRow
                 label="Subtotal"
                 value={formatCommerceMoney(quote.subtotalAmount, product.currency)}
@@ -1203,6 +1462,9 @@ function PurchaseCard({
             type="submit"
             disabled={
               Boolean(availabilityError) ||
+              Boolean(amountError) ||
+              quoteIsStale ||
+              quotePending ||
               soldOut ||
               checkout.isPending ||
               lead.isPending ||
@@ -1218,7 +1480,8 @@ function PurchaseCard({
             {checkout.isPending ||
             lead.isPending ||
             affiliate.isPending ||
-            quotePreview.isPending ? (
+            quotePreview.isPending ||
+            quotePending ? (
               <Loader2 className="size-4 animate-spin" />
             ) : availabilityError ? (
               "Unavailable"

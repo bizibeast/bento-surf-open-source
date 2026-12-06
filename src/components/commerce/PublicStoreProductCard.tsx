@@ -16,6 +16,7 @@ export function PublicStoreProductCard({
     product.price_amount,
     product.currency,
     product.billing_interval,
+    product.settings,
   );
 
   return (

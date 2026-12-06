@@ -1,17 +1,26 @@
 import type { ComponentType } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   commerceBuyerQuestions,
   commerceBuyerQuestionsVersion,
 } from "@/lib/commerce-buyer-questions";
+import { calculateCommerceCheckoutQuote } from "@/lib/commerce-growth";
 
 const mocks = vi.hoisted(() => ({
   loaderData: undefined as unknown,
   checkout: vi.fn(),
-  tools: new Map<string, { execute: () => unknown }>(),
+  preview: vi.fn(),
+  confirmation: vi.fn(),
+  tools: new Map<
+    string,
+    {
+      execute: (input?: Record<string, unknown>, options?: { signal?: AbortSignal }) => unknown;
+      inputSchema?: { required?: string[] };
+    }
+  >(),
 }));
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: { component: ComponentType }) => ({
@@ -26,7 +35,7 @@ vi.mock("@/lib/commerce.functions", () => ({
   createCommerceCheckout: mocks.checkout,
   getCommerceAccess: vi.fn(),
   getPublicCommerceProduct: vi.fn(),
-  previewCommerceCheckout: vi.fn(),
+  previewCommerceCheckout: mocks.preview,
   recordCommerceAffiliateClick: vi.fn(),
   submitCommerceLead: vi.fn(),
 }));
@@ -37,7 +46,7 @@ vi.mock("@/lib/webmcp", () => ({
     for (const tool of tools) mocks.tools.set(tool.name, tool);
   },
   webMcpResult: (message: string, data: unknown) => ({ message, data }),
-  requireWebMcpUserConfirmation: vi.fn(),
+  requireWebMcpUserConfirmation: mocks.confirmation,
 }));
 import { Route } from "./$username_.products.$productSlug";
 
@@ -135,6 +144,9 @@ beforeEach(() => {
   // Keep this UI integration test inside the app: an invalid fake destination
   // is rejected by the route's real destination guard before any navigation.
   mocks.checkout.mockResolvedValue({ url: "javascript:fixture", test: true });
+  mocks.preview.mockImplementation(async ({ data }: { data: { payWhatYouWantAmount?: number } }) =>
+    calculateCommerceCheckoutQuote({ primaryAmount: data.payWhatYouWantAmount ?? 1900 }),
+  );
 });
 afterEach(() => {
   document.querySelectorAll('link[id^="gf-"]').forEach((link) => link.remove());
@@ -365,5 +377,284 @@ describe("paid newsletter checkout consent", () => {
     expect(
       screen.getByRole("checkbox", { name: /Email me updates and offers from this creator/ }),
     ).not.toBeChecked();
+  });
+});
+
+describe("pay what you want public checkout", () => {
+  function pwywData(maximumAmount: number | null = 5000) {
+    const data = productData();
+    Object.assign(data.product, {
+      settings: {
+        payWhatYouWant: { minimumAmount: 1900, maximumAmount },
+        website: { ...data.product.settings.website, sections: [] },
+      },
+    });
+    return data;
+  }
+  function amountField() {
+    return screen.getByRole("textbox", { name: "Your price (USD)" });
+  }
+  async function ready() {
+    await waitFor(() => expect(screen.getByRole("button", { name: "Buy course" })).toBeEnabled());
+  }
+  async function executeTool(name: string, input: Record<string, unknown>) {
+    let result: unknown;
+    await act(async () => {
+      result = await mocks.tools
+        .get(name)!
+        .execute(input, { signal: new AbortController().signal });
+    });
+    return result;
+  }
+
+  it("defaults to the minimum, exposes public bounds, and sends the same exact cents to quote and checkout", async () => {
+    mocks.loaderData = pwywData();
+    mount();
+    expect(amountField()).toHaveValue("19.00");
+    expect(screen.getByText(/Minimum \$19 · Maximum \$50/)).toBeVisible();
+    expect(screen.queryByLabelText("Discount code")).toBeNull();
+    await ready();
+    expect(await mocks.tools.get("bento_get_public_product")!.execute()).toMatchObject({
+      data: { product: { payWhatYouWant: { minimumAmount: 1900, maximumAmount: 5000 } } },
+    });
+    fireEvent.change(amountField(), { target: { value: "19.99" } });
+    await ready();
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "buyer@example.com" },
+    });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Buy course" }));
+    await waitFor(() =>
+      expect(mocks.checkout).toHaveBeenCalledWith({
+        data: expect.objectContaining({ payWhatYouWantAmount: 1999, discountCode: undefined }),
+      }),
+    );
+    expect(mocks.preview).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({ payWhatYouWantAmount: 1999 }),
+    });
+  });
+
+  it.each(["", "18.99", "50.01", "0", "19.999", "1e3", "-20"])(
+    "blocks invalid amount %j and lets the buyer re-enter a valid amount",
+    async (value) => {
+      mocks.loaderData = pwywData();
+      mount();
+      await ready();
+      const previousCalls = mocks.preview.mock.calls.length;
+      fireEvent.change(amountField(), { target: { value } });
+      expect(screen.getByRole("button", { name: "Buy course" })).toBeDisabled();
+      expect(amountField()).toHaveAttribute("aria-invalid", "true");
+      expect(mocks.preview).toHaveBeenCalledTimes(previousCalls);
+      fireEvent.submit(amountField().closest("form")!);
+      expect(mocks.checkout).not.toHaveBeenCalled();
+      fireEvent.change(amountField(), { target: { value: "20.01" } });
+      await ready();
+      expect(amountField()).toHaveValue("20.01");
+      expect(mocks.preview).toHaveBeenLastCalledWith({
+        data: expect.objectContaining({ payWhatYouWantAmount: 2001 }),
+      });
+    },
+  );
+
+  it("keeps checkout blocked while quoting and ignores an older response after a new amount is selected", async () => {
+    mocks.loaderData = pwywData(null);
+    mount();
+    await ready();
+    expect(screen.getByText(/Minimum \$19 · No maximum/)).toBeVisible();
+    let finishOld!: (quote: ReturnType<typeof calculateCommerceCheckoutQuote>) => void;
+    let finishNew!: (quote: ReturnType<typeof calculateCommerceCheckoutQuote>) => void;
+    mocks.preview.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOld = resolve;
+        }),
+    );
+    mocks.preview.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishNew = resolve;
+        }),
+    );
+    fireEvent.change(amountField(), { target: { value: "20" } });
+    await waitFor(() => expect(finishOld).toBeTypeOf("function"));
+    expect(screen.getByRole("button")).toBeDisabled();
+    fireEvent.change(amountField(), { target: { value: "25" } });
+    await waitFor(() => expect(finishNew).toBeTypeOf("function"));
+    await act(async () => finishNew(calculateCommerceCheckoutQuote({ primaryAmount: 2500 })));
+    await ready();
+    await act(async () => finishOld(calculateCommerceCheckoutQuote({ primaryAmount: 2000 })));
+    expect(screen.getByText("$25")).toBeVisible();
+    expect(screen.queryByText("$20")).toBeNull();
+    expect(amountField()).toHaveValue("25");
+  });
+
+  it("itemizes fixed extras outside the chosen primary price bounds", async () => {
+    const data = pwywData(2000);
+    Object.assign(data.product, {
+      kind: "coaching_call",
+      settings: { ...data.product.settings, recordingAddonEnabled: true, recordingAddonPrice: 700 },
+    });
+    Object.assign(data, {
+      recordingAddonReady: true,
+      orderBump: {
+        bump_product_id: "036bff96-7072-4ea5-b048-d12ab4844b9f",
+        headline: "Add the workbook",
+        description: "An extra workbook",
+        product: {
+          id: "036bff96-7072-4ea5-b048-d12ab4844b9f",
+          title: "Workbook",
+          price_amount: 900,
+          currency: "usd",
+        },
+      },
+    });
+    mocks.loaderData = data;
+    mocks.preview.mockImplementation(async ({ data: input }) =>
+      calculateCommerceCheckoutQuote({
+        primaryAmount: input.payWhatYouWantAmount,
+        recordingAddonAmount: input.recordingAddon ? 700 : 0,
+        bumpAmount: input.bumpProductId ? 900 : 0,
+        bumpProductId: input.bumpProductId,
+      }),
+    );
+    mount();
+    await ready();
+    fireEvent.change(amountField(), { target: { value: "20" } });
+    await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: /Add the workbook/ }));
+    await ready();
+    await user.click(screen.getByRole("checkbox", { name: /Add the Fathom recording/ }));
+    await ready();
+    expect(screen.getByText("Your chosen price")).toBeVisible();
+    expect(screen.getByText("Workbook", { exact: true })).toBeVisible();
+    expect(screen.getByText("Fathom recording", { exact: true })).toBeVisible();
+    expect(screen.getByText("Total").parentElement).toHaveTextContent("$36");
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "buyer@example.com" },
+    });
+    await user.click(screen.getByRole("button", { name: "Buy course" }));
+    await waitFor(() =>
+      expect(mocks.checkout).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          payWhatYouWantAmount: 2000,
+          bumpProductId: "036bff96-7072-4ea5-b048-d12ab4844b9f",
+          recordingAddon: true,
+        }),
+      }),
+    );
+  });
+
+  it("does not enable checkout after a failed quote until the buyer requotes a valid amount", async () => {
+    mocks.loaderData = pwywData();
+    mount();
+    await ready();
+    mocks.preview.mockRejectedValueOnce(new Error("Provider minimum is higher"));
+    fireEvent.change(amountField(), { target: { value: "20" } });
+    await waitFor(() =>
+      expect(screen.getByText(/Enter a valid amount to update your total/)).toBeVisible(),
+    );
+    expect(screen.getByRole("button", { name: "Buy course" })).toBeDisabled();
+    fireEvent.change(amountField(), { target: { value: "20.50" } });
+    await ready();
+    expect(mocks.preview).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({ payWhatYouWantAmount: 2050 }),
+    });
+  });
+
+  it.each([undefined, 1899, 5001, 0, 2000.5, "2000"])(
+    "rejects omitted or invalid WebMCP chosen amount %j before quoting or starting checkout",
+    async (amount) => {
+      mocks.loaderData = pwywData();
+      mount();
+      await ready();
+      const input = { email: "buyer@example.com", payWhatYouWantAmount: amount };
+      const previousCalls = mocks.preview.mock.calls.length;
+      await expect(executeTool("bento_prepare_checkout", input)).rejects.toThrow();
+      await expect(executeTool("bento_start_checkout", input)).rejects.toThrow();
+      expect(mocks.preview).toHaveBeenCalledTimes(previousCalls);
+      expect(mocks.checkout).not.toHaveBeenCalled();
+      expect(mocks.confirmation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requires the WebMCP start amount to match the current prepared UI amount and rechecks after confirmation", async () => {
+    mocks.loaderData = pwywData();
+    mount();
+    await ready();
+    const input = { email: "buyer@example.com", payWhatYouWantAmount: 2200 };
+    expect(mocks.tools.get("bento_prepare_checkout")!.inputSchema?.required).toContain(
+      "payWhatYouWantAmount",
+    );
+    await expect(executeTool("bento_start_checkout", input)).rejects.toThrow(/Prepare the current/);
+    await executeTool("bento_prepare_checkout", input);
+    expect(amountField()).toHaveValue("22.00");
+    await ready();
+    await expect(
+      executeTool("bento_start_checkout", { ...input, payWhatYouWantAmount: 2300 }),
+    ).rejects.toThrow(/Prepare the current/);
+    let approve!: () => void;
+    mocks.confirmation.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          approve = resolve;
+        }),
+    );
+    const starting = mocks.tools.get("bento_start_checkout")!.execute(input, {});
+    const rejection = expect(starting).rejects.toThrow(/Prepare the current/);
+    fireEvent.change(amountField(), { target: { value: "24" } });
+    await ready();
+    await act(async () => {
+      approve();
+      await rejection;
+    });
+    expect(mocks.checkout).not.toHaveBeenCalled();
+    await expect(
+      executeTool("bento_start_checkout", { ...input, payWhatYouWantAmount: 2400 }),
+    ).rejects.toThrow(/invalid destination/);
+    expect(mocks.checkout).toHaveBeenCalledWith({
+      data: expect.objectContaining({ payWhatYouWantAmount: 2400 }),
+    });
+  });
+
+  it("rejects WebMCP coupons for PWYW and custom amounts for fixed, free, and subscription offers", async () => {
+    mocks.loaderData = pwywData();
+    const view = mount();
+    await ready();
+    for (const tool of ["bento_prepare_checkout", "bento_start_checkout"]) {
+      await expect(
+        executeTool(tool, {
+          email: "buyer@example.com",
+          payWhatYouWantAmount: 2000,
+          discountCode: "FREE",
+        }),
+      ).rejects.toThrow(/Discount codes/);
+    }
+    view.unmount();
+    for (const pricing_type of ["one_time", "free", "subscription"]) {
+      const data = productData();
+      data.product.pricing_type = pricing_type;
+      mocks.loaderData = data;
+      const fixed = mount();
+      await expect(
+        executeTool("bento_start_checkout", {
+          email: "buyer@example.com",
+          payWhatYouWantAmount: 2000,
+        }),
+      ).rejects.toThrow(/does not accept/);
+      fixed.unmount();
+    }
+    expect(mocks.checkout).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when stored PWYW pricing is malformed or disagrees with the catalog price", () => {
+    const data = pwywData();
+    data.product.price_amount = 1800;
+    mocks.loaderData = data;
+    mount();
+    expect(screen.getByRole("button", { name: "Buy course" })).toBeDisabled();
+    expect(screen.getByText(/This offer's pricing is unavailable/)).toBeVisible();
+    expect(mocks.preview).not.toHaveBeenCalled();
+    fireEvent.submit(amountField().closest("form")!);
+    expect(mocks.checkout).not.toHaveBeenCalled();
   });
 });

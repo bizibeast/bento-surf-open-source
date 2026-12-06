@@ -35,8 +35,11 @@ vi.mock("./email.server", () => ({
   scheduleAudienceCampaignForCreator: vi.fn(),
 }));
 vi.mock("./request-security.server", () => ({ enforceRequestRateLimit: vi.fn() }));
-import { resolveCommerceCheckoutGrowth } from "./commerce-growth.server";
-import { saveCommerceOrderBump } from "./commerce-growth.functions";
+import {
+  resolveCommerceCheckoutGrowth,
+  secondaryCommerceIntakeError,
+} from "./commerce-growth.server";
+import { saveCommerceOrderBump, saveCommerceDiscountCode } from "./commerce-growth.functions";
 
 const primaryId = "a0ebf493-8938-4f41-b64b-eb82ec5872ac";
 const bumpId = "d15cc29b-cdf8-4ba0-b8c6-af655c9d53cc";
@@ -222,5 +225,119 @@ describe("secondary offer buyer-intake boundaries", () => {
         bumpProductId: bumpId,
       }),
     ).rejects.toThrow(/required buyer questions|purchased separately/i);
+  });
+});
+
+describe("pay what you want checkout growth boundaries", () => {
+  const pwywPrimary = () => ({
+    ...primary,
+    price_amount: 3750,
+    settings: { payWhatYouWant: { minimumAmount: 2000, maximumAmount: 5000 } },
+  });
+
+  it("adds fixed bump and recording amounts above the chosen primary amount", async () => {
+    products[1].settings = {};
+    const quote = await resolveCommerceCheckoutGrowth({
+      product: pwywPrimary(),
+      provider: "stripe",
+      bumpProductId: bumpId,
+      recordingAddonAmount: 1750,
+    });
+    expect(quote).toMatchObject({
+      primaryAmount: 3750,
+      bumpAmount: 500,
+      recordingAddonAmount: 1750,
+      subtotalAmount: 6000,
+      grossAmount: 6000,
+      discountAmount: 0,
+    });
+  });
+
+  it("rejects a coupon on a PWYW primary before consulting discount data", async () => {
+    await expect(
+      resolveCommerceCheckoutGrowth({
+        product: pwywPrimary(),
+        provider: "stripe",
+        discountCode: "SAVE10",
+      }),
+    ).rejects.toThrow(/pay.what.you.want|discount|coupon/i);
+    expect(mocks.from).not.toHaveBeenCalledWith("commerce_discount_codes");
+  });
+
+  it("rejects selecting a PWYW secondary bump even when its active rule already exists", async () => {
+    products[1].settings = {
+      payWhatYouWant: { minimumAmount: 500, maximumAmount: 1000 },
+    };
+    await expect(
+      resolveCommerceCheckoutGrowth({
+        product: primary,
+        provider: "stripe",
+        bumpProductId: bumpId,
+      }),
+    ).rejects.toThrow(/pay.what.you.want|purchased separately|choose.*amount/i);
+    expect(mocks.mutations).toEqual([]);
+  });
+
+  it("rejects activating a PWYW secondary bump without a second amount input", async () => {
+    products[1].settings = {
+      payWhatYouWant: { minimumAmount: 500, maximumAmount: 1000 },
+    };
+    await expect(saveCommerceOrderBump({ data: bumpInput })).rejects.toThrow(
+      /pay.what.you.want|purchased separately|choose.*amount/i,
+    );
+    expect(mocks.mutations).toEqual([]);
+  });
+
+  it("allows deactivating a stale rule after its secondary product switches to PWYW", async () => {
+    products[1].settings = {
+      payWhatYouWant: { minimumAmount: 500, maximumAmount: null },
+    };
+    await expect(
+      saveCommerceOrderBump({ data: { ...bumpInput, isActive: false } }),
+    ).resolves.toMatchObject({ is_active: false });
+  });
+
+  it("fails closed for malformed PWYW settings on a secondary bump", async () => {
+    products[1].settings = { payWhatYouWant: { minimumAmount: "500" } };
+    await expect(
+      resolveCommerceCheckoutGrowth({
+        product: primary,
+        provider: "stripe",
+        bumpProductId: bumpId,
+      }),
+    ).rejects.toThrow();
+    expect(mocks.mutations).toEqual([]);
+  });
+});
+
+describe("PWYW growth configuration", () => {
+  it("does not offer product-specific discounts but allows disabling an old coupon", async () => {
+    products[0].settings = { payWhatYouWant: { minimumAmount: 2000, maximumAmount: null } };
+    const data = {
+      productId: primaryId,
+      code: "SAVE10",
+      discountType: "percent" as const,
+      discountValue: 1000,
+      isActive: true,
+    };
+    await expect(saveCommerceDiscountCode({ data })).rejects.toThrow(/pay.what.you.want/i);
+    expect(mocks.mutations).toEqual([]);
+    await expect(
+      saveCommerceDiscountCode({ data: { ...data, isActive: false } }),
+    ).resolves.toMatchObject({ is_active: false });
+  });
+  it("allows content included under a bundle price without treating it as a separate payment", () => {
+    const item = {
+      kind: "course",
+      settings: { payWhatYouWant: { minimumAmount: 2000, maximumAmount: 5000 } },
+    };
+    expect(secondaryCommerceIntakeError(item)).toBeTruthy();
+    expect(secondaryCommerceIntakeError(item, { includedInBundle: true })).toBeNull();
+    expect(
+      secondaryCommerceIntakeError(
+        { ...item, settings: { ...item.settings, ...sectionSettings(true) } },
+        { includedInBundle: true },
+      ),
+    ).toBeTruthy();
   });
 });

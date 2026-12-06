@@ -14,6 +14,7 @@ import {
 } from "@/lib/commerce-growth.server";
 import { publicProductSuccessPath, publicProductUrl } from "@/lib/application-urls";
 import { creatorPaymentCompatibility } from "@/lib/payment-providers";
+import { commercePayWhatYouWantSettings } from "@/lib/commerce-pay-what-you-want";
 
 type CheckoutProduct = {
   id: string;
@@ -28,6 +29,7 @@ type CheckoutProduct = {
   price_amount: number;
   currency: string;
   billing_interval: "day" | "week" | "month" | "year" | null;
+  settings?: unknown;
 };
 
 function randomAccessToken() {
@@ -80,6 +82,8 @@ async function syncedPolarProduct(
 ) {
   if (!account) throw new Error("Connect Polar in Settings before accepting payments.");
   const db = supabaseAdmin as any;
+  const payWhatYouWant = commercePayWhatYouWantSettings(product);
+  if (payWhatYouWant) product = { ...product, price_amount: payWhatYouWant.minimumAmount };
   const syncHash = await productSyncHash(product);
   const { data: existing, error } = await db
     .from("commerce_product_provider_refs")
@@ -213,6 +217,22 @@ export async function createPolarCommerceCheckout(input: {
   try {
     checkout = await polar.checkouts.create({
       products: [remoteProductId],
+      ...(commercePayWhatYouWantSettings(input.product)
+        ? {
+            // An ad-hoc fixed price pins this checkout to the amount validated
+            // by Bento without creating a catalogue product for every buyer.
+            prices: {
+              [remoteProductId]: [
+                {
+                  amountType: "fixed" as const,
+                  priceAmount: input.product.price_amount,
+                  priceCurrency: input.product.currency as any,
+                },
+              ],
+            },
+            allowDiscountCodes: false,
+          }
+        : {}),
       customerEmail: buyerEmail,
       customerName: input.name || null,
       successUrl: `${(process.env.VITE_PUBLIC_URL || "http://localhost:8080").replace(/\/$/, "")}${publicProductSuccessPath(

@@ -22,7 +22,7 @@ vi.mock("@tanstack/react-start", () => ({
       },
       handler:
         (fn: any) =>
-        ({ data }: any) =>
+        async ({ data }: any) =>
           fn({ data: validator(data), context: {} }),
     };
     return chain;
@@ -47,19 +47,6 @@ vi.mock("./plans", async (original) => ({
 vi.mock("./payment-connection-policy.server", async (original) => ({
   ...(await original<typeof import("./payment-connection-policy.server")>()),
   requireReadyCreatorPaymentProvider: vi.fn(),
-}));
-vi.mock("./commerce-growth.server", () => ({
-  resolveCommerceCheckoutGrowth: async ({ product }: any) => ({
-    primaryAmount: product.price_amount,
-    subtotalAmount: product.price_amount,
-    grossAmount: product.price_amount,
-    discountAmount: 0,
-    recordingAddonAmount: 0,
-    bumpAmount: 0,
-    bumpProductId: null,
-    discountCodeId: null,
-    attribution: {},
-  }),
 }));
 vi.mock("./secret-crypto.server", () => ({
   encryptServerSecret: async (value: string) => value,
@@ -87,7 +74,11 @@ vi.mock("@/integrations/creem/checkout.server", () => ({
   createCreemCommerceCheckout: (input: unknown) => mocks.adapter("creem", input),
 }));
 
-import { createCommerceCheckout, productDraftSchema } from "./commerce.functions";
+import {
+  createCommerceCheckout,
+  previewCommerceCheckout,
+  productDraftSchema,
+} from "./commerce.functions";
 import { commerceBuyerQuestions, commerceBuyerQuestionsVersion } from "./commerce-buyer-questions";
 import { commerceProductPublishabilityError } from "./commerce";
 
@@ -228,5 +219,155 @@ describe("buyer questions at the canonical checkout boundary", () => {
     };
     expect(productDraftSchema.safeParse(product).success).toBe(false);
     expect(commerceProductPublishabilityError(product)).toMatch(/20/);
+  });
+});
+
+describe("pay what you want at the canonical checkout boundary", () => {
+  const enablePwyw = (maximumAmount: number | null = 5000) => {
+    mocks.product.settings.payWhatYouWant = { minimumAmount: 1900, maximumAmount };
+  };
+  const purchase = (payWhatYouWantAmount?: number) => ({
+    ...input(),
+    ...(payWhatYouWantAmount === undefined ? {} : { payWhatYouWantAmount }),
+  });
+  const preview = (payWhatYouWantAmount?: number) =>
+    previewCommerceCheckout({
+      data: {
+        productId: mocks.product.id,
+        ...(payWhatYouWantAmount === undefined ? {} : { payWhatYouWantAmount }),
+      },
+    });
+
+  it.each(["stripe", "paypal", "razorpay", "polar", "dodo", "creem"])(
+    "quotes and forwards the buyer-selected amount to %s with private answers intact",
+    async (provider) => {
+      mocks.provider = provider;
+      enablePwyw();
+      const quote = await preview(3750);
+      expect(quote).toMatchObject({ primaryAmount: 3750, grossAmount: 3750 });
+      await createCommerceCheckout({ data: purchase(3750) });
+      expect(mocks.adapter).toHaveBeenCalledExactlyOnceWith(
+        provider,
+        expect.objectContaining({
+          product: expect.objectContaining({ price_amount: 3750, pricing_type: "one_time" }),
+          growth: expect.objectContaining({ primaryAmount: 3750, grossAmount: quote.grossAmount }),
+          buyerAnswers: [{ question: question.question, answer: "Build a course" }],
+        }),
+      );
+      expect(mocks.product.price_amount).toBe(1900);
+    },
+  );
+
+  it.each([undefined, 0, -1, 1899, 5001, 1900.5, 100_000_000])(
+    "rejects invalid selected amount %s in both preview and checkout before a provider call",
+    async (amount) => {
+      enablePwyw();
+      await expect(preview(amount)).rejects.toThrow();
+      await expect(createCommerceCheckout({ data: purchase(amount) })).rejects.toThrow();
+      expect(mocks.adapter).not.toHaveBeenCalled();
+      expect(mocks.rpc).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([1900, 5000])("accepts the inclusive selected-amount boundary %s", async (amount) => {
+    enablePwyw();
+    expect(await preview(amount)).toMatchObject({ primaryAmount: amount, grossAmount: amount });
+    await createCommerceCheckout({ data: purchase(amount) });
+    expect(mocks.adapter.mock.calls[0][1].product.price_amount).toBe(amount);
+  });
+
+  it("accepts an uncapped offer up to the shared monetary ceiling", async () => {
+    enablePwyw(null);
+    expect(await preview(99_999_999)).toMatchObject({ grossAmount: 99_999_999 });
+    await createCommerceCheckout({ data: purchase(99_999_999) });
+    expect(mocks.adapter.mock.calls[0][1].product.price_amount).toBe(99_999_999);
+  });
+
+  it.each(["one_time", "free", "subscription"])(
+    "rejects selected-amount injection into an ordinary %s offer",
+    async (pricingType) => {
+      mocks.product.pricing_type = pricingType;
+      mocks.product.price_amount = pricingType === "free" ? 0 : 1900;
+      mocks.product.billing_interval = pricingType === "subscription" ? "month" : null;
+      await expect(preview(3750)).rejects.toThrow();
+      await expect(createCommerceCheckout({ data: purchase(3750) })).rejects.toThrow();
+      expect(mocks.adapter).not.toHaveBeenCalled();
+      expect(mocks.rpc).not.toHaveBeenCalled();
+    },
+  );
+
+  it("revalidates the current limits after a previously valid preview", async () => {
+    enablePwyw();
+    expect(await preview(3750)).toMatchObject({ grossAmount: 3750 });
+    mocks.product.settings.payWhatYouWant.maximumAmount = 3000;
+    await expect(createCommerceCheckout({ data: purchase(3750) })).rejects.toThrow();
+    expect(mocks.adapter).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale chosen amount after the creator switches back to fixed pricing", async () => {
+    enablePwyw();
+    expect(await preview(3750)).toMatchObject({ grossAmount: 3750 });
+    delete mocks.product.settings.payWhatYouWant;
+    await expect(createCommerceCheckout({ data: purchase(3750) })).rejects.toThrow();
+    expect(mocks.adapter).not.toHaveBeenCalled();
+  });
+
+  it("rejects coupons in preview and checkout for a PWYW product", async () => {
+    enablePwyw();
+    await expect(
+      previewCommerceCheckout({
+        data: {
+          productId: mocks.product.id,
+          payWhatYouWantAmount: 3750,
+          discountCode: "SAVE10",
+        },
+      }),
+    ).rejects.toThrow(/pay.what.you.want|discount|coupon/i);
+    await expect(
+      createCommerceCheckout({ data: { ...purchase(3750), discountCode: "SAVE10" } }),
+    ).rejects.toThrow(/pay.what.you.want|discount|coupon/i);
+    expect(mocks.adapter).not.toHaveBeenCalled();
+    expect(mocks.from).not.toHaveBeenCalledWith("commerce_discount_codes");
+  });
+
+  it.each(
+    [
+      null,
+      [],
+      { minimumAmount: 0, maximumAmount: null },
+      { minimumAmount: "1900", maximumAmount: 5000 },
+      { minimumAmount: 1900, maximumAmount: 1800 },
+      { minimumAmount: 1900, maximumAmount: 5000.5 },
+      { minimumAmount: 1900, maximumAmount: 100_000_000 },
+      { minimumAmount: 2000, maximumAmount: 5000 },
+    ].map((settings) => ({ settings })),
+  )("fails closed for malformed persisted settings $settings", async ({ settings }) => {
+    mocks.product.settings.payWhatYouWant = settings;
+    await expect(preview()).rejects.toThrow();
+    await expect(preview(3750)).rejects.toThrow();
+    await expect(createCommerceCheckout({ data: purchase() })).rejects.toThrow();
+    await expect(createCommerceCheckout({ data: purchase(3750) })).rejects.toThrow();
+    expect(mocks.adapter).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("rejects selected-amount injection into a fixed authenticated priority follow-up", async () => {
+    mocks.product.kind = "priority_dm";
+    mocks.product.settings.responseTimeHours = 48;
+    mocks.customer.mockResolvedValue({
+      customer: { email_normalized: "buyer@example.com", name: "Buyer" },
+    });
+    await expect(
+      createCommerceCheckout({
+        data: {
+          productId: mocks.product.id,
+          priorityDmRequestId: "55555555-5555-4555-8555-555555555555",
+          email: "buyer@example.com",
+          answers: { priority_message: "Follow-up" },
+          payWhatYouWantAmount: 3750,
+        },
+      }),
+    ).rejects.toThrow();
+    expect(mocks.adapter).not.toHaveBeenCalled();
   });
 });

@@ -143,6 +143,7 @@ export async function loadSystemPageItems(
                 product.price_amount,
                 product.currency,
                 product.billing_interval,
+                product.settings,
               ),
               soldOut: Boolean(
                 product.inventory_limit && product.sales_count >= product.inventory_limit,
