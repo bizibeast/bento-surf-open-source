@@ -56,6 +56,8 @@ import { getPlan, requirePlanEntitlement } from "./plan.server";
 import { availabilityFromRow, availabilitySchema, DEFAULT_AVAILABILITY } from "./booking";
 import { clearPublicBookingCalendarCache } from "./public-booking-calendar-cache.server";
 import { normalizeCommerceDiscountCode } from "./commerce-growth";
+import { secondaryCommerceIntakeError } from "./commerce-growth.server";
+import { hasCommercePayWhatYouWantSettings } from "./commerce-pay-what-you-want";
 import { creatorPaymentSupportsCheckoutAdjustments } from "./payment-providers";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { SOCIAL_CONNECTION_LIST_LIMIT } from "./large-table-columns";
@@ -332,6 +334,14 @@ export function mergeMcpProductDraft(
     current.settings && typeof current.settings === "object" && !Array.isArray(current.settings)
       ? (current.settings as Record<string, unknown>)
       : {};
+  const mergedSettings = patchSettings ? { ...currentSettings, ...patchSettings } : currentSettings;
+  if (
+    patchSettings &&
+    Object.hasOwn(patchSettings, "payWhatYouWant") &&
+    patchSettings.payWhatYouWant === null
+  ) {
+    delete mergedSettings.payWhatYouWant;
+  }
   return {
     kind: current.kind,
     title: current.title,
@@ -347,9 +357,7 @@ export function mergeMcpProductDraft(
     inventory_limit: current.inventory_limit ?? null,
     noindex: Boolean(current.noindex),
     ...patch,
-    ...(Object.hasOwn(patch, "settings") && patchSettings
-      ? { settings: { ...currentSettings, ...patchSettings } }
-      : {}),
+    ...(Object.hasOwn(patch, "settings") && patchSettings ? { settings: mergedSettings } : {}),
   };
 }
 
@@ -884,19 +892,24 @@ export async function mutateDiscount(context: CreatorMcpContext, input: unknown)
   if (data.productId) {
     const { data: product } = await client
       .from("commerce_products")
-      .select("pricing_type,price_amount,currency")
+      .select("pricing_type,price_amount,currency,settings")
       .eq("id", data.productId)
       .eq("creator_id", context.userId)
       .maybeSingle();
     if (!product) throw new Error("Product not found.");
-    if (product.pricing_type !== "one_time") {
-      throw new Error("Discount codes can only be used with one-time products.");
-    }
-    if (data.discountType === "fixed" && data.currency !== product.currency) {
-      throw new Error(`Use ${product.currency.toUpperCase()} for this fixed discount.`);
-    }
-    if (data.discountType === "fixed" && data.discountValue >= product.price_amount) {
-      throw new Error("The discount must leave a positive checkout total.");
+    if (data.isActive) {
+      if (product.pricing_type !== "one_time") {
+        throw new Error("Discount codes can only be used with one-time products.");
+      }
+      if (hasCommercePayWhatYouWantSettings(product)) {
+        throw new Error("Discount codes are not available for pay-what-you-want offers.");
+      }
+      if (data.discountType === "fixed" && data.currency !== product.currency) {
+        throw new Error(`Use ${product.currency.toUpperCase()} for this fixed discount.`);
+      }
+      if (data.discountType === "fixed" && data.discountValue >= product.price_amount) {
+        throw new Error("The discount must leave a positive checkout total.");
+      }
     }
   }
   if (data.isActive) await requireCheckoutAdjustmentProvider(context.userId);
@@ -1064,13 +1077,13 @@ export async function mutateOrderBump(context: CreatorMcpContext, input: unknown
   const [primaryResult, bumpResult] = await Promise.all([
     client
       .from("commerce_products")
-      .select("id,status,pricing_type,currency,inventory_limit,sales_count")
+      .select("id,kind,settings,status,pricing_type,currency,inventory_limit,sales_count")
       .eq("id", data.primaryProductId)
       .eq("creator_id", context.userId)
       .maybeSingle(),
     client
       .from("commerce_products")
-      .select("id,status,pricing_type,currency,inventory_limit,sales_count")
+      .select("id,kind,settings,status,pricing_type,currency,inventory_limit,sales_count")
       .eq("id", data.bumpProductId)
       .eq("creator_id", context.userId)
       .maybeSingle(),
@@ -1085,6 +1098,8 @@ export async function mutateOrderBump(context: CreatorMcpContext, input: unknown
     throw new Error("The main product and order bump must use the same currency.");
   }
   if (data.isActive) {
+    const intakeError = secondaryCommerceIntakeError(bump);
+    if (intakeError) throw new Error(intakeError);
     if (primary.status !== "published" || bump.status !== "published") {
       throw new Error("Publish both products before activating an order bump.");
     }

@@ -8,6 +8,13 @@ import {
 import { loadPublicCreatorPage } from "./profile.functions";
 import { loadPublicCreatorChrome } from "./public-creator-chrome.server";
 import { isCommerceProductListed } from "./commerce-visibility";
+import {
+  hasCommercePayWhatYouWantSettings,
+  commercePayWhatYouWantAmountSchema,
+  commercePayWhatYouWantProviderError,
+  commercePayWhatYouWantError,
+  resolveCommercePayWhatYouWantAmount,
+} from "./commerce-pay-what-you-want";
 import { invalidateCreatorPageCaches } from "./pages.functions";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Commerce tables are introduced by the pending staging migration; remove after regenerating Supabase types. */
 import { createServerFn } from "@tanstack/react-start";
@@ -212,6 +219,13 @@ export const productDraftSchema = z
     noindex: z.boolean().optional(),
   })
   .superRefine((value, context) => {
+    const flexiblePriceError = commercePayWhatYouWantError(value);
+    if (flexiblePriceError)
+      context.addIssue({
+        code: "custom",
+        path: ["settings", "payWhatYouWant"],
+        message: flexiblePriceError,
+      });
     if (
       value.settings.communityAvatarUrl !== undefined &&
       !communityImageUrlSchema.safeParse(value.settings.communityAvatarUrl).success
@@ -561,7 +575,7 @@ async function requireCommerceDeliveryIntegrations(
       );
     if (
       bundledProducts.some((item: { kind: string; settings: unknown }) =>
-        secondaryCommerceIntakeError(item),
+        secondaryCommerceIntakeError(item, { includedInBundle: true }),
       )
     ) {
       throw new Error(
@@ -595,6 +609,8 @@ async function commerceRuntimeAvailabilityError(
       product.pricing_type === "free" && recordingAddonAmount > 0
         ? ("one_time" as const)
         : product.pricing_type;
+    const flexibleGatewayError = commercePayWhatYouWantProviderError(product, configuredProvider);
+    if (flexibleGatewayError) return flexibleGatewayError;
     if (effectivePricingType === "free") return null;
     const deployment = process.env.APP_ENV || process.env.VITE_APP_ENV || "production";
     if (configuredProvider === "mock" && deployment === "staging") return null;
@@ -1187,6 +1203,8 @@ export async function validateCommerceProductPublication(
   const configuredProvider = String(
     profile?.commerce_payment_provider || process.env.COMMERCE_PAYMENT_PROVIDER || "disabled",
   );
+  const flexibleGatewayError = commercePayWhatYouWantProviderError(product, configuredProvider);
+  if (flexibleGatewayError) throw new Error(flexibleGatewayError);
   if (configuredProvider === "mock" && deployment === "staging") return;
 
   const compatibility = creatorPaymentCompatibility(
@@ -1203,7 +1221,7 @@ export async function validateCommerceProductPublication(
   }
 
   const [discountResult, primaryBumpResult, attachedBumpResult] = await Promise.all([
-    effectivePricingType === "one_time"
+    effectivePricingType === "one_time" && !hasCommercePayWhatYouWantSettings(product)
       ? commerceDb(supabaseAdmin)
           .from("commerce_discount_codes")
           .select("id, product_id, discount_type, discount_value, currency")
@@ -1227,6 +1245,10 @@ export async function validateCommerceProductPublication(
   if (discountResult.error) throw new Error(discountResult.error.message);
   if (primaryBumpResult.error) throw new Error(primaryBumpResult.error.message);
   if (attachedBumpResult.error) throw new Error(attachedBumpResult.error.message);
+  if (hasCommercePayWhatYouWantSettings(product) && attachedBumpResult.data?.length)
+    throw new Error(
+      "Disable active order bumps that use this offer as an add-on before enabling pay what you want.",
+    );
 
   const productDiscounts = (discountResult.data || []).filter(
     (discount: any) => discount.product_id === product.id,
@@ -1299,6 +1321,11 @@ export async function validateCommerceProductPublication(
     );
   }
   await requireReadyCreatorPaymentProvider(creatorId, configuredProvider as CreatorPaymentProvider);
+  if (configuredProvider === "creem" && hasCommercePayWhatYouWantSettings(product)) {
+    const { validateCreemPayWhatYouWantPublication } =
+      await import("@/integrations/creem/checkout.server");
+    await validateCreemPayWhatYouWantPublication(product);
+  }
 }
 
 export const updateCommerceProduct = createServerFn({ method: "POST" })
@@ -1947,6 +1974,7 @@ export const previewCommerceCheckout = createServerFn({ method: "POST" })
     z
       .object({
         productId: uuidSchema,
+        payWhatYouWantAmount: commercePayWhatYouWantAmountSchema.optional(),
         discountCode: z.string().trim().max(32).optional(),
         bumpProductId: uuidSchema.optional(),
         recordingAddon: z.boolean().default(false),
@@ -1972,6 +2000,7 @@ export const previewCommerceCheckout = createServerFn({ method: "POST" })
     const profile = await requirePublishedCommerceCreator(product.creator_id);
     const publishabilityError = commerceProductPublishabilityError(product);
     if (publishabilityError) throw new Error(publishabilityError);
+    const primaryAmount = resolveCommercePayWhatYouWantAmount(product, data.payWhatYouWantAmount);
     const bundledProducts = await requireCommerceDeliveryIntegrations(product);
     const configuredProvider = String(
       profile?.commerce_payment_provider || process.env.COMMERCE_PAYMENT_PROVIDER || "disabled",
@@ -2007,12 +2036,18 @@ export const previewCommerceCheckout = createServerFn({ method: "POST" })
       );
     }
     const growth = await resolveCommerceCheckoutGrowth({
-      product,
+      product: { ...product, price_amount: primaryAmount },
       provider: configuredProvider,
       discountCode: data.discountCode,
       bumpProductId: data.bumpProductId,
       recordingAddonAmount,
     });
+    const flexibleGatewayError = commercePayWhatYouWantProviderError(
+      product,
+      configuredProvider,
+      growth.grossAmount,
+    );
+    if (flexibleGatewayError) throw new Error(flexibleGatewayError);
     if (growth.bumpProductId) {
       const bumpAvailability = await commerceOrderBumpAvailability(db, {
         bumpProductId: growth.bumpProductId,
@@ -2177,6 +2212,7 @@ export const createCommerceCheckout = createServerFn({ method: "POST" })
     z
       .object({
         productId: uuidSchema,
+        payWhatYouWantAmount: commercePayWhatYouWantAmountSchema.optional(),
         priorityDmRequestId: uuidSchema.optional(),
         email: z.string().trim().email().max(254),
         name: z.string().trim().max(120).optional(),
@@ -2248,15 +2284,23 @@ export const createCommerceCheckout = createServerFn({ method: "POST" })
       ? customerIdentity.customer.email_normalized
       : data.email.toLowerCase();
     const buyerName = customerIdentity ? customerIdentity.customer.name : data.name;
+    if (priorityDmRequest && data.payWhatYouWantAmount !== undefined)
+      throw new Error("Paid follow-ups do not accept a custom payment amount.");
+    const primaryAmount = priorityDmRequest
+      ? priorityDmRequest.followUpPriceAmount
+      : resolveCommercePayWhatYouWantAmount(product, data.payWhatYouWantAmount);
+    const followUpSettings = { ...product.settings };
+    delete followUpSettings.payWhatYouWant;
     const checkoutSourceProduct = priorityDmRequest
       ? {
           ...product,
           title: `Follow-up · ${product.title}`,
           pricing_type: "one_time" as const,
           price_amount: priorityDmRequest.followUpPriceAmount,
+          settings: followUpSettings,
           currency: priorityDmRequest.currency,
         }
-      : product;
+      : { ...product, price_amount: primaryAmount };
     const buyerAnswers: CommerceBuyerAnswer[] = priorityDmRequest
       ? [priorityDmFollowUpAnswer(priorityDmRequest.id, message)]
       : parseCommerceBuyerAnswers({
@@ -2306,6 +2350,12 @@ export const createCommerceCheckout = createServerFn({ method: "POST" })
       attribution: data.attribution,
     });
     growth.attribution.newsletter_opt_in = String(data.newsletterOptIn);
+    const flexibleGatewayError = commercePayWhatYouWantProviderError(
+      checkoutSourceProduct,
+      configuredProvider,
+      growth.grossAmount,
+    );
+    if (flexibleGatewayError) throw new Error(flexibleGatewayError);
     if (growth.bumpProductId) {
       const bumpAvailability = await commerceOrderBumpAvailability(db, {
         bumpProductId: growth.bumpProductId,

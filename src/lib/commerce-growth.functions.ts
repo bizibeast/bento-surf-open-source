@@ -3,6 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { hasCommercePayWhatYouWantSettings } from "./commerce-pay-what-you-want";
 import { normalizeCommerceDiscountCode } from "./commerce-growth";
 import { secondaryCommerceIntakeError } from "./commerce-growth.server";
 import {
@@ -678,21 +679,31 @@ export const saveCommerceDiscountCode = createServerFn({ method: "POST" })
     if (data.productId) {
       const { data: ownedProduct, error: productError } = await db
         .from("commerce_products")
-        .select("id, pricing_type, price_amount, currency")
+        .select("id, pricing_type, price_amount, currency, settings")
         .eq("id", data.productId)
         .eq("creator_id", context.userId)
         .maybeSingle();
       if (productError) throw new Error(productError.message);
       if (!ownedProduct) throw new Error("Product not found.");
-      if (ownedProduct.pricing_type !== "one_time") {
+      if (data.isActive && hasCommercePayWhatYouWantSettings(ownedProduct))
+        throw new Error("Discount codes are not available for pay-what-you-want offers.");
+      if (data.isActive && ownedProduct.pricing_type !== "one_time") {
         throw new Error("Discount codes can only be used with one-time products.");
       }
-      if (data.discountType === "fixed" && data.currency !== ownedProduct.currency) {
+      if (
+        data.isActive &&
+        data.discountType === "fixed" &&
+        data.currency !== ownedProduct.currency
+      ) {
         throw new Error(
           `Use ${ownedProduct.currency.toUpperCase()} for this product's fixed discount.`,
         );
       }
-      if (data.discountType === "fixed" && data.discountValue >= ownedProduct.price_amount) {
+      if (
+        data.isActive &&
+        data.discountType === "fixed" &&
+        data.discountValue >= ownedProduct.price_amount
+      ) {
         throw new Error("The discount must leave a positive checkout total.");
       }
     }

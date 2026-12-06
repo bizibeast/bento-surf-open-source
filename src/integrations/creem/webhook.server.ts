@@ -105,6 +105,7 @@ async function fulfill(input: {
   subscriptionPeriodStart?: string;
   subscriptionPeriodEnd?: string;
   amount: number;
+  taxAmount?: number;
   currency: string;
   buyerEmail?: string;
   buyerName?: string;
@@ -128,7 +129,7 @@ async function fulfill(input: {
     p_platform_fee_bps: 0,
     p_platform_fee_amount: 0,
     p_processor_fee_amount: 0,
-    p_tax_amount: 0,
+    p_tax_amount: input.taxAmount || 0,
     p_net_amount: input.amount,
     p_currency: input.currency.toLowerCase(),
     p_metadata: commerceOrderMetadata(input.session, {
@@ -165,17 +166,71 @@ async function checkoutCompleted(event: any, account: CreemPaymentAccount) {
   if (session.provider_checkout_id && session.provider_checkout_id !== checkout.id) {
     throw new Error("Creem checkout does not match the Bento payment session.");
   }
+  let amount = Number(checkout.order?.amount);
+  let taxAmount = 0;
+  let paymentMetadata: Record<string, unknown> = {};
+  if (session.metadata?.pay_what_you_want === true) {
+    const order = checkout.order || {};
+    const currency = String(order.currency || "").toLowerCase();
+    const fxCurrency = order.fx_currency ? String(order.fx_currency).toLowerCase() : null;
+    // The price and subtotal are in the product currency. Paid, due, tax and
+    // discount amounts are in the charged currency (fx_currency if present).
+    // Verify full collection within that currency without converting money.
+    if (
+      currency !== String(session.currency).toLowerCase() ||
+      (order.discount_amount !== undefined && order.discount_amount !== 0) ||
+      order.discount ||
+      checkout.discount ||
+      !Number.isSafeInteger(order.sub_total) ||
+      order.sub_total !== session.gross_amount ||
+      !Number.isSafeInteger(order.amount) ||
+      order.amount !== order.sub_total ||
+      !Number.isSafeInteger(order.amount_paid) ||
+      !Number.isSafeInteger(order.amount_due) ||
+      !Number.isSafeInteger(order.tax_amount) ||
+      order.tax_amount < 0 ||
+      order.amount_paid <= order.tax_amount ||
+      order.amount_paid !== order.amount_due ||
+      (fxCurrency
+        ? !/^[a-z]{3}$/.test(fxCurrency) ||
+          fxCurrency === currency ||
+          (order.fx_amount != null &&
+            (!Number.isSafeInteger(order.fx_amount) || order.fx_amount <= 0))
+        : order.amount_paid - order.tax_amount !== order.sub_total)
+    ) {
+      throw new Error("Creem collected amount does not match this pay-what-you-want checkout.");
+    }
+    amount = order.sub_total;
+    // Creem's webhook guide and API schema differ on fx_amount's relation to
+    // tax. Full signed paid == due verifies collection without assuming that
+    // fx_amount includes tax. Keep converted tax in its charged currency;
+    // neither pretax price field supplies the product-currency tax amount.
+    taxAmount = fxCurrency ? 0 : order.tax_amount;
+    paymentMetadata = {
+      creem_amount_paid: order.amount_paid,
+      creem_amount_due: order.amount_due,
+      creem_tax_amount: order.tax_amount,
+      creem_paid_currency: fxCurrency || currency,
+      ...(fxCurrency ? { provider_reported_tax_unavailable: true } : {}),
+      ...(fxCurrency ? { creem_fx_amount: order.fx_amount, creem_fx_currency: fxCurrency } : {}),
+    };
+  }
   await fulfill({
     account,
     session,
     providerProductId: String(checkout.product?.id || checkout.order?.product || ""),
     checkoutId: String(checkout.id || ""),
     paymentId: String(checkout.order?.id || ""),
-    amount: Number(checkout.order?.amount),
+    amount,
+    taxAmount,
     currency: String(checkout.order?.currency || ""),
     buyerEmail: checkout.customer?.email,
     buyerName: checkout.customer?.name,
-    metadata: { creem_order_id: checkout.order?.id, creem_customer_id: checkout.customer?.id },
+    metadata: {
+      creem_order_id: checkout.order?.id,
+      creem_customer_id: checkout.customer?.id,
+      ...paymentMetadata,
+    },
   });
 }
 

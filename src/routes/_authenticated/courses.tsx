@@ -133,6 +133,7 @@ function CoursesWorkspace() {
                         course.price_amount,
                         course.currency,
                         course.billing_interval,
+                        course.settings,
                       )}
                     </p>
                     <div className="mt-5 flex flex-wrap gap-2">

@@ -33,6 +33,8 @@ import {
   updateCreatorProfile,
   getProfileWorkspace,
   mutateProduct,
+  mutateDiscount,
+  mutateOrderBump,
   mergeMcpBlockContent,
   mergeMcpProductDraft,
   type CreatorMcpContext,
@@ -42,6 +44,189 @@ const context: CreatorMcpContext = {
   userId: "00000000-0000-4000-8000-000000000001",
   supabase: {} as SupabaseClient<Database>,
 };
+
+describe("native MCP PWYW growth-rule boundaries", () => {
+  const primaryId = "10000000-0000-4000-8000-000000000001";
+  const bumpId = "10000000-0000-4000-8000-000000000002";
+  const ruleId = "10000000-0000-4000-8000-000000000003";
+  let products: Record<string, any>[];
+  let writes: Array<{ table: string; value: Record<string, unknown> }>;
+  const pwyw = { payWhatYouWant: { minimumAmount: 500, maximumAmount: null } };
+  const bumpInput = {
+    action: "save",
+    primaryProductId: primaryId,
+    bumpProductId: bumpId,
+    headline: "Add the extra guide",
+    isActive: true,
+  };
+  const discountInput = {
+    action: "save",
+    productId: bumpId,
+    code: "SAVE10",
+    discountType: "percent",
+    discountValue: 1000,
+    isActive: true,
+  };
+  beforeEach(() => {
+    writes = [];
+    products = [primaryId, bumpId].map((id) => ({
+      id,
+      creator_id: context.userId,
+      kind: "course",
+      status: "published",
+      pricing_type: "one_time",
+      price_amount: id === primaryId ? 2000 : 500,
+      currency: "usd",
+      inventory_limit: null,
+      sales_count: 0,
+      settings: {},
+    }));
+    adminFrom.mockReset().mockImplementation((table: string) => {
+      const filters: Array<[string, unknown]> = [];
+      let columns = "*";
+      let mutation: Record<string, unknown> | undefined;
+      const execute = async () => {
+        if (mutation) return { data: { id: ruleId, ...mutation }, error: null };
+        const rows =
+          table === "commerce_products"
+            ? products
+            : [{ id: context.userId, commerce_payment_provider: "stripe" }];
+        const row = rows.find((candidate) =>
+          filters.every(([key, value]) => candidate[key] === value),
+        );
+        return {
+          data: row
+            ? columns === "*"
+              ? row
+              : Object.fromEntries(columns.split(",").map((key) => [key.trim(), row[key.trim()]]))
+            : null,
+          error: null,
+        };
+      };
+      const query = {
+        select: (value: string) => {
+          columns = value;
+          return query;
+        },
+        eq: (key: string, value: unknown) => {
+          filters.push([key, value]);
+          return query;
+        },
+        insert: (value: Record<string, unknown>) => {
+          mutation = value;
+          writes.push({ table, value });
+          return query;
+        },
+        update: (value: Record<string, unknown>) => {
+          mutation = value;
+          writes.push({ table, value });
+          return query;
+        },
+        maybeSingle: execute,
+        single: execute,
+      };
+      return query;
+    });
+  });
+
+  it.each([undefined, ruleId])(
+    "rejects activating a PWYW secondary bump, including existing rule %s",
+    async (id) => {
+      products[1].settings = pwyw;
+      await expect(
+        mutateOrderBump(context, { ...bumpInput, ...(id ? { id } : {}) }),
+      ).rejects.toThrow(/pay.what.you.want|purchased separately/i);
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it("allows deactivating an existing rule whose secondary product now requires a chosen amount", async () => {
+    products[1].settings = pwyw;
+    await expect(
+      mutateOrderBump(context, { ...bumpInput, id: ruleId, isActive: false }),
+    ).resolves.toMatchObject({ is_active: false });
+    expect(writes).toHaveLength(1);
+  });
+
+  it("allows fixed extras above a PWYW primary amount", async () => {
+    products[0].settings = { payWhatYouWant: { minimumAmount: 2000, maximumAmount: 3000 } };
+    await expect(mutateOrderBump(context, bumpInput)).resolves.toMatchObject({
+      is_active: true,
+      bump_product_id: bumpId,
+    });
+  });
+
+  it("uses the shared secondary intake rule for required priority messages", async () => {
+    products[1].kind = "priority_dm";
+    await expect(mutateOrderBump(context, bumpInput)).rejects.toThrow(
+      /priority|purchased separately/i,
+    );
+    expect(writes).toEqual([]);
+  });
+
+  it.each([undefined, ruleId])(
+    "rejects an active product-specific PWYW discount, including existing code %s",
+    async (id) => {
+      products[1].settings = pwyw;
+      await expect(
+        mutateDiscount(context, { ...discountInput, ...(id ? { id } : {}) }),
+      ).rejects.toThrow(/pay.what.you.want|discount/i);
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it("allows deactivating an existing PWYW product-specific discount", async () => {
+    products[1].settings = pwyw;
+    await expect(
+      mutateDiscount(context, { ...discountInput, id: ruleId, isActive: false }),
+    ).resolves.toMatchObject({ is_active: false });
+    expect(writes).toHaveLength(1);
+  });
+
+  it.each(["usd", "eur"])(
+    "allows disabling a historical %s fixed coupon after the PWYW minimum drops below its value",
+    async (currency) => {
+      products[1].price_amount = 100;
+      products[1].settings = { payWhatYouWant: { minimumAmount: 100, maximumAmount: null } };
+      await expect(
+        mutateDiscount(context, {
+          ...discountInput,
+          id: ruleId,
+          discountType: "fixed",
+          discountValue: 500,
+          currency,
+          isActive: false,
+        }),
+      ).resolves.toMatchObject({ is_active: false, discount_value: 500, currency });
+      expect(writes).toHaveLength(1);
+    },
+  );
+
+  it.each(["usd", "eur"])(
+    "continues rejecting an active historical %s coupon against a cheaper fixed product",
+    async (currency) => {
+      products[1].price_amount = 100;
+      await expect(
+        mutateDiscount(context, {
+          ...discountInput,
+          id: ruleId,
+          discountType: "fixed",
+          discountValue: 500,
+          currency,
+        }),
+      ).rejects.toThrow(/positive checkout|use USD/i);
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it("keeps creator-wide discounts available for ordinary products", async () => {
+    products[1].settings = pwyw;
+    await expect(
+      mutateDiscount(context, { ...discountInput, productId: null }),
+    ).resolves.toMatchObject({ product_id: null, is_active: true });
+    expect(adminFrom).not.toHaveBeenCalledWith("commerce_products");
+  });
+});
 
 describe("MCP owned-page behavior", () => {
   beforeEach(() => vi.mocked(getPlan).mockReset().mockResolvedValue("store"));
@@ -815,6 +1000,85 @@ describe("MCP commerce executor parity", () => {
       .mockReset()
       .mockRejectedValue(new Error("Connect a payment provider"));
     vi.mocked(verifyCommerceProductAssets).mockClear();
+  });
+
+  it.each([
+    { pricing_type: "one_time", billing_interval: null },
+    { pricing_type: "subscription", billing_interval: "month" },
+  ])(
+    "clears PWYW explicitly on update to $pricing_type while preserving delivery settings",
+    async (pricing) => {
+      const current: any = productRow({ pricing_type: "one_time", price_amount: 500 });
+      current.settings = {
+        ...current.settings,
+        website: { sections: [{ id: "intro", title: "Welcome", body: "Keep this section" }] },
+        payWhatYouWant: { minimumAmount: 500, maximumAmount: 2500 },
+      };
+      const expectedSettings = structuredClone(current.settings);
+      delete expectedSettings.payWhatYouWant;
+      const test = database([current]);
+      const updated = await mutateProduct(test.ctx, {
+        action: "update",
+        id: productId,
+        product: { ...pricing, price_amount: 1200, settings: { payWhatYouWant: null } },
+      });
+      expect(updated).toMatchObject({ ...pricing, price_amount: 1200, currency: "eur" });
+      expect(updated.settings).toEqual(expectedSettings);
+      expect(updated.settings).not.toHaveProperty("payWhatYouWant");
+      expect(verifyCommerceProductAssets).toHaveBeenCalledWith(
+        context.userId,
+        "course",
+        expectedSettings,
+      );
+    },
+  );
+
+  it.each([
+    { title: "Renamed PWYW course" },
+    { price_amount: 500 },
+    { settings: { thankYou: "New thanks" } },
+  ])("retains PWYW configuration when a partial update omits its key: %j", async (patch) => {
+    const current: any = productRow({ pricing_type: "one_time", price_amount: 500 });
+    const payWhatYouWant = { minimumAmount: 500, maximumAmount: 2500 };
+    current.settings = { ...current.settings, payWhatYouWant };
+    const test = database([current]);
+    const updated = await mutateProduct(test.ctx, {
+      action: "update",
+      id: productId,
+      product: patch,
+    });
+    expect(updated.settings.payWhatYouWant).toEqual(payWhatYouWant);
+    expect(updated).toMatchObject(patch);
+  });
+
+  it("retains PWYW validation when a price-only update no longer matches the minimum", async () => {
+    const current: any = productRow({ pricing_type: "one_time", price_amount: 500 });
+    current.settings = {
+      ...current.settings,
+      payWhatYouWant: { minimumAmount: 500, maximumAmount: null },
+    };
+    const test = database([current]);
+    await expect(
+      mutateProduct(test.ctx, { action: "update", id: productId, product: { price_amount: 1000 } }),
+    ).rejects.toThrow(/minimum/i);
+    expect(test.calls.some((call) => call.action === "update")).toBe(false);
+  });
+
+  it("rejects a null PWYW setting on creation rather than treating it as a clear command", async () => {
+    const test = database();
+    await expect(
+      mutateProduct(test.ctx, {
+        action: "create",
+        addToBento: false,
+        product: draft({
+          pricing_type: "one_time",
+          price_amount: 500,
+          currency: "usd",
+          settings: { payWhatYouWant: null },
+        }),
+      }),
+    ).rejects.toThrow(/minimum|positive/i);
+    expect(test.calls.some((call) => call.action === "insert")).toBe(false);
   });
 
   it.each([{ title: "Renamed course" }, { settings: { thankYou: "New thanks" } }])(

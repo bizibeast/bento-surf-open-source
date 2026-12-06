@@ -1,3 +1,4 @@
+import { hasCommercePayWhatYouWantSettings } from "@/lib/commerce-pay-what-you-want";
 import type { NewsletterPublicationSummary } from "@/lib/newsletter-publications";
 import { NewsletterProductBuilder } from "@/components/commerce/NewsletterProductBuilder";
 import { getMyNewsletterPublications } from "@/lib/newsletter.functions";
@@ -1066,6 +1067,7 @@ function ProductsPanel({
                   product.price_amount,
                   product.currency,
                   product.billing_interval,
+                  product.settings,
                 )}
                 publicationId={product.settings.newsletterPublicationId}
                 onEdit={
@@ -1123,6 +1125,7 @@ function ProductsPanel({
                       product.price_amount,
                       product.currency,
                       product.billing_interval,
+                      product.settings,
                     )}
                   </span>
                   <span className="text-[#17213a]/42">{product.sales_count || 0} sales</span>
@@ -1466,6 +1469,9 @@ function GrowthPromotions({
   onRefresh: () => Promise<void>;
 }) {
   const eligibleProducts = products.filter((product) => product.pricing_type === "one_time");
+  const fixedPriceProducts = eligibleProducts.filter(
+    (product) => !hasCommercePayWhatYouWantSettings(product),
+  );
   const [code, setCode] = useState("");
   const [percent, setPercent] = useState("10");
   const [discountProductId, setDiscountProductId] = useState("");
@@ -1611,8 +1617,8 @@ function GrowthPromotions({
               onChange={(event) => setDiscountProductId(event.target.value)}
               className={`${inputClass} mt-2`}
             >
-              <option value="">All one-time products</option>
-              {eligibleProducts.map((product) => (
+              <option value="">All fixed-price one-time products</option>
+              {fixedPriceProducts.map((product) => (
                 <option key={product.id} value={product.id}>
                   {product.title}
                 </option>
@@ -1682,7 +1688,7 @@ function GrowthPromotions({
               className={`${inputClass} mt-2`}
             >
               <option value="">Add-on product</option>
-              {eligibleProducts
+              {fixedPriceProducts
                 .filter((product) => product.id !== primaryProductId)
                 .map((product) => (
                   <option key={product.id} value={product.id}>

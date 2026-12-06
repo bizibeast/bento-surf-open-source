@@ -94,6 +94,11 @@ async function payload(response: Response) {
   return JSON.parse(body);
 }
 
+function documentedPayWhatYouWantProduct() {
+  const section = bentoToolsReference.split("## Pay what you want Store offers")[1];
+  return JSON.parse(section.match(/```json\n([\s\S]*?)\n```/)![1]);
+}
+
 describe("Bento MCP HTTP surface", () => {
   it("publishes OAuth protected-resource metadata", async () => {
     const previous = process.env.SUPABASE_URL;
@@ -2008,6 +2013,27 @@ describe("creator app feature parity", () => {
       product: { title: "Renamed" },
     });
   });
+  it("preserves the documented PWYW offer and a settings patch through the creator executor", async () => {
+    const mutateProduct = vi.fn(async (_context, input) => input);
+    const tool = registry({ mutateProduct }).get("manage_product")!;
+    const create = documentedPayWhatYouWantProduct();
+    await tool.execute(create);
+    const update = {
+      action: "update",
+      id,
+      product: {
+        price_amount: 750,
+        settings: {
+          ...create.product.settings,
+          payWhatYouWant: { minimumAmount: 750, maximumAmount: null },
+        },
+      },
+    };
+    await tool.execute(update);
+    expect(mutateProduct.mock.calls.map((call) => call[1])).toEqual([create, update]);
+    expect(mutateProduct.mock.calls[1][1].product).not.toHaveProperty("kind");
+    expect(mutateProduct.mock.calls[1][1].product).not.toHaveProperty("pricing_type");
+  });
   it.each(["priority_dm", "bundle"])(
     "advertises %s and defers omitted creation currency to the account",
     async (kind) => {
@@ -2083,6 +2109,56 @@ describe("creator app feature parity", () => {
 // Exercise SDK conversion as well as the in-app registry: clients consume tools/list.
 describe("MCP creator contracts over JSON-RPC", () => {
   const id = "10000000-0000-4000-8000-000000000001";
+  it("discovers and executes PWYW creation and edits over the real SDK without losing nested settings", async () => {
+    const mutateProduct = vi.fn(async (_context, input) => input);
+    const handler = createMcpHandler(() =>
+      createBentoMcpServer(authInfo, "https://mcp.bento.surf", {
+        ...defaultBentoMcpOperations,
+        mutateProduct,
+      }),
+    );
+    const rpc = async (method: string, params: Record<string, unknown>) =>
+      payload(
+        await handler.fetch(request({ jsonrpc: "2.0", id: 1, method, params }), { authInfo }),
+      );
+    const listed = await rpc("tools/list", {});
+    expect(listed.error).toBeUndefined();
+    const tool = listed.result.tools.find(
+      (candidate: { name: string }) => candidate.name === "manage_product",
+    );
+    const branches = tool.inputSchema.anyOf ?? tool.inputSchema.oneOf;
+    const createSchema = branches.find(
+      (branch: { properties: { action: { const: string } } }) =>
+        branch.properties.action.const === "create",
+    );
+    expect(createSchema.properties.product.properties.pricing_type.enum).toEqual([
+      "free",
+      "one_time",
+      "subscription",
+    ]);
+    expect(createSchema.properties.product.properties.settings.type).toBe("object");
+
+    const create = documentedPayWhatYouWantProduct();
+    const update = {
+      action: "update",
+      id,
+      product: {
+        price_amount: 1000,
+        settings: {
+          ...create.product.settings,
+          payWhatYouWant: { minimumAmount: 1000, maximumAmount: null },
+        },
+      },
+    };
+    for (const args of [create, update]) {
+      const called = await rpc("tools/call", { name: tool.name, arguments: args });
+      expect(called.error).toBeUndefined();
+      expect(called.result.isError).not.toBe(true);
+      expect(called.result.structuredContent).toEqual({ result: args });
+      expect(JSON.parse(called.result.content[1].text)).toEqual(called.result.structuredContent);
+    }
+    expect(mutateProduct.mock.calls.map((call) => call[1])).toEqual([create, update]);
+  });
   it("lists serializable Community and Newsletter actions and executes partial edits", async () => {
     const mutateProduct = vi.fn(async (_context, input) => input);
     const mutateNewsletter = vi.fn(async (_context, input) => input);

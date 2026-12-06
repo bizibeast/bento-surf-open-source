@@ -45,6 +45,11 @@ import { isoToZonedDateTimeInput, zonedDateTimeInputToIso } from "@/lib/local-da
 import { clampProductBuilderStep, productBuilderSteps } from "@/lib/product-builder-steps";
 import { createCommerceProduct, updateCommerceProduct } from "@/lib/commerce.functions";
 import {
+  commercePayWhatYouWantError,
+  commercePayWhatYouWantProviderError,
+  COMMERCE_PAY_WHAT_YOU_WANT_MAX_AMOUNT,
+} from "@/lib/commerce-pay-what-you-want";
+import {
   commerceKind,
   commerceProductRequiresPayment,
   type CommerceAsset,
@@ -313,15 +318,22 @@ export function ProductBuilder({
     { billingInterval: draft.billing_interval, currency: draft.currency },
   );
   const oneTimeOnly = draft.kind === "priority_dm" || draft.kind === "bundle";
+  const payWhatYouWant = draft.settings.payWhatYouWant;
+  const payWhatYouWantMode = payWhatYouWant !== undefined;
   const enforcesPublication = !product || product.status === "published";
+  const payWhatYouWantError =
+    commercePayWhatYouWantError(draft) ||
+    commercePayWhatYouWantProviderError(draft, paymentProvider || "disabled");
   const pricingError =
     oneTimeOnly && draft.pricing_type !== "one_time"
       ? "Priority messages and bundles use one-time pricing."
-      : enforcesPublication && !compatibility.supported
-        ? compatibility.reason
-        : draft.pricing_type !== "free" && draft.price_amount <= 0
-          ? "Enter a price greater than zero."
-          : null;
+      : payWhatYouWantError
+        ? payWhatYouWantError
+        : enforcesPublication && !compatibility.supported
+          ? compatibility.reason
+          : draft.pricing_type !== "free" && draft.price_amount <= 0
+            ? "Enter a price greater than zero."
+            : null;
   const canContinue =
     activeStep.id === "details" && draft.kind === "course"
       ? (!enforcesPublication || Boolean(draft.settings.lessons?.length)) && !uploadingVideo
@@ -370,7 +382,7 @@ export function ProductBuilder({
                 if (canContinue) setStepIndex((current) => current + 1);
                 return;
               }
-              save.mutate();
+              if (canSave) save.mutate();
             }}
             className="flex min-h-0 flex-col overflow-hidden rounded-r-[30px]"
           >
@@ -471,13 +483,28 @@ export function ProductBuilder({
                     <div className="grid gap-4 sm:grid-cols-3">
                       <Field label="Pricing">
                         <select
-                          value={draft.pricing_type}
+                          value={payWhatYouWantMode ? "pay_what_you_want" : draft.pricing_type}
                           onChange={(event) => {
-                            const next = event.target.value as CommercePricingType;
+                            const next = event.target.value;
+                            const { payWhatYouWant: _previous, ...settings } = draft.settings;
+                            const amount = Math.max(draft.price_amount, 100);
                             setDraft({
                               ...draft,
-                              pricing_type: next,
-                              price_amount: next === "free" ? 0 : Math.max(draft.price_amount, 100),
+                              pricing_type:
+                                next === "pay_what_you_want"
+                                  ? "one_time"
+                                  : (next as CommercePricingType),
+                              price_amount: next === "free" ? 0 : amount,
+                              settings:
+                                next === "pay_what_you_want"
+                                  ? {
+                                      ...settings,
+                                      payWhatYouWant: {
+                                        minimumAmount: amount,
+                                        maximumAmount: null,
+                                      },
+                                    }
+                                  : settings,
                               billing_interval:
                                 next === "subscription" ? draft.billing_interval || "month" : null,
                             });
@@ -485,6 +512,9 @@ export function ProductBuilder({
                           className={inputClass}
                         >
                           <option value="one_time">One-time</option>
+                          {draft.kind !== "newsletter" && (
+                            <option value="pay_what_you_want">Pay what you want</option>
+                          )}
                           {!oneTimeOnly && <option value="subscription">Recurring</option>}
                           {!oneTimeOnly && <option value="free">Free</option>}
                           {oneTimeOnly && draft.pricing_type !== "one_time" && (
@@ -495,14 +525,16 @@ export function ProductBuilder({
                           )}
                         </select>
                       </Field>
-                      <Field label="Price">
-                        <PriceInput
-                          amount={draft.price_amount}
-                          disabled={draft.pricing_type === "free"}
-                          onAmountChange={(amount) => set("price_amount", amount)}
-                          className={inputClass}
-                        />
-                      </Field>
+                      {!payWhatYouWantMode && (
+                        <Field label="Price">
+                          <PriceInput
+                            amount={draft.price_amount}
+                            disabled={draft.pricing_type === "free"}
+                            onAmountChange={(amount) => set("price_amount", amount)}
+                            className={inputClass}
+                          />
+                        </Field>
+                      )}
                       <Field label="Currency">
                         <select
                           value={draft.currency}
@@ -518,6 +550,55 @@ export function ProductBuilder({
                         </select>
                       </Field>
                     </div>
+                    {payWhatYouWantMode && (
+                      <div className="space-y-3">
+                        <p className="text-sm text-[#17213a]/65">
+                          Buyers choose their amount in {draft.currency.toUpperCase()}. Set a
+                          minimum and an optional maximum; leave the maximum empty for no upper
+                          limit.
+                        </p>
+                        {paymentProvider === "creem" && (
+                          <p className="text-sm text-[#17213a]/65">
+                            Disable applicable Creem hosted discount codes before publishing this
+                            offer.
+                          </p>
+                        )}
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <Field label="Minimum amount">
+                            <PayWhatYouWantAmountInput
+                              amount={payWhatYouWant.minimumAmount}
+                              ariaLabel="Minimum amount"
+                              required
+                              onAmountChange={(amount) =>
+                                setDraft({
+                                  ...draft,
+                                  price_amount: amount ?? 0,
+                                  settings: {
+                                    ...draft.settings,
+                                    payWhatYouWant: {
+                                      ...payWhatYouWant,
+                                      minimumAmount: amount ?? 0,
+                                    },
+                                  },
+                                })
+                              }
+                            />
+                          </Field>
+                          <Field label="Maximum amount (optional)">
+                            <PayWhatYouWantAmountInput
+                              amount={payWhatYouWant.maximumAmount}
+                              ariaLabel="Maximum amount (optional)"
+                              onAmountChange={(amount) =>
+                                setSetting("payWhatYouWant", {
+                                  ...payWhatYouWant,
+                                  maximumAmount: amount,
+                                })
+                              }
+                            />
+                          </Field>
+                        </div>
+                      </div>
+                    )}
                     {draft.pricing_type === "subscription" && (
                       <Field label="Renews every">
                         <select
@@ -686,6 +767,51 @@ export function ProductBuilder({
 
 export const inputClass =
   "w-full rounded-2xl border border-black/[0.07] bg-white px-4 py-3 text-sm text-[#17213a] outline-none transition placeholder:text-[#17213a]/28 focus:border-[#3478f6]/45 focus:ring-4 focus:ring-[#3478f6]/10 disabled:opacity-50 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
+
+function PayWhatYouWantAmountInput({
+  amount,
+  ariaLabel,
+  required = false,
+  onAmountChange,
+}: {
+  amount: number | null;
+  ariaLabel: string;
+  required?: boolean;
+  onAmountChange: (amount: number | null) => void;
+}) {
+  const format = (value: number | null) => (value === null ? "" : String(value / 100));
+  const [text, setText] = useState(() => format(amount));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setText(format(amount));
+  }, [amount]);
+  return (
+    <input
+      type="number"
+      inputMode="decimal"
+      aria-label={ariaLabel}
+      required={required}
+      min="0.01"
+      max={COMMERCE_PAY_WHAT_YOU_WANT_MAX_AMOUNT / 100}
+      step="0.01"
+      placeholder={required ? "0.00" : "No maximum"}
+      value={text}
+      onFocus={() => {
+        focused.current = true;
+      }}
+      onChange={(event) => {
+        const next = event.target.value;
+        setText(next);
+        onAmountChange(next === "" ? null : Math.round(Number(next) * 100));
+      }}
+      onBlur={() => {
+        focused.current = false;
+        setText(format(amount));
+      }}
+      className={inputClass}
+    />
+  );
+}
 
 export function FormSection({
   eyebrow,

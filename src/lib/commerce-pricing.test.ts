@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { productDraftSchema } from "./commerce.functions";
-import { commerceProductPublishabilityError, commerceProductRequiresPayment } from "./commerce";
+import {
+  commerceProductPublishabilityError,
+  commerceProductRequiresPayment,
+  pricingLabel,
+  sanitizeCommerceSettingsForPublic,
+  hydratePublicCommerceBlocks,
+} from "./commerce";
 
 describe("commerce kind pricing", () => {
   const community = {
@@ -62,4 +68,64 @@ describe("commerce kind pricing", () => {
       expect(commerceProductRequiresPayment(product)).toBe(requiresPayment);
     },
   );
+});
+
+describe("pay what you want publication and public pricing", () => {
+  const offer = {
+    id: "offer",
+    slug: "offer",
+    public_slug: "offer",
+    kind: "custom_product" as const,
+    status: "published" as const,
+    title: "Custom work",
+    subtitle: "",
+    description: "Work for you",
+    cover_url: null,
+    pricing_type: "one_time" as const,
+    price_amount: 500,
+    currency: "usd",
+    billing_interval: null,
+    cta_label: "Buy",
+    settings: {
+      fulfillmentInstructions: "Delivered by email",
+      payWhatYouWant: { minimumAmount: 500, maximumAmount: 2500 },
+    },
+  };
+  it("publishes a bounded offer with the existing one-time contract", () => {
+    expect(productDraftSchema.safeParse(offer).success).toBe(true);
+    expect(commerceProductPublishabilityError(offer)).toBeNull();
+    expect(productDraftSchema.safeParse({ ...offer, price_amount: 499 }).success).toBe(false);
+    expect(
+      productDraftSchema.safeParse({
+        ...offer,
+        settings: { ...offer.settings, payWhatYouWant: { minimumAmount: 500, maximumAmount: 400 } },
+      }).success,
+    ).toBe(false);
+  });
+  it("shows starting prices and exposes only validated public bounds", () => {
+    expect(pricingLabel("one_time", 500, "usd", null, offer.settings)).toBe("$5+");
+    expect(
+      sanitizeCommerceSettingsForPublic(offer.kind, {
+        ...offer.settings,
+        privateCredential: "hidden",
+      }),
+    ).toMatchObject({ payWhatYouWant: { minimumAmount: 500, maximumAmount: 2500 } });
+    expect(
+      sanitizeCommerceSettingsForPublic(offer.kind, {
+        ...offer.settings,
+        privateCredential: "hidden",
+      }),
+    ).not.toHaveProperty("privateCredential");
+    const blocks = [{ type: "commerce", content: { productId: "offer", priceLabel: "old" } }];
+    expect(hydratePublicCommerceBlocks(blocks, [offer], true)[0].content).toMatchObject({
+      priceLabel: "$5+",
+    });
+    expect(
+      hydratePublicCommerceBlocks(
+        blocks,
+        [{ ...offer, settings: { fulfillmentInstructions: "Email" } }],
+        true,
+      )[0].content,
+    ).not.toHaveProperty("priceLabel");
+  });
 });

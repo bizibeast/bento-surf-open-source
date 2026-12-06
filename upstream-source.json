@@ -1,6 +1,6 @@
 {
   "source": "Bento shared application",
-  "syncedAt": "2026-12-05T14:31:07.087407+00:00",
+  "syncedAt": "2026-12-06T11:06:46.799927+00:00",
   "features": [
     "proactive content agent",
     "Brain and Discover editorial context",
@@ -50,7 +50,10 @@
     "Community update likes with private member state, aggregate totals and expandable comment threads",
     "Creator MCP parity for community channels, branding, scoped feeds, Newsletter publication lifecycle, default currency and Link app visibility",
     "Verified member WebMCP for email OTP, feed/channel selection, likes, comments, avatars and profile preferences with stale-action cancellation",
-    "Non-destructive partial MCP product edits and free offer payment-connection parity"
+    "Non-destructive partial MCP product edits and free offer payment-connection parity",
+    "Pay-what-you-want one-time Store pricing with creator minimum and optional maximum, validated buyer input and starting-price cards",
+    "Canonical chosen-amount checkout across six gateways, stable provider catalogues, and guarded Creem hosted coupons/tax/FX fulfillment",
+    "Creator MCP configuration and clearing of flexible pricing, plus quoted buyer WebMCP checkout"
   ],
   "editionDifferences": [
     "Configurable instance URLs and self-hosted setup",
@@ -63,5 +66,5 @@
     "Explicit operator-owned local database container selection for community concurrency verification",
     "Hosted SEO writing, recovery and help-center reserves excluded from the shared application port"
   ],
-  "sharedSourceCommit": "422d04428fce47adf47806add6bc8c4513bd07f2"
+  "sharedSourceCommit": "31276a8125bc233723ff82be4a1235beb887d50a"
 }

@@ -4,6 +4,11 @@ import { publicProductPath } from "./application-urls";
 import { isCommerceProductListed } from "./commerce-visibility";
 import { commerceBuyerQuestionSettingsError } from "./commerce-buyer-questions";
 import { getCommunityBranding } from "./community-branding";
+import {
+  commercePayWhatYouWantError,
+  commercePayWhatYouWantSettings,
+  type CommercePayWhatYouWantSettings,
+} from "./commerce-pay-what-you-want";
 
 export const COMMERCE_PRODUCT_KINDS = [
   "digital_product",
@@ -145,6 +150,7 @@ export type CommerceBuyerAnswer = {
 };
 
 export type CommerceProductSettings = {
+  payWhatYouWant?: CommercePayWhatYouWantSettings;
   calendarVisibility?: "listed" | "unlisted";
   website?: ProductWebsite;
   files?: CommerceAsset[];
@@ -268,6 +274,8 @@ export function commerceProductPublishabilityError(
   now = Date.now(),
 ) {
   const settings = product.settings ?? {};
+  const flexiblePriceError = commercePayWhatYouWantError(product);
+  if (flexiblePriceError) return flexiblePriceError;
   const buyerQuestionError = commerceBuyerQuestionSettingsError(settings, product.kind);
   if (buyerQuestionError) return buyerQuestionError;
   if (!product.description.trim()) return "Add a product description before publishing.";
@@ -537,6 +545,17 @@ export function commerceProductBlockContent(
     billingInterval: product.billing_interval,
     ctaLabel: product.cta_label,
     status: product.status,
+    ...(commercePayWhatYouWantSettings(product)
+      ? {
+          priceLabel: pricingLabel(
+            product.pricing_type,
+            product.price_amount,
+            product.currency,
+            product.billing_interval,
+            product.settings,
+          ),
+        }
+      : {}),
     href: creatorUsername
       ? publicProductPath(creatorUsername, product.public_slug)
       : `/p/${product.slug}`,
@@ -995,8 +1014,11 @@ export function pricingLabel(
   priceAmount: number,
   currency: string,
   billingInterval?: string | null,
+  settings?: unknown,
 ) {
   if (pricingType === "free") return "Free";
+  const flexible = commercePayWhatYouWantSettings({ pricing_type: pricingType, settings });
+  if (flexible) return `${formatCommerceMoney(flexible.minimumAmount, currency)}+`;
   const money = formatCommerceMoney(priceAmount, currency);
   return pricingType === "subscription" && billingInterval
     ? `${money} / ${billingInterval}`
@@ -1228,8 +1250,10 @@ export function sanitizeCommerceSettingsForPublic(
   rawSettings: unknown,
 ): CommerceProductSettings {
   const settings = commerceSettingRecord(rawSettings);
+  const flexible = commercePayWhatYouWantSettings({ pricing_type: "one_time", settings });
   return {
     ...sanitizeCommerceDeliverySettingsForPublic(kind, rawSettings),
+    ...(flexible ? { payWhatYouWant: flexible } : {}),
     ...(settings.website ? { website: productWebsite(settings.website) } : {}),
     ...(Array.isArray(settings.benefits)
       ? {
