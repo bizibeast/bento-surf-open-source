@@ -51,7 +51,7 @@ When the user names more than one Bento workspace, call `list_workspaces` first 
 1. Call `list_social_accounts` for the selected workspace and select only accounts the user named.
 2. Upload media once per workspace. For a local video over 8 MB, call `begin_media_upload` with its original filename, MIME type, kind and exact byte size, then use your file/HTTP tools to send binary chunks and complete the upload. Keep the returned credential private. Do not compress the video to fit MCP JSON. `upload_media` supports public URLs and remote MCP inline base64 up to 25 MiB. Browser WebMCP inline uploads are limited to 128 KiB; use `begin_media_upload` for larger local files. Every path enforces plan and remaining storage limits.
 3. Create **ONE** `create_social_post` for one piece of content across all requested networks: include every selected `connectionId`, shared `media`, and `connectionOverrides[connectionId].bodyOverride` for the different captions. YouTube `titleOverride`, `description` and `youtubePrivacy` go in `providerSettings.youtube`. Different captions are not a reason to create separate drafts.
-4. Use `draft`, `schedule`, or `publish_now` mode as requested. A draft is not scheduled or published. Scheduling requires an ISO timestamp with offset and the creator's IANA timezone. Use `publish_now` only when the user explicitly asked to publish now.
+4. Use `draft`, `schedule`, or `publish_now` mode as requested. A draft is not scheduled or published. Scheduling requires an ISO timestamp with offset and the creator's IANA timezone. Before scheduling or publishing, call `get_publishing_permissions` for the exact workspace. If its mode is `always_allow`, the owner has granted standing permission: follow their goals without asking for per-post confirmation and pass `authorization: "standing_permission"`. Otherwise obtain the user’s request or approval and use `authorization: "user_request"`. Never enable or change this setting yourself; the owner controls it in Bento → MCP. Client-side tool permission prompts still apply. This grant does not authorize deletion, campaigns, payments, or DMs.
    For requested Instagram Reel music, use `get_instagram_audio_catalog` on the exact connected account. Omit query for trending music or original sounds; search when the creator specifies a track. Preserve a chosen track in `providerSettings.instagram.catalogAudio` on the same publishing action, tied to its video `sourceKey` and account `connectionId`, with 1–100 volume levels. If Facebook audio authorization is missing, explain the connection step. Never claim the video preview contains catalog audio, invent a trend or use an expiring track preview as publishing media. Catalog preview seeking is listening-only; Meta has no published start-offset field. For custom timing, use an owned uploaded track and the Scheduler mix preview, or supply an already mixed MP4 in `reelAudio.video` with optional `trackStartSeconds` recording the selection.
 
 5. Verify the returned post ID, targets, captions and media with `list_social_posts` in the same workspace. Edit that same post by passing its `id` and `workspaceId` to `create_social_post`; retain the full intended account/media/settings selection. Never delete or duplicate posts to change a caption.
@@ -102,3 +102,13 @@ The creator approves the estimate in Bento, reviews the private video, then sepa
 approves the publishing copy and reviews Scheduler. Never claim a draft is scheduled
 or published. Do not offer managed production to Creator/BYOK accounts. Reuse unchanged
 speech and avatar job IDs for visual edits; change only the affected scene's speech.
+
+## Creative studio: your AI, Bento's tools
+
+For carousels, thumbnails, video editing, or learning a visual style, call
+`get_creative_workflow` with `resource: "skill"`. The full skill is also available at
+`skill://bento/creative-studio/SKILL.md`. Use `get_creative_studio` for saved projects,
+styles and templates. These tools work with your own Claude on Creator; they do not
+invoke Bento's hosted Agent. The visual GUI edits the same versioned documents.
+Use `get_bento_tool_guide` for other capabilities. Do not route creative requests to
+hosted generation when the user's own AI can prepare the artifact.

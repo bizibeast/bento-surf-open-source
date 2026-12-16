@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Pencil } from "lucide-react";
 import { DecodedImage } from "@/components/DecodedImage";
 import { getCommunityBranding, type CommunityBrandingProduct } from "@/lib/community-branding";
 
@@ -33,6 +34,8 @@ export function CommunityIdentity({
   headingLevel = 2,
   subtitle,
   actions,
+  onEditAvatar,
+  onEditCover,
   className = "",
 }: {
   product: CommunityBrandingProduct & { title: string };
@@ -40,6 +43,8 @@ export function CommunityIdentity({
   headingLevel?: 1 | 2;
   subtitle?: ReactNode;
   actions?: ReactNode;
+  onEditAvatar?: () => void;
+  onEditCover?: () => void;
   className?: string;
 }) {
   const { avatarUrl, coverUrl } = getCommunityBranding(product);
@@ -50,7 +55,7 @@ export function CommunityIdentity({
     >
       <div
         className="relative aspect-[3/1] max-h-52 min-h-24 w-full overflow-hidden bg-gradient-to-br from-primary/25 via-muted to-primary/10"
-        aria-hidden={!coverUrl || undefined}
+        aria-hidden={(!coverUrl && !onEditCover) || undefined}
       >
         <IdentityImage
           key={coverUrl}
@@ -58,20 +63,44 @@ export function CommunityIdentity({
           alt={`${product.title} cover`}
           className="absolute inset-0 size-full object-cover"
         />
+        {onEditCover && (
+          <button
+            type="button"
+            onClick={onEditCover}
+            aria-label="Edit community cover"
+            title="Edit cover"
+            className="absolute right-3 top-3 inline-flex size-9 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-sm hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <Pencil className="size-4" />
+          </button>
+        )}
       </div>
       <div className="relative px-5 pb-5 sm:px-7 sm:pb-7">
-        <div className="-mt-9 mb-4 flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-[24px] border-4 border-card bg-muted text-3xl font-semibold text-foreground shadow-sm sm:-mt-11 sm:size-24">
-          <IdentityImage
-            key={avatarUrl}
-            src={avatarUrl}
-            alt={`${product.title} profile picture`}
-            className="size-full object-cover"
-            fallback={
-              <span aria-label="Community profile picture placeholder">
-                {Array.from(product.title.trim())[0]?.toUpperCase() || "C"}
-              </span>
-            }
-          />
+        <div className="relative -mt-9 mb-4 size-20 shrink-0 sm:-mt-11 sm:size-24">
+          <div className="flex size-full items-center justify-center overflow-hidden rounded-[24px] border-4 border-card bg-muted text-3xl font-semibold text-foreground shadow-sm">
+            <IdentityImage
+              key={avatarUrl}
+              src={avatarUrl}
+              alt={`${product.title} profile picture`}
+              className="size-full object-cover"
+              fallback={
+                <span aria-label="Community profile picture placeholder">
+                  {Array.from(product.title.trim())[0]?.toUpperCase() || "C"}
+                </span>
+              }
+            />
+          </div>
+          {onEditAvatar && (
+            <button
+              type="button"
+              onClick={onEditAvatar}
+              aria-label="Edit community profile picture"
+              title="Edit profile picture"
+              className="absolute -right-1 -top-1 inline-flex size-8 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-sm hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            >
+              <Pencil className="size-3.5" />
+            </button>
+          )}
         </div>
         <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-end">
           <div className="min-w-0 flex-1">

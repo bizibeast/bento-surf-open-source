@@ -1,3 +1,4 @@
+import { youtubeUploadSettingsShape } from "./youtube-settings";
 import { z } from "zod";
 import { mcpProductMutationSchema } from "./mcp-product-contract";
 import {
@@ -766,7 +767,7 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
     writeTool(
       "create_social_post",
       "Save social post",
-      "Creates or edits ONE post for all selected accounts as a draft, schedule, or immediate publish. Pass uploaded media objects, not file IDs. TikTok accepts one video or up to 10 ordered JPEG or WebP images; set providerSettings.tiktok.privacyLevel before scheduling or publishing. For YouTube Shorts set providerSettings.youtube.youtubeFormat to short; YouTube may require the thumbnail to be set in Studio. Use connectionOverrides[connectionId].bodyOverride for each platform's caption; providerSettings.youtube holds title and description. Pass id to edit the same post, not duplicate it.",
+      "Creates or edits ONE post for all selected accounts as a draft, schedule, or immediate publish. Pass uploaded media objects, not file IDs. TikTok accepts one video or up to 10 ordered JPEG or WebP images; set providerSettings.tiktok.privacyLevel before scheduling or publishing. For YouTube Shorts set providerSettings.youtube.youtubeFormat to short; Bento applies Shorts thumbnails after processing. YouTube settings include tags, category, audience, languages, disclosures, license, embedding, notifications, native scheduling, translations, brand partners, playlists, and captions. Use connectionOverrides[connectionId].bodyOverride for each platform's caption; providerSettings.youtube holds title and description. Pass id to edit the same post, not duplicate it.",
       "create_social_post",
       {
         id: id("Existing post ID when updating."),
@@ -816,6 +817,8 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
             ),
             youtube: objectSchema(
               {
+                ...(z.toJSONSchema(z.object(youtubeUploadSettingsShape))
+                  .properties as JsonProperties),
                 youtubeFormat: string("YouTube video format; use short for Shorts.", {
                   enum: ["short", "video"],
                 }),

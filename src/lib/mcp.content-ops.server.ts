@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Content tables ship with their migrations. */
 import { z } from "zod";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { requireContentWorkspace } from "./content-access.server";
+import { requireContentWorkspace, requireCreatorMemory } from "./content-access.server";
 import {
   brainItemInputSchema,
   type BrainItem,
@@ -21,7 +21,7 @@ import {
 } from "./content-media.server";
 import { getMediaBucket, mediaObjectUrl } from "./r2-storage.server";
 import { parsePublicHttpUrl } from "./safe-url";
-import { getPlan } from "./plan.server";
+import { getPlan, hasPlanEntitlement } from "./plan.server";
 import { CONTENT_PROFILE_COLUMNS } from "./large-table-columns";
 import { uploadLimitMb } from "./plans";
 import { nextContentRoutineRun } from "./content-routines";
@@ -50,12 +50,25 @@ const db = () => supabaseAdmin as any;
 const uuid = z.string().uuid();
 
 export const brainMutationSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("save_profile"), profile: contentProfileSchema }),
-  z.object({ action: z.literal("save_item"), item: brainItemInputSchema }),
-  z.object({ action: z.literal("confirm_item"), id: uuid }),
-  z.object({ action: z.literal("lock_item"), id: uuid, locked: z.boolean() }),
-  z.object({ action: z.literal("delete_item"), id: uuid }),
-  z.object({ action: z.literal("refresh_index") }),
+  z.object({
+    workspaceId: uuid.optional(),
+    action: z.literal("save_profile"),
+    profile: contentProfileSchema,
+  }),
+  z.object({
+    workspaceId: uuid.optional(),
+    action: z.literal("save_item"),
+    item: brainItemInputSchema,
+  }),
+  z.object({ workspaceId: uuid.optional(), action: z.literal("confirm_item"), id: uuid }),
+  z.object({
+    workspaceId: uuid.optional(),
+    action: z.literal("lock_item"),
+    id: uuid,
+    locked: z.boolean(),
+  }),
+  z.object({ workspaceId: uuid.optional(), action: z.literal("delete_item"), id: uuid }),
+  z.object({ workspaceId: uuid.optional(), action: z.literal("refresh_index") }),
 ]);
 
 export const mediaMutationSchema = z.discriminatedUnion("action", [
@@ -143,7 +156,7 @@ async function ownedMutation(query: any, message: string) {
 }
 
 export async function getMcpContentBrain(userId: string) {
-  await requireContentWorkspace(userId);
+  await requireCreatorMemory(userId);
   const brain = await loadContentBrain(userId, 21);
   return {
     ...brain,
@@ -153,7 +166,7 @@ export async function getMcpContentBrain(userId: string) {
       contentTruncated: item.content.length > 2000,
     })),
     dataAccess: {
-      tool: "read_workspace_data",
+      tool: "read_brain_documents",
       collections: ["brain_items", "brain_sources"],
       hasMoreItems: brain.items.length > 20,
       fullText: "Pass a document id to read its full text.",
@@ -163,7 +176,7 @@ export async function getMcpContentBrain(userId: string) {
 
 export async function manageMcpContentBrain(userId: string, input: unknown) {
   const data = brainMutationSchema.parse(input);
-  await requireContentWorkspace(userId);
+  await requireCreatorMemory(userId);
   if (data.action === "save_profile") {
     const { error } = await db()
       .from("creator_content_profiles")
@@ -173,10 +186,11 @@ export async function manageMcpContentBrain(userId: string, input: unknown) {
         updated_at: new Date().toISOString(),
       });
     if (error) throw new Error("The Content profile could not be saved.");
-    await requestContentIndex(userId, true);
+    if (await hasPlanEntitlement(userId, "brain")) await requestContentIndex(userId, true);
     return { saved: true };
   }
   if (data.action === "refresh_index") {
+    await requireContentWorkspace(userId);
     await enforceRequestRateLimit("EXPENSIVE_API_RATE_LIMITER", "content-brain-inference", userId);
     return requestContentIndex(userId, true);
   }

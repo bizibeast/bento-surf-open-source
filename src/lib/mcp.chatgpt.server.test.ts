@@ -46,6 +46,8 @@ const POST = "00000000-0000-4000-8000-000000000013";
 const AUTO = "00000000-0000-4000-8000-000000000014";
 
 const READ_OPS = new Set([
+  "readWorkspaceData",
+  "getMcpPublishingPermissions",
   "listMcpFreeTools",
   "runMcpFreeTextTool",
   "getMcpPublicPostStats",
@@ -209,6 +211,13 @@ function fakeOperations() {
     ],
   };
   const operations = {
+    readWorkspaceData: record("readWorkspaceData", {
+      collection: "brain_items" as const,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      readFrom: "stored" as const,
+    }),
     getMcpPublicPostStats: record("getMcpPublicPostStats", {
       status: "partial",
       metrics: [{ key: "likes", value: 0 }],
@@ -238,6 +247,15 @@ function fakeOperations() {
       transcript: "Hello",
       wordCount: 1,
       segments: [],
+    }),
+    getMcpPublishingPermissions: record("getMcpPublishingPermissions", {
+      workspaceId: String(authInfo.extra!.userId),
+      mode: "ask" as const,
+      scheduleWithoutConfirmation: false,
+      publishWithoutConfirmation: false,
+      updatedAt: null,
+      scope: "social_posts",
+      clientApprovalRequired: "Client settings apply.",
     }),
     listMcpWorkspaces: record("listMcpWorkspaces", [
       { id: String(authInfo.extra!.userId), username: "ada", status: "active" },
@@ -355,6 +373,7 @@ const samples: Record<string, Record<string, unknown>> = {
   transcribe_free_audio: { fileName: "a.wav", mimeType: "audio/wav", base64: "UklGRg==" },
   get_bento_overview: {},
   list_workspaces: {},
+  get_publishing_permissions: {},
   get_profile: {},
   list_pages: {},
   get_page: { id: PAGE },
@@ -371,6 +390,8 @@ const samples: Record<string, Record<string, unknown>> = {
   list_social_accounts: {},
   get_instagram_audio_catalog: { connectionId: CONN },
   list_social_posts: {},
+  read_brain_documents: {},
+  list_social_performance: {},
   draft_social_post: { body: "Hello" },
   schedule_social_post: {
     body: "Hello",
@@ -533,7 +554,7 @@ describe("ChatGPT MCP catalog", () => {
 
       const handler = chatGptHandler(operations);
       const response = await handler.fetch(
-        rpc("https://mcp.bento.surf/chatgpt/mcp", 2, "tools/call", {
+        rpc("https://mcp.example.com/chatgpt/mcp", 2, "tools/call", {
           name: "get_content_brain",
           arguments: { view: "creator_intelligence", workspaceId: requested },
         }),
@@ -605,7 +626,7 @@ describe("ChatGPT MCP catalog", () => {
     const { operations, calls } = fakeOperations();
     const handler = chatGptHandler(operations);
     const response = await handler.fetch(
-      rpc("https://mcp.bento.surf/chatgpt/mcp", 3, "tools/call", {
+      rpc("https://mcp.example.com/chatgpt/mcp", 3, "tools/call", {
         name: "list_social_posts",
         arguments: {
           provider: "instagram",
@@ -642,7 +663,7 @@ describe("ChatGPT MCP catalog", () => {
     const brandId = "00000000-0000-4000-8000-000000000002";
     const call = async (name: string, arguments_: Record<string, unknown>) => {
       const response = await handler.fetch(
-        rpc("https://mcp.bento.surf/chatgpt/mcp", 3, "tools/call", { name, arguments: arguments_ }),
+        rpc("https://mcp.example.com/chatgpt/mcp", 3, "tools/call", { name, arguments: arguments_ }),
         { authInfo },
       );
       return payload(response);
@@ -690,7 +711,7 @@ describe("ChatGPT MCP catalog", () => {
       size: 1024,
     }));
     const response = await chatGptHandler(operations).fetch(
-      rpc("https://mcp.bento.surf/chatgpt/mcp", 3, "tools/call", {
+      rpc("https://mcp.example.com/chatgpt/mcp", 3, "tools/call", {
         name: "schedule_social_post",
         arguments: {
           body: "A photo carousel",
@@ -709,6 +730,67 @@ describe("ChatGPT MCP catalog", () => {
       asDraft: false,
       publishNow: false,
     });
+  });
+
+  it("preserves Instagram AI disclosure through the strict scheduling schema", async () => {
+    const { calls, operations } = fakeOperations();
+    const response = await chatGptHandler(operations).fetch(
+      rpc("https://mcp.example.com/chatgpt/mcp", 3, "tools/call", {
+        name: "schedule_social_post",
+        arguments: {
+          body: "AI illustration",
+          connectionIds: [CONN],
+          scheduledAt: "2030-01-01T00:00:00+00:00",
+          providerSettings: { instagram: { isAiGenerated: true } },
+        },
+      }),
+      { authInfo },
+    );
+    expect((await payload(response)).result.isError).not.toBe(true);
+    expect(calls.find((call) => call.name === "saveSocialPostForUser")?.args[1]).toMatchObject({
+      providerSettings: { instagram: { isAiGenerated: true } },
+    });
+  });
+
+  it("checks the selected workspace's standing permission again before every schedule write", async () => {
+    const { calls, operations } = fakeOperations();
+    let mode: "ask" | "always_allow" = "always_allow";
+    const permission = vi.fn(async (workspaceId: string) => ({
+      workspaceId,
+      mode,
+      scheduleWithoutConfirmation: mode === "always_allow",
+      publishWithoutConfirmation: mode === "always_allow",
+      updatedAt: null,
+      scope: "Social posts",
+      clientApprovalRequired: "Client controls apply",
+    }));
+    const handler = chatGptHandler({ ...operations, getMcpPublishingPermissions: permission });
+    const selectedId = "00000000-0000-4000-8000-000000000099";
+    const call = async (name: string) =>
+      payload(
+        await handler.fetch(
+          rpc("https://mcp.example.com/chatgpt/mcp", 4, "tools/call", {
+            name,
+            arguments: {
+              ...(name === "update_social_post" ? { id: POST } : {}),
+              workspaceId: selectedId,
+              authorization: "standing_permission",
+              body: "Approved work",
+              connectionIds: [CONN],
+              media: [],
+              scheduledAt: "2030-01-01T00:00:00+00:00",
+            },
+          }),
+          { authInfo },
+        ),
+      );
+    expect((await call("schedule_social_post")).result.isError).not.toBe(true);
+    expect(permission).toHaveBeenCalledWith(selectedId);
+    expect(calls.filter((call) => call.name === "saveSocialPostForUser")).toHaveLength(1);
+    mode = "ask";
+    expect((await call("schedule_social_post")).result.isError).toBe(true);
+    expect((await call("update_social_post")).result.isError).toBe(true);
+    expect(calls.filter((call) => call.name === "saveSocialPostForUser")).toHaveLength(1);
   });
 
   it("exposes and forwards YouTube Shorts settings when scheduling through ChatGPT MCP", async () => {
@@ -738,7 +820,7 @@ describe("ChatGPT MCP catalog", () => {
       size: 1024,
     };
     const response = await chatGptHandler(operations).fetch(
-      rpc("https://mcp.bento.surf/chatgpt/mcp", 4, "tools/call", {
+      rpc("https://mcp.example.com/chatgpt/mcp", 4, "tools/call", {
         name: "schedule_social_post",
         arguments: {
           body: "Short caption",
@@ -782,7 +864,7 @@ describe("ChatGPT MCP catalog", () => {
     const { operations } = fakeOperations();
     const handler = chatGptHandler({ ...operations, listMcpUploadedMedia });
     const response = await handler.fetch(
-      rpc("https://mcp.bento.surf/chatgpt/mcp", 5, "tools/call", {
+      rpc("https://mcp.example.com/chatgpt/mcp", 5, "tools/call", {
         name: "list_uploaded_media",
         arguments: { limit: 10 },
       }),
@@ -828,7 +910,9 @@ describe("ChatGPT MCP catalog", () => {
     expect(JSON.stringify(profile.result)).not.toContain("stripe");
 
     const analytics = await call("get_analytics", {});
-    expect(analytics.result.structuredContent.analytics.dataAccess).toBeUndefined();
+    expect(analytics.result.structuredContent.analytics.dataAccess.tool).toBe(
+      "list_social_performance",
+    );
     expect(analytics.result.structuredContent.analytics.site).toEqual({ views: 1 });
 
     const blocks = await call("list_page_blocks", {});
@@ -969,7 +1053,7 @@ describe("ChatGPT MCP catalog", () => {
         "create_social_post",
       ]),
     );
-    expect(legacyNames).not.toContain("draft_social_post");
+    expect(legacyNames).toContain("draft_social_post");
 
     const legacyInitialize = await handleBentoMcpRequest(
       rpc("https://mcp.example.com/mcp", 1, "initialize", {
@@ -1012,3 +1096,52 @@ function handleBentoMcpRequest(
 ) {
   return handleInstanceMcpRequest(request, "https://mcp.example.com", authenticate);
 }
+it("uses one selected workspace for Brain, stored performance, analytics and draft writes", async () => {
+  const { operations, calls } = fakeOperations();
+  const handler = chatGptHandler(operations);
+  for (const [name, args] of [
+    ["get_content_brain", {}],
+    ["read_brain_documents", { id: BLOCK }],
+    ["list_social_performance", { range: "7d", limit: 2 }],
+    ["get_analytics", { range: "7d" }],
+    [
+      "draft_social_post",
+      {
+        body: "A script",
+        contentKind: "script",
+        clientRequestId: "brand-script-1",
+        evidence: { brainDocumentIds: [BLOCK] },
+      },
+    ],
+  ] as const) {
+    const response = await handler.fetch(
+      rpc("https://mcp.example.com/chatgpt/mcp", 10, "tools/call", {
+        name,
+        arguments: { ...args, workspaceId: PAGE },
+      }),
+      { authInfo },
+    );
+    const result = (await payload(response)).result;
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(result.structuredContent.workspaceId).toBe(PAGE);
+  }
+  expect(calls.find((call) => call.name === "getMcpContentBrain")?.args[0]).toBe(PAGE);
+  for (const call of calls.filter((call) =>
+    ["readWorkspaceData", "getAnalyticsWorkspace"].includes(call.name),
+  ))
+    expect(call.args[0]).toMatchObject({ userId: PAGE });
+  expect(calls.find((call) => call.name === "getAnalyticsWorkspace")?.args[1]).toMatchObject({
+    includeSite: false,
+  });
+  expect(calls.find((call) => call.name === "saveSocialPostForUser")?.args).toEqual([
+    PAGE,
+    expect.objectContaining({
+      asDraft: true,
+      publishNow: false,
+      scheduledAt: null,
+      contentKind: "script",
+      clientRequestId: "brand-script-1",
+      evidence: { brainDocumentIds: [BLOCK], brainSourceIds: [], analyticsPostIds: [] },
+    }),
+  ]);
+});

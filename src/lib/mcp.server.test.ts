@@ -370,6 +370,37 @@ const readOnlyAnnotations = {
 
 /** Pins the hints OpenAI reads from tools/list. Idempotence is explicit. */
 const bentoMcpToolAnnotations = {
+  get_publishing_permissions: readOnlyAnnotations,
+
+  ...Object.fromEntries(
+    [
+      "get_creative_workflow",
+      "get_bento_tool_guide",
+      "get_creative_studio",
+      "get_creative_project",
+      "get_creative_render_manifest",
+      "get_creative_planner",
+    ].map((name) => [name, readOnlyAnnotations]),
+  ),
+  ...Object.fromEntries(
+    [
+      "save_creative_project",
+      "save_creative_style",
+      "render_creative_images",
+      "attach_creative_outputs",
+      "save_creative_idea",
+    ].map((name) => [
+      name,
+      { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
+    ]),
+  ),
+  delete_creative_project: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: false,
+    idempotentHint: false,
+  },
+
   list_free_tools: { ...readOnlyAnnotations, idempotentHint: true },
   get_public_post_stats: { ...readOnlyAnnotations, openWorldHint: true },
   run_free_text_tool: { ...readOnlyAnnotations, idempotentHint: true },
@@ -414,6 +445,14 @@ const bentoMcpToolAnnotations = {
   get_bento_overview: readOnlyAnnotations,
   list_workspaces: readOnlyAnnotations,
   read_workspace_data: readOnlyAnnotations,
+  read_brain_documents: readOnlyAnnotations,
+  list_social_performance: readOnlyAnnotations,
+  draft_social_post: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
   get_content_brain: readOnlyAnnotations,
   list_benny_skills: readOnlyAnnotations,
   get_benny_skill: readOnlyAnnotations,
@@ -605,6 +644,58 @@ const bentoMcpToolAnnotations = {
 };
 
 describe("Bento MCP tools", () => {
+  it("checks standing permission in the selected workspace on every publish and stops after revocation", async () => {
+    const brandId = "00000000-0000-4000-8000-000000000099";
+    let mode: "ask" | "always_allow" = "always_allow";
+    const read = vi.fn(async (workspaceId: string) => ({
+      workspaceId,
+      mode,
+      scheduleWithoutConfirmation: mode === "always_allow",
+      publishWithoutConfirmation: mode === "always_allow",
+      updatedAt: null,
+      scope: "social_posts",
+      clientApprovalRequired: "Client settings apply.",
+    }));
+    const save = vi.fn(async () => ({ id: "post" }));
+    const handler = createMcpHandler(() =>
+      createBentoMcpServer(authInfo, "https://mcp.bento.surf", {
+        ...defaultBentoMcpOperations,
+        resolveMcpWorkspaceId: vi.fn(async (_owner, requested) => requested ?? brandId),
+        getMcpPublishingPermissions: read,
+        saveSocialPostForUser: save,
+      }),
+    );
+    const call = async () =>
+      payload(
+        await handler.fetch(
+          request({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "create_social_post",
+              arguments: {
+                workspaceId: brandId,
+                body: "Approved ongoing content",
+                connectionIds: [],
+                mode: "publish_now",
+                authorization: "standing_permission",
+              },
+            },
+          }),
+          { authInfo },
+        ),
+      );
+    expect((await call()).result.isError).not.toBe(true);
+    expect(read).toHaveBeenLastCalledWith(brandId);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0]).toEqual([brandId, expect.objectContaining({ publishNow: true })]);
+    mode = "ask";
+    expect((await call()).result.isError).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves advanced Auto-DM configuration and rejects unowned partial updates", async () => {
     const automationId = "00000000-0000-4000-8000-000000000020";
     const connectionId = "00000000-0000-4000-8000-000000000010";
@@ -795,6 +886,7 @@ describe("Bento MCP tools", () => {
               "upload_media",
               "begin_media_upload",
               "list_workspaces",
+              "get_publishing_permissions",
               "list_free_tools",
               "get_public_post_stats",
               "run_free_text_tool",
@@ -836,8 +928,15 @@ describe("Bento MCP tools", () => {
       uri: "skill://bento/bento/SKILL.md",
       frontmatter: { name: "bento" },
     });
+    expect(skillsPayload.result.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ uri: "skill://bento/creative-studio/SKILL.md" }),
+      ]),
+    );
+    expect(appTools.get("save_creative_project")?.readOnly).toBe(false);
+    expect(appTools.get("get_creative_workflow")?.readOnly).toBe(true);
     expect(skillsPayload.result.skills[0].resources[0].digest).toMatch(/^sha256:[a-f0-9]{64}$/);
-    expect(skillsPayload.result.skills).toHaveLength(15);
+    expect(skillsPayload.result.skills).toHaveLength(16);
     const workflow = skillsPayload.result.skills.find(
       (skill: { uri: string }) => skill.uri === "skill://bento/benny/trend-discovery/SKILL.md",
     );
@@ -2227,4 +2326,93 @@ describe("MCP creator contracts over JSON-RPC", () => {
     });
     expect(mutateCommunity).toHaveBeenCalledOnce();
   });
+});
+
+describe("scheduled X Auto-DM scope through MCP", () => {
+  it.each([
+    { triggerType: "dm_keyword" },
+    { triggerType: "any_dm" },
+    { connectionId: "00000000-0000-4000-8000-000000000099" },
+  ])("rejects rebinding a scheduled rule: %j", async (change) => {
+    const id = "00000000-0000-4000-8000-000000000020";
+    const current = {
+      id,
+      connection_id: "00000000-0000-4000-8000-000000000010",
+      source_post_id: "post",
+      name: "Post reply",
+      trigger_type: "mention_keyword",
+      keywords: ["link"],
+      match_type: "contains",
+      reply_message: "Here is the link",
+      enabled: false,
+    };
+    const write = vi.fn();
+    const chain = {
+      select: () => chain,
+      eq: () => chain,
+      maybeSingle: async () => ({ data: current, error: null }),
+      update: write,
+    };
+    mcpMocks.from.mockReturnValue(chain);
+    mcpMocks.requirePlanEntitlement.mockResolvedValue("creator_plus");
+    await expect(
+      defaultBentoMcpOperations.saveAutoDmAutomation(authInfo.extra?.userId as string, "twitter", {
+        id,
+        ...change,
+      }),
+    ).rejects.toThrow("belongs to its scheduled post and account");
+    expect(write).not.toHaveBeenCalled();
+  });
+});
+
+it("scopes Claude Brain, analytics and draft calls to the selected workspace", async () => {
+  const workspaceId = "99999999-9999-4999-8999-999999999999";
+  const brain = vi.fn().mockResolvedValue({ items: [] });
+  const analytics = vi.fn().mockResolvedValue({ socialContent: [] });
+  const save = vi.fn().mockResolvedValue({ id: workspaceId, status: "draft" });
+  const handler = createMcpHandler(() =>
+    createBentoMcpServer(authInfo, "https://mcp.bento.surf", {
+      ...defaultBentoMcpOperations,
+      resolveMcpWorkspaceId: vi.fn().mockResolvedValue(workspaceId),
+      getMcpContentBrain: brain,
+      getAnalyticsWorkspace: analytics,
+      saveSocialPostForUser: save,
+    }),
+  );
+  for (const [name, args] of [
+    ["get_content_brain", {}],
+    ["get_analytics_workspace", { range: "7d" }],
+    [
+      "draft_social_post",
+      { body: "An Instagram script", contentKind: "script", clientRequestId: "morning-1" },
+    ],
+  ] as const) {
+    const response = await handler.fetch(
+      request({
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: { name, arguments: { ...args, workspaceId } },
+      }),
+      { authInfo },
+    );
+    const result = (await payload(response)).result;
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
+    expect(result.structuredContent.workspaceId).toBe(workspaceId);
+  }
+  expect(brain).toHaveBeenCalledWith(workspaceId);
+  expect(analytics).toHaveBeenCalledWith(
+    expect.objectContaining({ userId: workspaceId }),
+    expect.objectContaining({ includeSite: false }),
+  );
+  expect(save).toHaveBeenCalledWith(
+    workspaceId,
+    expect.objectContaining({
+      asDraft: true,
+      scheduledAt: null,
+      publishNow: false,
+      clientRequestId: "morning-1",
+      contentKind: "script",
+    }),
+  );
 });

@@ -138,6 +138,14 @@ export function mediaObjectUrl(key: string, origin = process.env.VITE_PUBLIC_URL
   return base ? `${base}${path}` : path;
 }
 
+/** Upload receipts and library downloads must deliver the JPEG we stored. */
+function uploadedMediaUrl(key: string, contentType: string | undefined, origin: string) {
+  const url = mediaObjectUrl(key, origin);
+  return contentType?.split(";", 1)[0].trim().toLowerCase() === "image/jpeg"
+    ? `${url}?original=1`
+    : url;
+}
+
 export function getMediaBucket() {
   const bucket = globalThis.__env__?.MEDIA_BUCKET;
   if (!bucket) throw new Error("Cloudflare R2 is not configured");
@@ -547,6 +555,14 @@ function fixedLengthUploadBody(stream: ReadableStream<Uint8Array>, size: number)
 const OPTIMIZABLE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 const MAX_IMAGE_OPTIMIZE_BYTES = 20 * 1024 * 1024;
 
+// Media JPEGs must remain publishable even when MCP clients omit the optional
+// skip-optimization header. Avatars retain their display-only optimization.
+function shouldOptimizeStoredImage(contentType: string, kind: string) {
+  return (
+    OPTIMIZABLE_IMAGE_TYPES.has(contentType) && (contentType !== "image/jpeg" || kind === "avatar")
+  );
+}
+
 function skipImageOptimize(request: Request) {
   return request.headers.get("x-bento-skip-image-optimize") === "1";
 }
@@ -617,7 +633,7 @@ async function optimizeImageForStorage(
   const unchanged = { bytes, contentType };
   if (
     !env.IMAGES ||
-    !OPTIMIZABLE_IMAGE_TYPES.has(contentType) ||
+    !shouldOptimizeStoredImage(contentType, kind) ||
     isAnimatedImage(bytes, contentType)
   ) {
     return unchanged;
@@ -847,7 +863,7 @@ async function createMultipartUpload(
     uploadId: multipart.uploadId,
     publicUrl: ["product_file", "agent_file"].includes(kindHeader)
       ? null
-      : mediaObjectUrl(key, new URL(request.url).origin),
+      : uploadedMediaUrl(key, contentType, new URL(request.url).origin),
   });
 }
 
@@ -1008,9 +1024,14 @@ async function completeMultipartUpload(
         {
           key,
           size: existing.size,
+          mimeType: existing.httpMetadata?.contentType,
           publicUrl: key.startsWith("private/")
             ? null
-            : mediaObjectUrl(key, new URL(request.url).origin),
+            : uploadedMediaUrl(
+                key,
+                existing.httpMetadata?.contentType,
+                new URL(request.url).origin,
+              ),
         },
         { status: 200 },
       );
@@ -1054,13 +1075,14 @@ async function completeMultipartUpload(
     if (
       env.IMAGES &&
       (kind === "avatar" || kind === "image" || kind === "cover") &&
+      (storedType !== "image/jpeg" || kind === "avatar") &&
       !skipImageOptimize(request) &&
       object.size <= MAX_IMAGE_OPTIMIZE_BYTES
     ) {
       const current = await env.MEDIA_BUCKET.get(key);
       const currentType = (current?.httpMetadata?.contentType || "").split(";", 1)[0].toLowerCase();
       if (currentType) storedType = currentType;
-      if (current?.body && OPTIMIZABLE_IMAGE_TYPES.has(currentType)) {
+      if (current?.body && shouldOptimizeStoredImage(currentType, kind)) {
         const source = new Uint8Array(await new Response(current.body).arrayBuffer());
         const optimized = await optimizeImageForStorage(env, source, currentType, kind, userId);
         if (
@@ -1086,7 +1108,9 @@ async function completeMultipartUpload(
     return Response.json(
       {
         key: object.key,
-        publicUrl: isPrivate ? null : mediaObjectUrl(object.key, new URL(request.url).origin),
+        publicUrl: isPrivate
+          ? null
+          : uploadedMediaUrl(object.key, storedType, new URL(request.url).origin),
         size: storedSize,
         mimeType: storedType,
       },
@@ -1176,7 +1200,7 @@ async function uploadMedia(
   const shouldOptimizeUpload =
     Boolean(env.IMAGES) &&
     (kindHeader === "avatar" || kindHeader === "image" || kindHeader === "cover") &&
-    OPTIMIZABLE_IMAGE_TYPES.has(contentType) &&
+    shouldOptimizeStoredImage(contentType, kindHeader) &&
     !skipImageOptimize(request);
   const guarded = guardedUploadBody(inspectedBody, declaredSize, maxBytes);
   let storedBytes = guarded.stream;
@@ -1261,7 +1285,7 @@ async function uploadMedia(
       key,
       publicUrl: ["product_file", "agent_file"].includes(kindHeader)
         ? null
-        : mediaObjectUrl(key, new URL(request.url).origin),
+        : uploadedMediaUrl(key, storedType, new URL(request.url).origin),
       size: object.size,
       mimeType: storedType,
     },
@@ -1346,6 +1370,15 @@ async function serveMedia(request: Request, env: StorageEnv, context: StorageCon
     headers.set("content-length", String(end - start + 1));
     headers.set("content-range", `bytes ${start}-${end}/${head.size}`);
     return new Response(object.body, { status: 206, headers });
+  }
+
+  // Social publishers verify/convert the stored object before giving its URL
+  // to Meta. Never return an auto-sized or previously cached WebP for that URL.
+  if (url.searchParams.get("original") === "1") {
+    const object = await env.MEDIA_BUCKET.get(key);
+    return object
+      ? new Response(object.body, { headers: mediaHeaders(object) })
+      : new Response("Not found", { status: 404 });
   }
 
   const widthParam = url.searchParams.get("w");
@@ -1453,7 +1486,10 @@ function storageObjectRow(object: R2Object, scope: StoragePrefix, origin: string
       object.customMetadata?.kind || object.httpMetadata?.contentType || "application/octet-stream",
     size: object.size,
     uploaded: object.uploaded.toISOString(),
-    publicUrl: scope === "private" ? null : mediaObjectUrl(object.key, origin),
+    publicUrl:
+      scope === "private"
+        ? null
+        : uploadedMediaUrl(object.key, object.httpMetadata?.contentType, origin),
   };
 }
 

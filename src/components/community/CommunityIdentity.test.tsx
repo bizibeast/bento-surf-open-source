@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { CommunityIdentity } from "./CommunityIdentity";
 
 const product = {
@@ -57,4 +57,22 @@ it("keeps a missing-image membership and very long name readable", () => {
   expect(screen.getByRole("heading")).toHaveTextContent(name);
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
   expect(screen.getByText("Membership")).toBeVisible();
+});
+
+it("offers separate edit controls only when the creator supplies them", () => {
+  const avatar = vi.fn();
+  const cover = vi.fn();
+  const { rerender } = render(
+    <CommunityIdentity
+      product={{ ...product, cover_url: null }}
+      onEditAvatar={avatar}
+      onEditCover={cover}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Edit community profile picture" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit community cover" }));
+  expect(avatar).toHaveBeenCalledOnce();
+  expect(cover).toHaveBeenCalledOnce();
+  rerender(<CommunityIdentity product={product} />);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });

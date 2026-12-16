@@ -64,6 +64,19 @@ export type MediaToolDownloadResult = {
   expiresInSeconds: number;
 };
 
+export function mediaDownloadExpiresAt(result: MediaToolDownloadResult, requestStartedAt: number) {
+  // Response transit must not restart a signed link's lifetime. Use the earliest
+  // deadline, with request start as a conservative fallback for legacy tunnels.
+  let expiresAt = requestStartedAt + result.expiresInSeconds * 1_000;
+  for (const item of result.items) {
+    const expiry = new URL(item.url).searchParams.get("expires");
+    if (expiry && /^\d{10}$/u.test(expiry)) {
+      expiresAt = Math.min(expiresAt, Number(expiry) * 1_000);
+    }
+  }
+  return expiresAt;
+}
+
 export type MediaToolTranscriptResult = TranscriptionResult & {
   kind: "transcript";
   filename: string;

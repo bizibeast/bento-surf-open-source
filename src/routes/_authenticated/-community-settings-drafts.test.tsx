@@ -59,7 +59,7 @@ it("keeps unsaved member-experience text after the same community's appearance r
   fireEvent.change(await screen.findByLabelText(/Welcome message/), {
     target: { value: "Unsaved welcome draft" },
   });
-  expect(screen.getByRole("heading", { level: 2, name: /^Makers$/ })).toBeVisible();
+  expect(screen.getByRole("dialog", { name: "Community settings" })).toBeVisible();
   fireEvent.change(screen.getByLabelText(/Community guidelines/), {
     target: { value: "Unsaved rules draft" },
   });
@@ -81,7 +81,7 @@ it("keeps unsaved member-experience text after the same community's appearance r
     }),
   );
   await waitFor(() =>
-    expect(screen.getByRole("img", { name: "Makers cover" })).toHaveAttribute(
+    expect(screen.getByRole("img", { name: "Makers cover", hidden: true })).toHaveAttribute(
       "src",
       refreshed.cover_url,
     ),

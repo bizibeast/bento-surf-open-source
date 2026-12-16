@@ -1,3 +1,7 @@
+import { CreativeStudioWorkspace } from "@/components/content/CreativeStudioWorkspace";
+import { CreativePlannerWorkspace } from "@/components/content/ContentPlanner";
+import { saveCreativeIdea } from "@/lib/creative-studio.functions";
+import { STUDIO_TOOLS, type StudioTool } from "@/lib/creative-studio-ui";
 import type { AgentAttachment } from "@/lib/content-agent-attachments";
 import { FeaturebaseHub } from "@/components/FeaturebaseHub";
 import { getAgentPreviewAccounts } from "@/lib/scheduler-assist.functions";
@@ -120,11 +124,14 @@ import {
   previewOldContentMedia,
 } from "@/lib/content-media.functions";
 
-type ContentTab = "discover" | "agent" | "brain" | "studio";
 type StudioSeed = { format: "carousel" | "reel"; title: string; text: string; url: string | null };
 
+type ContentTab = "discover" | "agent" | "brain" | "studio" | "planner";
+
 const contentSearchSchema = z.object({
-  tab: z.enum(["discover", "agent", "brain", "studio"]).optional().catch("discover"),
+  tab: z.enum(["discover", "agent", "brain", "studio", "planner"]).optional().catch("discover"),
+  tool: z.enum(STUDIO_TOOLS).optional().catch(undefined),
+  creativeProject: z.string().uuid().optional().catch(undefined),
   section: z
     .enum([
       "profile",
@@ -173,6 +180,8 @@ export const Route = createFileRoute("/_authenticated/content")({
 function ContentRoutePage() {
   const {
     tab = "discover",
+    tool,
+    creativeProject,
     routines = false,
     section,
     item,
@@ -193,6 +202,12 @@ function ContentRoutePage() {
   );
   return (
     <ContentPage
+      initialProject={creativeProject}
+      onProjectChange={(creativeProject, tool) =>
+        void navigate({ to: "/content", search: { tab: "studio", creativeProject, tool } })
+      }
+      initialTool={tool}
+      onToolChange={(tool) => void navigate({ to: "/content", search: { tab: "studio", tool } })}
       initialThread={requestedThread}
       initialNewChat={chat === "new"}
       initialAnalyticsPost={analyticsPost}
@@ -246,6 +261,10 @@ function ContentRoutePage() {
 }
 
 export function ContentPage({
+  initialProject,
+  onProjectChange,
+  initialTool,
+  onToolChange,
   initialThread,
   initialStudioEntry,
   initialReference,
@@ -261,6 +280,10 @@ export function ContentPage({
   onRoutinesChange,
   onThreadChange,
 }: {
+  initialProject?: string;
+  onProjectChange?: (project?: string, tool?: StudioTool) => void;
+  initialTool?: StudioTool;
+  onToolChange?: (tool?: StudioTool) => void;
   initialThread?: string;
   initialStudioEntry?: string;
   initialReference?: string;
@@ -280,7 +303,14 @@ export function ContentPage({
   onRoutinesChange?: (open: boolean) => void;
   onThreadChange?: (threadId: string | null) => void;
 }) {
-  const [tab, setTab] = useState<ContentTab>(initialTab === "studio" ? "agent" : initialTab);
+  const [tab, setTab] = useState<ContentTab>(
+    initialTab === "studio" && initialStudioEntry ? "agent" : initialTab,
+  );
+  const [studioProject, setStudioProject] = useState(initialProject);
+  useEffect(() => setStudioProject(initialProject), [initialProject]);
+  const [studioTool, setStudioTool] = useState(initialTool);
+  useEffect(() => setStudioTool(initialTool), [initialTool]);
+  const isAgentWorkspace = tab === "agent" || tab === "brain";
   const [brainSection, setBrainSection] = useState<ContentBrainSection | undefined>(
     initialBrainSection,
   );
@@ -353,7 +383,7 @@ export function ContentPage({
   const bennySettings = useQuery({
     queryKey: ["benny-ai-settings"],
     queryFn: () => getBennyAiSettings(),
-    enabled: tab !== "discover",
+    enabled: isAgentWorkspace,
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -388,9 +418,9 @@ export function ContentPage({
   const activity = usePageActivity();
 
   useEffect(() => {
-    setTab(initialTab === "studio" ? "agent" : initialTab);
+    setTab(initialTab === "studio" && initialStudioEntry ? "agent" : initialTab);
     setShowRoutines(initialRoutines);
-  }, [initialRoutines, initialTab]);
+  }, [initialRoutines, initialTab, initialStudioEntry]);
   useEffect(() => setBrainSection(initialBrainSection), [initialBrainSection]);
   useEffect(() => {
     if (tab === "brain") void recordContentBrainVisit().catch(() => undefined);
@@ -398,7 +428,7 @@ export function ContentPage({
   const brain = useQuery({
     queryKey: ["content-brain"],
     queryFn: () => getContentBrain(),
-    enabled: tab !== "discover",
+    enabled: tab === "brain" || tab === "agent",
     refetchInterval: (query) =>
       tab === "brain" && ["pending", "running"].includes(query.state.data?.indexing?.status || "")
         ? pagePollInterval(30_000, activity)
@@ -432,21 +462,21 @@ export function ContentPage({
   const previewAccounts = useQuery({
     queryKey: ["agent-preview-accounts"],
     queryFn: () => getAgentPreviewAccounts(),
-    enabled: tab !== "discover" && !byokOnly,
+    enabled: isAgentWorkspace && !byokOnly,
     staleTime: 5 * 60_000,
     retry: false,
   });
   const agentIdentity = useQuery({
     queryKey: ["content-agent-identity"],
     queryFn: () => getOrCreateNamedAgentThread(),
-    enabled: tab !== "discover",
+    enabled: isAgentWorkspace,
   });
   const threads = useInfiniteQuery({
     queryKey: ["content-agent-threads"],
     queryFn: ({ pageParam }) => listContentAgentThreadsPage({ data: { cursor: pageParam } }),
     initialPageParam: null as ContentAgentThreadCursor | null,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
-    enabled: tab !== "discover",
+    enabled: isAgentWorkspace,
     refetchInterval: () => pagePollInterval(120_000, activity),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
@@ -469,7 +499,7 @@ export function ContentPage({
       });
       return result.unchanged && previous ? { ...result, messages: previous.messages } : result;
     },
-    enabled: tab !== "discover" && Boolean(resolvedThreadId),
+    enabled: isAgentWorkspace && Boolean(resolvedThreadId),
     refetchInterval: () => pagePollInterval(60_000, activity),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
@@ -554,7 +584,7 @@ export function ContentPage({
   const routines = useQuery({
     queryKey: ["content-routines"],
     queryFn: () => getContentRoutines(),
-    enabled: tab !== "discover",
+    enabled: isAgentWorkspace,
   });
 
   const routineActivity = useQuery({
@@ -721,7 +751,7 @@ export function ContentPage({
   );
 
   const changeTab = (next: ContentTab) => {
-    setTab(next === "studio" ? "agent" : next);
+    setTab(next);
     setShowRoutines(false);
 
     onTabChange?.(next);
@@ -737,6 +767,13 @@ export function ContentPage({
   const changeRoutines = (open: boolean) => {
     setShowRoutines(open);
     onRoutinesChange?.(open);
+  };
+
+  const openStudioAgent = (prompt: string) => {
+    setActiveThreadId(null);
+    setAgentSeed(prompt);
+    changeTab("agent");
+    onThreadChange?.(null);
   };
 
   const openAgent = (item: DiscoverRecommendation, action: DiscoverBoostAction) => {
@@ -823,10 +860,65 @@ export function ContentPage({
   };
 
   return (
-    <main className={tab === "discover" ? "discover-shell" : "content-workspace agent-route"}>
-      {tab === "discover" && <AppHeader title="Content" />}
-      <div className={tab === "discover" ? "discover-shell-main" : "agent-route-body"}>
-        <div className={tab !== "discover" ? "agent-route-body" : undefined}>
+    <main
+      className={
+        tab === "discover"
+          ? "discover-shell"
+          : isAgentWorkspace
+            ? "content-workspace agent-route"
+            : "content-workspace studio-route min-h-[calc(100dvh-3.5rem)] lg:min-h-screen"
+      }
+    >
+      {!isAgentWorkspace && (
+        <AppHeader
+          title={
+            tab === "studio" ? "Create studio" : tab === "planner" ? "Content planner" : "Content"
+          }
+        />
+      )}
+      {!isAgentWorkspace && (
+        <nav className="creative-workspace-nav" aria-label="Creative workspace">
+          {(
+            [
+              ["studio", "Create studio"],
+              ["planner", "Content planner"],
+              ["discover", "Discover"],
+              ["agent", "Benny"],
+              ["brain", "Brain"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              aria-current={tab === id ? "page" : undefined}
+              onClick={() => changeTab(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+      <div
+        className={
+          tab === "discover" ? "discover-shell-main" : isAgentWorkspace ? "agent-route-body" : ""
+        }
+      >
+        <div className={isAgentWorkspace ? "agent-route-body" : undefined}>
+          {tab === "studio" && (
+            <CreativeStudioWorkspace
+              tool={studioTool}
+              projectId={studioProject}
+              onNavigate={(project, tool) => {
+                setStudioProject(project);
+                setStudioTool(tool);
+                if (onProjectChange) onProjectChange(project, tool);
+                else onToolChange?.(tool);
+              }}
+              onAskAgent={openStudioAgent}
+              onPlanner={() => changeTab("planner")}
+              onBrain={() => changeTab("brain")}
+            />
+          )}
+          {tab === "planner" && <CreativePlannerWorkspace onAskAgent={openStudioAgent} />}
           {tab === "discover" && <DiscoverPreferences onSaved={() => researchDiscover(true)} />}
           {tab === "discover" &&
             (discover.isError && !discover.data ? (
@@ -839,6 +931,11 @@ export function ContentPage({
             ) : discover.data ? (
               <ContentDiscover
                 data={discover.data}
+                onPlanIdea={async (item) => {
+                  await saveCreativeIdea({ data: item });
+                  await queryClient.invalidateQueries({ queryKey: ["creative-planner"] });
+                  await queryClient.invalidateQueries({ queryKey: ["content-brain"] });
+                }}
                 onResolveCreator={resolveDiscoverCreator}
                 refreshing={discoverRefreshing}
                 refreshStatus={discoverRefreshStatus}
@@ -927,7 +1024,7 @@ export function ContentPage({
               )}
             </DialogContent>
           </Dialog>
-          {tab !== "discover" && (
+          {isAgentWorkspace && (
             <ContentAgent
               headerActions={
                 <>

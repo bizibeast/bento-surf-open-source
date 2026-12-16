@@ -1,3 +1,5 @@
+import { mcpDraftMetadataShape } from "./mcp-draft";
+import { youtubeUploadSettingsShape } from "./youtube-settings";
 /* eslint-disable @typescript-eslint/no-explicit-any -- ChatGPT adapters project heterogeneous service records. */
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -8,6 +10,16 @@ import { reorderPagesForCreator } from "./pages.functions";
 import { schedulerReadFiltersShape } from "./mcp-scheduler-read";
 import type { listSchedulerPosts } from "./mcp-scheduler-read.server";
 import { sanitizeMcpReadData } from "./mcp-read-results";
+import {
+  CREATOR_DRAFT_INSTRUCTIONS,
+  registerCreatorContextTools,
+} from "./mcp-creator-context.server";
+import type { readWorkspaceData } from "./mcp-workspace-data.server";
+import {
+  getMcpPublishingPermissions,
+  requireMcpStandingPublishingPermission,
+  MCP_PUBLISHING_INSTRUCTIONS,
+} from "./mcp-publishing-permissions.server";
 import { readCreatorIntelligenceForMcp } from "./creator-intelligence-mcp.server";
 import { creatorIntelligenceEnabled } from "./creator-intelligence.server";
 import { postingScheduleSchema, instagramCatalogAudioSchema } from "./social-scheduler";
@@ -21,7 +33,10 @@ export const CHATGPT_MCP_PATH = "/chatgpt/mcp";
 export const CHATGPT_MCP_INSTRUCTIONS =
   "For social posts across brands, call list_workspaces, then pass each active workspaceId to account, media, scheduling, and verification tools. Create and verify a separate post in each workspace; connection IDs and media keys cannot cross workspaces. Omission uses the original workspace. " +
   "Use list tools to read IDs before creating or updating. Counts are summaries, not proof of individual posts; paginate list_social_posts and retain publication and metric timestamps. Page tools edit the creator's public link-in-bio. Social tools save a draft or a scheduled post in Bento. Create Auto-DM starts paused unless enabled is true. This server has no store, product, discount, checkout, payment, booking, or referral tools. " +
-  "For one workspace, create one post with all selected connectionIds and complete media objects from upload_media or upload completion. For separate workspaces create separate posts. For local videos over 8 MB use begin_media_upload and do not compress merely to fit MCP. Stock photos are not proof of the creator’s own product, face, customer, or event. Never refresh providers merely to read. For TikTok scheduling select an allowed privacy level and provide one video or up to 10 ordered JPEG or WebP images. For YouTube Shorts set the format to short; thumbnails may need YouTube Studio. Confirm ownership or permission for downloaded media. Publish, delete, or send only when explicitly requested by the user.";
+  "For one workspace, create one post with all selected connectionIds and complete media objects from upload_media or upload completion. For separate workspaces create separate posts. For local videos over 8 MB use begin_media_upload and do not compress merely to fit MCP. Stock photos are not proof of the creator’s own product, face, customer, or event. Never refresh providers merely to read. For TikTok scheduling select an allowed privacy level and provide one video or up to 10 ordered JPEG or WebP images. For YouTube Shorts set the format to short; custom thumbnails are applied after processing. Confirm ownership or permission for downloaded media. Delete or send only when explicitly requested by the user. " +
+  MCP_PUBLISHING_INSTRUCTIONS +
+  " " +
+  CREATOR_DRAFT_INSTRUCTIONS;
 
 /** Checkout, paid booking, and tip blocks stay on the full MCP server. */
 const HIDDEN_BLOCK_TYPES = new Set(["booking", "commerce", "tip_jar"]);
@@ -98,6 +113,7 @@ const tiktokPostSettingsSchema = z
   .strict();
 const youtubePostSettingsSchema = z
   .object({
+    ...youtubeUploadSettingsShape,
     youtubeFormat: z.enum(["short", "video"]).optional(),
     youtubePrivacy: z.enum(["private", "unlisted", "public"]).optional(),
     description: z.string().max(5_000).optional(),
@@ -105,14 +121,20 @@ const youtubePostSettingsSchema = z
     thumbnail: mediaSchema
       .optional()
       .describe(
-        "Custom thumbnail image. YouTube may require Shorts thumbnails to be set in Studio.",
+        "Custom thumbnail image. Shorts thumbnails are applied after YouTube finishes processing.",
       ),
   })
   .strict();
 const socialPostSettingsSchema = z
   .object({
     instagram: z
-      .object({ catalogAudio: instagramCatalogAudioSchema.optional() })
+      .object({
+        catalogAudio: instagramCatalogAudioSchema.optional(),
+        isAiGenerated: z
+          .boolean()
+          .optional()
+          .describe("Apply Instagram's AI info label to this post or Reel."),
+      })
       .strict()
       .optional(),
     tiktok: tiktokPostSettingsSchema.optional(),
@@ -147,6 +169,8 @@ const READ: ChatGptAnnotations = {
 };
 
 export type ChatGptToolOperations = McpFreeToolOperations & {
+  readWorkspaceData?: typeof readWorkspaceData;
+  getMcpPublishingPermissions?: typeof getMcpPublishingPermissions;
   listMcpWorkspaces: (authUserId: string) => Promise<any>;
   resolveMcpWorkspaceId: (authUserId: string, requestedId?: string) => Promise<string>;
   getBentoOverview: (userId: string, origin: string) => Promise<any>;
@@ -251,8 +275,7 @@ function publicProfile(profile: any) {
 
 function publicAnalytics(analytics: any) {
   if (!analytics || typeof analytics !== "object") return analytics;
-  const { dataAccess: _dataAccess, ...rest } = analytics;
-  return rest;
+  return { ...analytics, dataAccess: { ...analytics.dataAccess, tool: "list_social_performance" } };
 }
 
 function visibleBlocks(blocks: any[]) {
@@ -279,6 +302,12 @@ export function registerChatGptTools(
   const userId = userIdFrom(authInfo);
   const socialWorkspaceId = (workspaceId?: string) =>
     operations.resolveMcpWorkspaceId(userId, workspaceId);
+  registerCreatorContextTools(
+    server,
+    creatorContext,
+    socialWorkspaceId,
+    operations.readWorkspaceData,
+  );
   const register = (
     name: string,
     title: string,
@@ -327,6 +356,20 @@ export function registerChatGptTools(
     async () =>
       textResult("Loaded owned Bento workspaces.", {
         workspaces: await operations.listMcpWorkspaces(userId),
+      }),
+  );
+
+  register(
+    "get_publishing_permissions",
+    "Get agent publishing permission",
+    "Read the owner's current standing permission for social scheduling and publishing in the selected workspace. Only the owner can change it in Bento → MCP.",
+    READ,
+    z.object({ workspaceId: z.uuid().optional() }),
+    async ({ workspaceId }) =>
+      textResult("Loaded publishing permission.", {
+        permission: await (operations.getMcpPublishingPermissions ?? getMcpPublishingPermissions)(
+          await socialWorkspaceId(workspaceId),
+        ),
       }),
   );
 
@@ -615,7 +658,7 @@ export function registerChatGptTools(
   register(
     "draft_social_post",
     "Draft social post",
-    "Save a new social post as a draft in Bento with media objects and platform settings. TikTok accepts one video or up to 10 ordered JPEG or WebP images. This does not publish or schedule it.",
+    "Save a new social post as a draft in Bento with media objects and platform settings. TikTok accepts one video or up to 10 ordered JPEG or WebP images. Reuse clientRequestId after a timeout to recover the same draft. Text-only scripts need no media or active social connection. This does not publish or schedule it.",
     {
       readOnlyHint: false,
       destructiveHint: false,
@@ -623,6 +666,7 @@ export function registerChatGptTools(
       openWorldHint: false,
     },
     z.object({
+      ...mcpDraftMetadataShape,
       workspaceId: z.uuid().optional(),
       body: z.string().max(25_000),
       title: z.string().max(300).default(""),
@@ -650,7 +694,7 @@ export function registerChatGptTools(
   register(
     "schedule_social_post",
     "Schedule social post",
-    "Create a social post or schedule an existing draft for selected accounts. Supports uploaded media objects and platform settings. TikTok accepts one video or up to 10 ordered JPEG or WebP images; YouTube may require Shorts thumbnails to be set in Studio. This does not publish immediately.",
+    "Create a social post or schedule an existing draft for selected accounts. Supports uploaded media objects and platform settings. TikTok accepts one video or up to 10 ordered JPEG or WebP images; Shorts thumbnails are applied after YouTube finishes processing. This does not publish immediately.",
     {
       readOnlyHint: false,
       destructiveHint: true,
@@ -659,6 +703,7 @@ export function registerChatGptTools(
     },
     z.object({
       workspaceId: z.uuid().optional(),
+      authorization: z.enum(["user_request", "standing_permission"]).default("user_request"),
       id: z.uuid().optional(),
       body: z.string().max(25_000),
       title: z.string().max(300).default(""),
@@ -669,8 +714,13 @@ export function registerChatGptTools(
       scheduledAt: z.iso.datetime({ offset: true }),
       timezone: z.string().min(1).max(100).default("UTC"),
     }),
-    async ({ workspaceId, captions, ...input }) => {
+    async ({ workspaceId, authorization, captions, ...input }) => {
       const selectedId = await socialWorkspaceId(workspaceId);
+      if (authorization === "standing_permission")
+        await requireMcpStandingPublishingPermission(
+          selectedId,
+          operations.getMcpPublishingPermissions ?? getMcpPublishingPermissions,
+        );
       return textResult("Scheduled the social post.", {
         workspaceId: selectedId,
         post: await operations.saveSocialPostForUser(selectedId, {
@@ -695,6 +745,7 @@ export function registerChatGptTools(
     },
     z.object({
       workspaceId: z.uuid().optional(),
+      authorization: z.enum(["user_request", "standing_permission"]).default("user_request"),
       id: z.uuid(),
       body: z.string().max(25_000),
       title: z.string().max(300).default(""),
@@ -705,8 +756,13 @@ export function registerChatGptTools(
       scheduledAt: z.iso.datetime({ offset: true }).optional(),
       timezone: z.string().min(1).max(100).default("UTC"),
     }),
-    async ({ workspaceId, captions, scheduledAt, ...input }) => {
+    async ({ workspaceId, authorization, captions, scheduledAt, ...input }) => {
       const selectedId = await socialWorkspaceId(workspaceId);
+      if (scheduledAt && authorization === "standing_permission")
+        await requireMcpStandingPublishingPermission(
+          selectedId,
+          operations.getMcpPublishingPermissions ?? getMcpPublishingPermissions,
+        );
       return textResult(
         scheduledAt ? "Updated the scheduled social post." : "Updated the social draft.",
         {
@@ -802,7 +858,7 @@ export function registerChatGptTools(
             query: z.string().trim().min(1).max(1_000).optional(),
           })
           .strict()
-      : z.object({}),
+      : z.object({ workspaceId: z.uuid().optional() }),
     async ({ view, workspaceId, query }) => {
       if (intelligenceAvailable && view === "creator_intelligence") {
         return textResult(
@@ -814,8 +870,10 @@ export function registerChatGptTools(
           ),
         );
       }
+      const selectedId = await socialWorkspaceId(workspaceId);
       return textResult("Loaded Content Brain.", {
-        brain: await operations.getMcpContentBrain(userId),
+        workspaceId: selectedId,
+        brain: await operations.getMcpContentBrain(selectedId),
       });
     },
   );
@@ -926,11 +984,22 @@ export function registerChatGptTools(
     "Get analytics",
     "Read stored site views and clicks, social account snapshots, and recent post performance. This does not refresh providers.",
     READ,
-    z.object({ range: z.enum(["today", "3d", "7d", "30d", "90d", "all"]).default("30d") }),
-    async (input) =>
-      textResult("Loaded Bento analytics.", {
-        analytics: publicAnalytics(await operations.getAnalyticsWorkspace(creatorContext(), input)),
-      }),
+    z.object({
+      workspaceId: z.uuid().optional(),
+      range: z.enum(["today", "3d", "7d", "30d", "90d", "all"]).default("30d"),
+    }),
+    async ({ workspaceId, ...input }) => {
+      const selectedId = await socialWorkspaceId(workspaceId);
+      return textResult("Loaded Bento analytics.", {
+        workspaceId: selectedId,
+        analytics: publicAnalytics(
+          await operations.getAnalyticsWorkspace(
+            { ...creatorContext(), userId: selectedId },
+            { ...input, includeSite: selectedId === userId },
+          ),
+        ),
+      });
+    },
   );
 
   register(

@@ -9,6 +9,7 @@ import { SOCIAL_CONNECTION_LIST_LIMIT } from "./large-table-columns";
 import { enforceRequestRateLimit } from "./request-security.server";
 import {
   getTwitterConnectionReadiness,
+  getTwitterTriggerReadiness,
   twitterConnectionReadinessMessage,
   TWITTER_AUTO_DM_REQUIRED_SCOPES,
   twitterDmAutomationInputSchema,
@@ -47,11 +48,14 @@ function scopeReady(scopes: string[] | null | undefined) {
   return TWITTER_AUTO_DM_REQUIRED_SCOPES.every((scope) => scopes?.includes(scope));
 }
 
-function connectionReady(
+function requireReadyConnection(
   connection: ConnectionRow | null | undefined,
   triggerType: TwitterDmTriggerType = "any_dm",
 ) {
-  return getTwitterConnectionReadiness(connection, new Date(), triggerType).ready;
+  const readiness = getTwitterConnectionReadiness(connection, new Date(), triggerType);
+  if (!readiness.ready) {
+    throw new Error(twitterConnectionReadinessMessage(readiness.issues, triggerType)!);
+  }
 }
 
 async function ownedConnections(userId: string): Promise<ConnectionRow[]> {
@@ -117,6 +121,7 @@ async function dashboard(userId: string, plan?: PlanId) {
         needsReconnect: readiness.needsReconnect,
         readinessIssues: readiness.issues,
         readinessMessage: twitterConnectionReadinessMessage(readiness.issues),
+        triggerReadiness: getTwitterTriggerReadiness(connection),
         id: connection.id,
         handle: connection.provider_handle,
         displayName: connection.provider_display_name || connection.provider_handle,
@@ -137,7 +142,10 @@ async function dashboard(userId: string, plan?: PlanId) {
         connectionHandle: connection?.provider_handle || "x",
         connectionReady: readiness.ready,
         connectionNeedsReconnect: readiness.needsReconnect,
-        connectionReadinessMessage: twitterConnectionReadinessMessage(readiness.issues),
+        connectionReadinessMessage: twitterConnectionReadinessMessage(
+          readiness.issues,
+          row.trigger_type,
+        ),
         connectionLastVerifiedAt: connection?.last_verified_at || null,
         metrics: metrics.get(row.id),
         name: row.name,
@@ -195,13 +203,7 @@ export const saveTwitterAutoDmAutomation = createServerFn({ method: "POST" })
     const connections = await ownedConnections(context.userId);
     const connection = connections.find((item) => item.id === data.connectionId);
     if (!connection) throw new Error("Connect this X account first.");
-    if (data.enabled && !connectionReady(connection, data.triggerType)) {
-      throw new Error(
-        connection.reauth_required || !scopeReady(connection.scopes)
-          ? "Reconnect X to approve Direct Messages before enabling this."
-          : "Repair and verify this X connection before enabling the automation.",
-      );
-    }
+    if (data.enabled) requireReadyConnection(connection, data.triggerType);
     if (data.id) {
       const { data: existing, error } = await (supabaseAdmin as any)
         .from("twitter_dm_automations")
@@ -265,13 +267,7 @@ export const setTwitterAutoDmEnabled = createServerFn({ method: "POST" })
       const connection = (await ownedConnections(context.userId)).find(
         (item) => item.id === automation.connection_id,
       );
-      if (!connectionReady(connection, automation.trigger_type)) {
-        throw new Error(
-          connection?.reauth_required || !scopeReady(connection?.scopes)
-            ? "Reconnect X before enabling this automation."
-            : "Repair and verify this X connection before enabling this automation.",
-        );
-      }
+      requireReadyConnection(connection, automation.trigger_type);
     }
     const { data: updatedAutomation, error } = await (supabaseAdmin as any)
       .from("twitter_dm_automations")
@@ -345,6 +341,12 @@ export const preflightTwitterAutoDmAutomation = createServerFn({ method: "POST" 
       throw new Error("Reconnect X to approve Direct Message access.");
     }
     const verification = await refreshTwitterAutoDmHealth(connection);
+    // Verification can succeed for DMs while this rule requires a different feed.
+    // Reload the saved connection so renewed tokens and subscription fields are current.
+    const verifiedConnection = (await ownedConnections(context.userId)).find(
+      (item) => item.id === automation.connection_id,
+    );
+    requireReadyConnection(verifiedConnection, automation.trigger_type);
     return {
       dashboard: await dashboard(context.userId),
       checks: {

@@ -12,8 +12,12 @@ describe("contextual app setup", () => {
   it("uses the Benny guide throughout its unified workspace", () => {
     expect(appGuideForLocation("/content", { tab: "agent", routines: true })?.id).toBe("agent");
     expect(appGuideForLocation("/content", { tab: "brain" })?.id).toBe("agent");
-    expect(appGuideForLocation("/content", { tab: "studio" })?.name).toBe("Benny");
+    expect(
+      appGuideForLocation("/content", { tab: "studio", project: "legacy-project" })?.name,
+    ).toBe("Benny");
     expect(appGuideForLocation("/content", {})?.id).toBe("discover");
+    expect(appGuideForLocation("/content", { tab: "studio" })).toBeUndefined();
+    expect(appGuideForLocation("/content", { tab: "planner" })).toBeUndefined();
     expect(appGuideForLocation("/onboarding", {})).toBeUndefined();
     expect(appGuideForLocation("/email-marketing/posts/123", {})?.id).toBe("newsletter");
     expect(appGuideForLocation("/courses", {})?.id).toBe("courses");

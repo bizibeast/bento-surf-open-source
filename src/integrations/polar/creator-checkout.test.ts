@@ -79,7 +79,7 @@ it("pins PWYW checkout amounts while concurrent buyers reuse the minimum-price c
   const checkout = (amount: number) =>
     createPolarCommerceCheckout({
       product: { ...payWhatYouWantProduct, price_amount: amount },
-      email: "buyer@example.com",
+      email: `buyer-${amount}@example.com`,
       growth: {} as never,
     });
   await checkout(3500);
@@ -88,17 +88,22 @@ it("pins PWYW checkout amounts while concurrent buyers reuse the minimum-price c
   expect(mocks.createProduct.mock.calls[0][0].prices).toEqual([
     { amountType: "fixed", priceAmount: 1900, priceCurrency: "usd" },
   ]);
-  expect(mocks.createCheckout.mock.calls.map(([body]) => body.prices)).toEqual(
-    [3500, 4200, 4900].map((priceAmount) => ({
-      "remote-product": [{ amountType: "fixed", priceAmount, priceCurrency: "usd" }],
-    })),
-  );
-  for (const [body] of mocks.createCheckout.mock.calls) {
+  const requests = mocks.createCheckout.mock.calls.map(([body]) => body);
+  expect(requests).toHaveLength(3);
+  expect(sessions).toHaveLength(3);
+  for (const amount of [3500, 4200, 4900]) {
+    const email = `buyer-${amount}@example.com`;
+    const body = requests.find((request) => request.customerEmail === email);
+    expect(sessions).toContainEqual(
+      expect.objectContaining({ buyer_email: email, gross_amount: amount }),
+    );
+    expect(body.prices).toEqual({
+      "remote-product": [{ amountType: "fixed", priceAmount: amount, priceCurrency: "usd" }],
+    });
     expect(body.products).toEqual(["remote-product"]);
     expect(body.allowDiscountCodes).toBe(false);
     expect(body).not.toHaveProperty("amount");
   }
-  expect(sessions.map((row) => row.gross_amount)).toEqual([3500, 4200, 4900]);
   for (const row of sessions) {
     expect(row.metadata).toMatchObject({ provider_product_id: "remote-product" });
   }

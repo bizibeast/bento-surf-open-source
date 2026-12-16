@@ -18,6 +18,7 @@ import {
   TWITTER_AUTO_DM_WEBHOOK_FIELDS,
   TWITTER_AUTO_DM_REQUIRED_SCOPES,
   type MatchableTwitterAutomation,
+  type TwitterDmTriggerType,
   type TwitterWebhookEvent,
 } from "./twitter-auto-dm";
 import {
@@ -34,6 +35,12 @@ const encoder = new TextEncoder();
 const MAX_WEBHOOK_BYTES = 1024 * 1024;
 const TWITTER_RECONCILE_LOOKBACK_MS = 72 * 60 * 60 * 1_000;
 const TWITTER_RECONCILE_OVERLAP_MS = 15 * 60 * 1_000;
+const EVENT_TRIGGER: Record<TwitterWebhookEvent["eventType"], TwitterDmTriggerType> = {
+  dm: "any_dm",
+  mention: "any_mention",
+  like: "any_like",
+  retweet: "any_retweet",
+};
 
 export type TwitterDmQueueMessage =
   | { kind: "twitter_dm_event"; event: TwitterWebhookEvent }
@@ -542,10 +549,11 @@ export async function verifyTwitterAutoDmConnection(connection: TwitterVerificat
       const field = {
         "dm.received": "direct_messages",
         "post.mention.create": "mentions",
+        "post.reply.create": "replies",
         "like.create": "likes",
         "post.repost.create": "retweets",
       }[String(subscription?.event_type)] as string | undefined;
-      if (field) fields.add(field);
+      if (field && subscription?.filter?.direction !== "outbound") fields.add(field);
     }
     if (fields.has("direct_messages")) {
       return { fields: [...fields], verifiedAt: webhook.verifiedAt };
@@ -678,11 +686,21 @@ export async function sendTwitterDm(connection: any, senderId: string | null, te
   const token = await tokenForConnection(connection);
   await reserveProviderUsage("x_dm_deliveries", 1, { workspaceId: connection.user_id });
   await reserveProviderUsage("x_write_actions", 1, { workspaceId: connection.user_id });
-  const result = await xRequest(
-    `https://api.x.com/2/dm_conversations/with/${encodeURIComponent(senderId)}/messages`,
-    token,
-    { method: "POST", body: JSON.stringify({ text: normalizeDashes(text) }) },
-  );
+  let result: Awaited<ReturnType<typeof xRequest>>;
+  try {
+    result = await xRequest(
+      `https://api.x.com/2/dm_conversations/with/${encodeURIComponent(senderId)}/messages`,
+      token,
+      { method: "POST", body: JSON.stringify({ text: normalizeDashes(text) }) },
+    );
+  } catch {
+    // X has no idempotency key for DM sends. A timeout may have delivered the DM.
+    throw new TwitterDeliveryError(
+      "X did not confirm this DM's delivery. Bento will not resend it automatically to avoid a duplicate.",
+      "delivery_outcome_unknown",
+      false,
+    );
+  }
   if (twitterRequestFailed(result.status, result.data)) {
     throw twitterApiError(
       result.status,
@@ -691,9 +709,17 @@ export async function sendTwitterDm(connection: any, senderId: string | null, te
       result.retryAfterSeconds,
     );
   }
-  return {
-    id: String(result.data?.data?.dm_event_id || result.data?.data?.id || result.data?.id || ""),
-  };
+  const id = String(
+    result.data?.data?.dm_event_id || result.data?.data?.id || result.data?.id || "",
+  );
+  if (!id) {
+    throw new TwitterDeliveryError(
+      "X returned no message receipt. Delivery is unconfirmed and will not be retried automatically.",
+      "delivery_outcome_unknown",
+      false,
+    );
+  }
+  return { id };
 }
 
 async function updateEvent(id: string, update: Record<string, unknown>) {
@@ -1034,6 +1060,8 @@ export async function processTwitterDmQueueMessage(
   const claim = Array.isArray(claimed) ? claimed[0] : claimed;
   if (!claim?.event_id || !claim.should_process) return { duplicate: true };
   const eventId = claim.event_id as string;
+  let deliveryStarted = false;
+  let deliveryConfirmed = false;
 
   try {
     const { data: connections, error: connectionError } = await (supabaseAdmin as any)
@@ -1083,7 +1111,8 @@ export async function processTwitterDmQueueMessage(
       if (connection.refresh_token) await tokenForConnection(connection);
     }
     const readyConnections = eligibleConnections.filter(
-      (connection: any) => getTwitterConnectionReadiness(connection).ready,
+      (connection: any) =>
+        getTwitterConnectionReadiness(connection, new Date(), EVENT_TRIGGER[event.eventType]).ready,
     );
     if (!readyConnections.length) {
       await updateEvent(eventId, {
@@ -1151,11 +1180,18 @@ export async function processTwitterDmQueueMessage(
       });
       return { ignored: true };
     }
+    await updateEvent(eventId, {
+      connection_id: connection.id,
+      automation_id: match.automation.id,
+      matched_keyword: match.matchedKeyword,
+    });
+    deliveryStarted = true;
     const response = await sendTwitterDm(
       connection,
       event.senderId,
       match.automation.reply_message,
     );
+    deliveryConfirmed = true;
     await updateEvent(eventId, {
       connection_id: connection.id,
       automation_id: match.automation.id,
@@ -1166,10 +1202,17 @@ export async function processTwitterDmQueueMessage(
     });
     return { sent: true };
   } catch (error) {
+    // Keep the claimed event in processing if saving a confirmed receipt fails.
+    // A redelivery must not send another message after X already accepted it.
+    if (deliveryConfirmed) throw error;
     const retryable =
-      error instanceof TwitterDeliveryError ? error.retryable : error instanceof ProviderError;
+      error instanceof TwitterDeliveryError || error instanceof ProviderError
+        ? error.retryable
+        : error instanceof ProviderBudgetError
+          ? false
+          : !deliveryStarted;
     await updateEvent(eventId, {
-      status: retryable ? "failed" : "failed",
+      status: "failed",
       error_code:
         error instanceof TwitterDeliveryError
           ? error.code

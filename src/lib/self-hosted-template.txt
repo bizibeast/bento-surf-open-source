@@ -239,3 +239,6 @@ STUDIO_REEL_ATTEMPT_MICROUSD=
 POST_STATS_MANAGED_ENABLED=false
 # Enable text-carousel server export only after provisioning your own queue.
 BENTO_V2_STUDIO_SERVER_CAROUSELS=false
+
+# Optional creative tools provider
+KIE_API_KEY=

@@ -23,7 +23,9 @@ export function scheduledPostAutoDmBlockReason(
 ) {
   if (provider === "twitter") {
     const readiness = getTwitterConnectionReadiness(connection, new Date(), triggerType);
-    return readiness.ready ? null : twitterConnectionReadinessMessage(readiness.issues);
+    return readiness.ready
+      ? null
+      : twitterConnectionReadinessMessage(readiness.issues, triggerType);
   }
   const readiness = getFacebookConnectionReadiness(connection);
   return readiness.ready ? null : facebookConnectionReadinessMessage(readiness.issues);

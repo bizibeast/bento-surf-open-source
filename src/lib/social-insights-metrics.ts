@@ -1,8 +1,18 @@
+import type { InstagramProfileInsights } from "./instagram-profile-insights";
+
 export const SOCIAL_INSIGHTS_RANGES = [7, 30, 90, 366, "all"] as const;
 export type SocialInsightsRange = (typeof SOCIAL_INSIGHTS_RANGES)[number];
 
 export const SOCIAL_DETAIL_METRICS = {
   views: "Views",
+  facebookViews: "Facebook views",
+  crosspostedViews: "Instagram + Facebook views",
+  totalViews: "Views across all surfaces (including ads)",
+  totalLikes: "Likes including ads",
+  totalComments: "Comments including ads",
+  profileActivity: "Profile actions",
+  profileLinkTaps: "Profile button taps",
+  storyReplies: "Story replies",
   impressions: "Impressions",
   reach: "Reach",
   engagements: "Engagements",
@@ -28,7 +38,9 @@ export const SOCIAL_DETAIL_METRICS = {
 
 export type SocialDetailMetric = keyof typeof SOCIAL_DETAIL_METRICS;
 export type SocialDetailMetrics = Partial<Record<SocialDetailMetric, number>>;
-export type SocialAccountPeriods = Partial<Record<7 | 30 | 90 | 366, SocialDetailMetrics>>;
+export type SocialAccountPeriods = Partial<Record<7 | 30 | 90 | 366, SocialDetailMetrics>> & {
+  breakdowns?: InstagramProfileInsights;
+};
 
 export function socialMetricValue(value: unknown): number | undefined {
   if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return;

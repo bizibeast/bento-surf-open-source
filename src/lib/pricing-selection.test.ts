@@ -7,9 +7,9 @@ import {
 import { authenticatedEntryDestination } from "./auth-entry";
 
 describe("pricing selection handoff", () => {
-  it("sends a signed-in visitor to the selected checkout", () => {
+  it("ignores retired checkout URLs", () => {
     const target = pricingCheckoutDestination("creator_plus", "yearly");
-    expect(target).toBe("/settings?section=plan&checkoutPlan=creator_plus&checkoutPeriod=monthly");
+    expect(target).toBe("/link");
     expect(authenticatedEntryDestination(true, target)).toBe(target);
   });
   it("preserves the selection through onboarding", () => {
