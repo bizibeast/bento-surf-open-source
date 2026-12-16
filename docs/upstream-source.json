@@ -1,0 +1,24 @@
+{
+  "repository": "bento-surf",
+  "commit": "25b2bcb4f8de2cffc4a6a9d2900df55919ff91a5",
+  "includesReviewedWorkingTree": false,
+  "syncedAt": "2026-10-24T04:13:26.913115Z",
+  "reviewedSourceFiles": [
+    "src/components/billing/RetentionCancellationDialog.test.tsx",
+    "src/components/billing/RetentionCancellationDialog.tsx",
+    "src/integrations/dodo/webhook.addons.test.ts",
+    "src/lib/billing-plan-lifecycle.test.ts",
+    "src/lib/billing-renewal-lifecycle.test.ts",
+    "src/lib/billing-summary.test.ts",
+    "src/lib/billing.functions.ts",
+    "src/lib/email-newsletter-eligibility.test.ts",
+    "src/lib/email-send-budget.server.test.ts",
+    "src/lib/email.server.ts",
+    "src/lib/page-poll.test.ts",
+    "src/lib/posthog-analytics.server.test.ts",
+    "src/lib/posthog-analytics.server.ts",
+    "src/lib/social-scheduler.functions.ts",
+    "src/lib/weekly-digest.test.ts",
+    "src/routes/_authenticated/settings.tsx"
+  ]
+}
