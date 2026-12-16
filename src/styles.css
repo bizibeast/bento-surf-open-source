@@ -113,12 +113,10 @@ body,
   min-width: 0;
 }
 
-html,
+/* Leave html overflow visible so the viewport inherits the body's scroll lock.
+   Otherwise opening a menu makes body the scroll container for sticky navigation. */
 body {
   overflow-x: clip;
-}
-
-body {
   min-height: 100dvh;
 }
 
@@ -1351,40 +1349,40 @@ textarea {
     serif;
   color: var(--foreground);
 }
-.bento-creative-shell .application-store-hero {
+.bento-creative-shell .bento-store-hero {
   border-radius: 26px;
   background: var(--tint-sky);
   color: var(--foreground);
   border: 1px solid var(--border);
 }
-.bento-creative-shell .application-store-hero > div.pointer-events-none {
+.bento-creative-shell .bento-store-hero > div.pointer-events-none {
   display: none;
 }
-.bento-creative-shell .application-store-hero [class*="text-white/"],
-.bento-creative-shell .application-store-hero [class*="text-[#dceaff]"] {
+.bento-creative-shell .bento-store-hero [class*="text-white/"],
+.bento-creative-shell .bento-store-hero [class*="text-[#dceaff]"] {
   color: var(--muted-foreground);
 }
-.bento-creative-shell .application-store-hero h2 {
+.bento-creative-shell .bento-store-hero h2 {
   color: var(--foreground);
   max-width: 450px;
   font-size: 48px;
 }
-.bento-creative-shell .application-store-metric {
+.bento-creative-shell .bento-store-metric {
   background: color-mix(in srgb, var(--card) 80%, transparent);
   border: 1px solid color-mix(in srgb, var(--tint-sky-fg) 10%, transparent);
   position: relative;
   overflow: hidden;
 }
-.bento-creative-shell .application-store-metric:nth-child(2) {
+.bento-creative-shell .bento-store-metric:nth-child(2) {
   background: var(--tint-mint);
 }
-.bento-creative-shell .application-store-metric:nth-child(3) {
+.bento-creative-shell .bento-store-metric:nth-child(3) {
   background: var(--tint-lavender);
 }
-.bento-creative-shell .application-store-metric:nth-child(4) {
+.bento-creative-shell .bento-store-metric:nth-child(4) {
   background: var(--tint-amber);
 }
-.bento-creative-shell .application-store-metric:after {
+.bento-creative-shell .bento-store-metric:after {
   content: "✦";
   position: absolute;
   right: 8px;
@@ -1415,7 +1413,7 @@ textarea {
   .bento-creative-shell .bento-integration-panel {
     padding: 18px 12px;
   }
-  .bento-creative-shell .application-store-hero h2 {
+  .bento-creative-shell .bento-store-hero h2 {
     font-size: 37px;
   }
   .bento-creative-shell .bento-brain-library .content-rail {

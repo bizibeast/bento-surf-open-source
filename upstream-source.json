@@ -1,6 +1,6 @@
 {
   "source": "Bento shared application",
-  "syncedAt": "2026-12-06T11:06:46.799927+00:00",
+  "syncedAt": "2026-12-16T04:45:00.000000+00:00",
   "features": [
     "proactive content agent",
     "Brain and Discover editorial context",
@@ -53,7 +53,17 @@
     "Non-destructive partial MCP product edits and free offer payment-connection parity",
     "Pay-what-you-want one-time Store pricing with creator minimum and optional maximum, validated buyer input and starting-price cards",
     "Canonical chosen-amount checkout across six gateways, stable provider catalogues, and guarded Creem hosted coupons/tax/FX fulfillment",
-    "Creator MCP configuration and clearing of flexible pricing, plus quoted buyer WebMCP checkout"
+    "Creator MCP configuration and clearing of flexible pricing, plus quoted buyer WebMCP checkout",
+    "Community header editing, settings and post composer improvements",
+    "Social insights redesign with scoped visual reports, Instagram profile breakdowns and video watch metrics",
+    "Owner-controlled agent publishing permissions and MCP publishing permissions",
+    "Original JPEG preservation through browser and MCP uploads, and YouTube transfer resume",
+    "Shared creative studio, Claude MCP workflows and content planner",
+    "YouTube upload settings and Shorts thumbnail handling",
+    "X Auto-DM delivery reliability",
+    "Creator-funded AI for MCP drafts and retirement of the $99 managed plan",
+    "Multi-photo Facebook Page posts, Threads carousels and TikTok 1080p photo fitting",
+    "Display name and profile photo editing in account settings"
   ],
   "editionDifferences": [
     "Configurable instance URLs and self-hosted setup",
@@ -66,5 +76,5 @@
     "Explicit operator-owned local database container selection for community concurrency verification",
     "Hosted SEO writing, recovery and help-center reserves excluded from the shared application port"
   ],
-  "sharedSourceCommit": "31276a8125bc233723ff82be4a1235beb887d50a"
+  "sharedSourceCommit": "20e83ad4c2e97aa51bc8d84f4353399a9e523f3d"
 }

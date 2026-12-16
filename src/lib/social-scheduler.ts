@@ -581,7 +581,11 @@ export function schedulerMediaCompatibility(
     accept: acceptParts.join(","),
     maxMedia,
     disabled: false,
-    summary: `${maxMedia} ${format}${maxMedia === 1 ? "" : " files"} per post for the selected destinations. Images are saved as JPEG for network compatibility.`,
+    summary:
+      maxMedia > 1 &&
+      selectedProviders.some((provider) => provider === "facebook" || provider === "threads")
+        ? `Up to ${maxMedia} images or one video per post. Images are saved as JPEG for network compatibility.`
+        : `${maxMedia} ${format}${maxMedia === 1 ? "" : " files"} per post for the selected destinations. Images are saved as JPEG for network compatibility.`,
   };
 }
 
@@ -983,7 +987,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/png"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 1,
+    maxMedia: 10,
     setupNote: "Connect a Facebook Page you manage; personal timelines are not supported.",
   },
   threads: {
@@ -995,7 +999,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/png"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 1,
+    maxMedia: 10,
     setupNote: "Publishing uses Meta's official Threads API.",
   },
   tiktok: {
@@ -1468,6 +1472,16 @@ function hasInvalidPublishingText(text: string) {
   return false;
 }
 
+export function metaPhotoBatchError(provider: "facebook" | "threads", media: SchedulerMedia[]) {
+  const { name, maxMedia } = SOCIAL_PROVIDER_DEFINITIONS[provider];
+  if (
+    media.length > maxMedia ||
+    (media.length > 1 && media.some((item) => !item.mimeType.startsWith("image/")))
+  )
+    return `${name} supports up to ${maxMedia} images or one video per post.`;
+  return null;
+}
+
 export function validatePostForProviders(
   body: string,
   media: SchedulerMedia[],
@@ -1523,6 +1537,13 @@ export function validatePostForProviders(
       const communityError = xCommunityError(settings);
       if (communityError) {
         errors.twitter = communityError;
+        continue;
+      }
+    }
+    if (provider === "facebook" || provider === "threads") {
+      const error = metaPhotoBatchError(provider, media);
+      if (error) {
+        errors[provider] = error;
         continue;
       }
     }

@@ -150,6 +150,7 @@ import {
   type ExploreCategory,
 } from "@/lib/explore";
 import { publicProfileUrl } from "@/lib/application-urls";
+import { AccountProfileEditor } from "@/components/settings/AccountProfileEditor";
 import { micro } from "@/lib/micro-app-ui";
 import {
   detectedBrowserTimeZone,
@@ -1639,6 +1640,12 @@ function SettingsPage() {
               >
                 <div className="grid gap-4 md:grid-cols-2">
                   <ProductCurrencyPreference />
+                  {profile && (
+                    <BentoCard className="md:col-span-2">
+                      <CardLabel>Public profile</CardLabel>
+                      <AccountProfileEditor key={profile.id} profile={profile} />
+                    </BentoCard>
+                  )}
                   <BentoCard className="md:col-span-2">
                     <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex min-w-0 items-start gap-3">

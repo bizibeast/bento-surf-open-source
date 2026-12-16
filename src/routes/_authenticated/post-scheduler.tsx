@@ -2451,6 +2451,15 @@ function SchedulerPage() {
       mediaCompatibility.allowedKinds,
       mediaCompatibility.allowedMimeTypes,
     );
+    const requireFullBatch = connectedProviders.some(
+      (provider) => provider === "facebook" || provider === "threads",
+    );
+    if (requireFullBatch && (selection.overflowCount || selection.rejectedCount)) {
+      const message = `No files added. ${mediaCompatibility.summary}`;
+      setUploadError(message);
+      toast.error(message);
+      return;
+    }
     if (!selection.accepted.length) {
       const message =
         media.length >= mediaCompatibility.maxMedia
@@ -2574,16 +2583,21 @@ function SchedulerPage() {
         )
         .map((result) => result.value)
         .filter((item) => Boolean(item.publicUrl));
-      setMedia((current) => [
-        ...current,
-        ...uploaded.map((item) => ({ ...item, url: item.publicUrl || "" })),
-      ]);
       const failures = results.flatMap((result) =>
         result.status === "rejected"
           ? [result.reason instanceof Error ? result.reason.message : "Upload failed"]
           : [],
       );
       const failedCount = failures.length + (results.length - uploaded.length - failures.length);
+      if (requireFullBatch && failedCount) {
+        throw new Error(
+          `No files added. ${failures[0] || "Upload failed. Please retry the batch."}`,
+        );
+      }
+      setMedia((current) => [
+        ...current,
+        ...uploaded.map((item) => ({ ...item, url: item.publicUrl || "" })),
+      ]);
       if (failedCount || selection.rejectedCount || selection.overflowCount) {
         const skipped = failedCount + selection.rejectedCount + selection.overflowCount;
         const message =
