@@ -48,6 +48,19 @@ vi.mock("@tanstack/react-router", () => ({
   ),
 }));
 
+vi.mock("@/lib/youtube.functions", () => ({
+  getYouTubeOptions: vi.fn(async () => ({
+    languages: [],
+    regions: [],
+    categories: [],
+    playlists: [],
+    nextPageToken: null,
+    channelKeywords: "",
+    canManage: true,
+  })),
+  saveYouTubeChannelKeywords: vi.fn(),
+}));
+
 vi.mock("@/lib/social-scheduler.functions", () => ({
   cancelSocialPost: vi.fn(),
   deleteSocialPost: vi.fn(),
@@ -1179,7 +1192,11 @@ describe("scheduler compose close protection", () => {
     fireEvent.change(within(compose).getByRole("textbox", { name: /Post text/i }), {
       target: { value: "Working with @Acm" },
     });
-    const found = await within(compose).findByRole("option", { name: /Acme Studio/ });
+    const found = await within(compose).findByRole(
+      "option",
+      { name: /Acme Studio/ },
+      { timeout: 4_000 },
+    );
     fireEvent.click(found);
     expect(within(compose).getByRole("textbox", { name: /Post text/i })).toHaveValue(
       "Working with @Acme Studio",
@@ -1190,17 +1207,24 @@ describe("scheduler compose close protection", () => {
     );
     fireEvent.click(within(compose).getByRole("button", { name: "Edit X: X account" }));
     expect(within(compose).getByRole("textbox")).toHaveValue("Working with @Acm");
-    await waitFor(() => expect(saveSocialPost).toHaveBeenCalled(), { timeout: 4_000 });
-    const saved = vi.mocked(saveSocialPost).mock.calls.at(-1)?.[0] as {
-      data: {
-        providerSettings: Record<string, Record<string, unknown>>;
-        connectionOverrides: Record<string, Record<string, unknown>>;
-      };
-    };
-    expect(saved.data.connectionOverrides.facebook.mentions).toMatchObject([
-      { id: "12345", name: "Acme Studio", text: "@Acme Studio", provider: "facebook" },
-    ]);
-    expect(saved.data.connectionOverrides.twitter.bodyOverride).toBe("Working with @Acm");
+    // The first autosave can precede mention selection; wait for the edited revision.
+    await waitFor(
+      () => {
+        const saved = vi.mocked(saveSocialPost).mock.calls.at(-1)?.[0] as
+          | {
+              data: {
+                providerSettings: Record<string, Record<string, unknown>>;
+                connectionOverrides: Record<string, Record<string, unknown>>;
+              };
+            }
+          | undefined;
+        expect(saved?.data.connectionOverrides.facebook?.mentions).toMatchObject([
+          { id: "12345", name: "Acme Studio", text: "@Acme Studio", provider: "facebook" },
+        ]);
+        expect(saved?.data.connectionOverrides.twitter?.bodyOverride).toBe("Working with @Acm");
+      },
+      { timeout: 4_000 },
+    );
   });
 
   it("shows X account suggestions after three letters, including when the platform is selected later", async () => {
@@ -1368,9 +1392,11 @@ describe("scheduler compose close protection", () => {
     expect(
       within(compose).getByText(/Reading this video|Custom thumbnail and visibility/),
     ).toBeVisible();
-    expect(within(compose).queryByText(/Choose Trial Reel delivery/)).not.toBeInTheDocument();
+    expect(
+      within(compose).queryByText(/Set the AI info label and publishing options/),
+    ).not.toBeInTheDocument();
     fireEvent.click(within(compose).getByRole("button", { name: "Edit Instagram: Bizibeast" }));
-    expect(within(compose).getByText(/Choose Trial Reel delivery/)).toBeVisible();
+    expect(within(compose).getByText(/Set the AI info label and publishing options/)).toBeVisible();
     expect(
       within(compose).queryByText(/Reading this video|Custom thumbnail and visibility/),
     ).not.toBeInTheDocument();
@@ -1382,6 +1408,48 @@ describe("scheduler compose close protection", () => {
     expect(within(editor).getByRole("button", { name: "Apply to Reel" })).toBeDisabled();
     fireEvent.change(originalVolume, { target: { value: 30 } });
     expect(within(editor).getByRole("button", { name: "Apply to Reel" })).toBeEnabled();
+  });
+
+  it("keeps unsaved YouTube channel keywords when the first autosave assigns a draft ID", async () => {
+    const data = {
+      ...schedulerData,
+      connections: [
+        {
+          ...missingAvatar,
+          id: "youtube",
+          provider: "youtube" as const,
+          avatarUrl: "https://bento.surf/avatar.png",
+        },
+      ],
+    };
+    renderScheduler(data);
+    let finishSave!: (value: never) => void;
+    vi.mocked(saveSocialPost).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+    const create = await screen.findByRole("button", { name: "Create new post" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    const compose = await screen.findByRole("dialog", { name: "Create a post" });
+    fireEvent.click(within(compose).getByRole("button", { name: "YouTube: Bizibeast" }));
+    fireEvent.change(within(compose).getByRole("textbox", { name: /YouTube title/i }), {
+      target: { value: "New video" },
+    });
+    await waitFor(() => expect(saveSocialPost).toHaveBeenCalled(), { timeout: 4000 });
+    const keywords = within(compose).getByLabelText("YouTube channel keywords");
+    fireEvent.change(keywords, { target: { value: 'creator "keep this unsaved phrase"' } });
+    finishSave({
+      ...data,
+      savedPostId: "11111111-1111-4111-8111-111111111111",
+      queuedPostId: null,
+    } as never);
+    await waitFor(() => expect(within(compose).getByText("Saved", { exact: true })).toBeVisible());
+    expect(within(compose).getByLabelText("YouTube channel keywords")).toHaveValue(
+      'creator "keep this unsaved phrase"',
+    );
   });
 
   it("syncs Instagram caption into the YouTube title and keeps one separate description", async () => {
@@ -1960,6 +2028,9 @@ describe("scheduler compose close protection", () => {
       name: "Publish as a Trial Reel",
     });
     fireEvent.click(trialReel);
+    fireEvent.click(
+      within(compose).getByRole("checkbox", { name: "Mark as AI-generated content" }),
+    );
     expect(within(compose).getByRole("combobox", { name: "Graduation strategy" })).toHaveValue(
       "MANUAL",
     );
@@ -1972,6 +2043,7 @@ describe("scheduler compose close protection", () => {
           instagram: expect.objectContaining({
             trialReel: true,
             graduationStrategy: "MANUAL",
+            isAiGenerated: true,
           }),
         }),
       }),

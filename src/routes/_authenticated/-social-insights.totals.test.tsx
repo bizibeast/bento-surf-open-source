@@ -1,9 +1,18 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { AnchorHTMLAttributes } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { SocialAnalyticsAccount } from "@/lib/social-analytics.functions";
 import type { SocialContentInsight } from "@/lib/social-content-insights.server";
 import { ActivityHeatmap, InsightsDashboard } from "./social-insights";
+
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -32,13 +41,13 @@ const account: SocialAnalyticsAccount = {
 };
 
 describe("Social Insights totals", () => {
-  it("starts with explicitly labeled totals across connected platforms", () => {
+  it("starts with one reporting control and a scoped visual overview", () => {
     render(
       <InsightsDashboard
         accounts={[account]}
         history={[]}
         content={[]}
-        selectedId={null}
+        selectedId="all"
         onSelect={vi.fn()}
         refreshing={false}
         onRefresh={vi.fn()}
@@ -48,19 +57,80 @@ describe("Social Insights totals", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("heading", { name: "Totals across every connected platform" }),
-    ).toBeVisible();
-    for (const label of [
-      "Total followers",
-      "Total views",
-      "Total reach",
-      "Total engagements",
-      "Total posts",
-    ]) {
-      expect(screen.getByText(label)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "The bigger picture" })).toBeVisible();
+    for (const label of ["Current followers", "Views", "Engagements", "Posts published"]) {
+      expect(screen.getAllByText(label)[0]).toBeVisible();
     }
-    expect(screen.getByText("1 connected account")).toBeVisible();
+    expect(screen.getByText(/1 connected account/)).toBeVisible();
+  });
+
+  it("filters X posts, summaries and activity together without paid refreshes", () => {
+    const onRefresh = vi.fn();
+    const fetcher = vi.spyOn(globalThis, "fetch");
+    const x = {
+      ...account,
+      provider: "twitter" as const,
+      connectionId: "x",
+      posts: 999,
+      views: 99999,
+    };
+    const content = [1, 15, 100].map((days, index): SocialContentInsight => ({
+      connectionId: "x",
+      provider: "twitter",
+      remotePostId: String(index),
+      remotePostUrl: null,
+      contentType: "text",
+      caption: `Post age ${days} days`,
+      thumbnailUrl: null,
+      publishedAt: new Date(Date.now() - days * 86400000).toISOString(),
+      views: null,
+      impressions: 100,
+      reach: null,
+      engagements: 10,
+      likes: 8,
+      comments: 2,
+      shares: 0,
+      saves: 0,
+      fetchedAt: new Date().toISOString(),
+    }));
+    try {
+      render(
+        <InsightsDashboard
+          accounts={[x]}
+          history={[]}
+          content={content}
+          selectedId="x"
+          onSelect={vi.fn()}
+          refreshing={false}
+          onRefresh={onRefresh}
+          displayPeriodDays={30}
+          savingDisplayPeriod={false}
+          onDisplayPeriodChange={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^Posts published/ })).toHaveTextContent("2");
+      expect(screen.getByRole("button", { name: /^Impressions/ })).toHaveTextContent("200");
+      fireEvent.change(screen.getByRole("combobox", { name: "Insights reporting period" }), {
+        target: { value: "7" },
+      });
+      expect(screen.getByRole("button", { name: /^Posts published/ })).toHaveTextContent("1");
+      expect(screen.getByRole("button", { name: /^Impressions/ })).toHaveTextContent("100");
+      expect(screen.queryByText("Post age 15 days")).not.toBeInTheDocument();
+      expect(screen.getByRole("figure", { name: "Impressions chart" })).toBeVisible();
+      const chart = screen.getByRole("figure", { name: "Impressions chart" });
+      fireEvent.click(within(chart).getByText("View chart data"));
+      expect(within(chart).getAllByRole("row")).toHaveLength(8);
+      fireEvent.change(screen.getByRole("combobox", { name: "Insights reporting period" }), {
+        target: { value: "all" },
+      });
+      expect(screen.getByRole("button", { name: /^Posts published/ })).toHaveTextContent("3");
+      expect(screen.getByRole("button", { name: /^Impressions/ })).toHaveTextContent("300");
+      expect(screen.getByText("Post age 100 days")).toBeVisible();
+      expect(onRefresh).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      fetcher.mockRestore();
+    }
   });
 
   it("shows every platform and post attached to a hovered heatmap day", async () => {

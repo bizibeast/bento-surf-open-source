@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildInstagramMediaParams,
+  publishInstagram,
   buildTikTokPostInfo,
   buildTikTokPhotoPostRequest,
   publishTikTok,
@@ -26,6 +27,8 @@ describe("YouTube Shorts thumbnails", () => {
         return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), {
           headers: { "content-type": "image/jpeg", "content-length": "4" },
         });
+      if (url.includes("part=processingDetails"))
+        return Response.json({ items: [{ processingDetails: { processingStatus: "succeeded" } }] });
       if (url.includes("/youtube/v3/thumbnails/set")) return new Response(null, { status: 403 });
       throw new Error(`Unexpected request to ${url}`);
     });
@@ -44,7 +47,7 @@ describe("YouTube Shorts thumbnails", () => {
         retryable: false,
         message: expect.stringMatching(/Short.*YouTube Studio/i),
       });
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     } finally {
       fetchMock.mockRestore();
     }
@@ -156,6 +159,55 @@ describe("provider queue routing", () => {
 });
 
 describe("Instagram Reels publishing", () => {
+  it("sends AI disclosure on photos and Reels, and only the carousel parent", async () => {
+    for (const mimeType of ["image/jpeg", "video/mp4"]) {
+      const media = { url: "https://bento.surf/media", mimeType };
+      expect(
+        buildInstagramMediaParams("Caption", media, { isAiGenerated: true }).get("is_ai_generated"),
+      ).toBe("true");
+      expect(
+        buildInstagramMediaParams("Caption", media, { isAiGenerated: false }).has(
+          "is_ai_generated",
+        ),
+      ).toBe(false);
+    }
+    const bodies: URLSearchParams[] = [];
+    const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      bodies.push(new URLSearchParams(String(init?.body)));
+      return Response.json({ id: String(bodies.length) });
+    });
+    try {
+      await publishInstagram(
+        "42",
+        "test-token",
+        "Caption",
+        [
+          {
+            key: "one.jpg",
+            name: "one.jpg",
+            size: 100,
+            url: "https://bento.surf/one.jpg",
+            mimeType: "image/jpeg",
+          },
+          {
+            key: "two.jpg",
+            name: "two.jpg",
+            size: 100,
+            url: "https://bento.surf/two.jpg",
+            mimeType: "image/jpeg",
+          },
+        ],
+        { isAiGenerated: true },
+      );
+      expect(bodies).toHaveLength(3);
+      expect(bodies.slice(0, 2).every((body) => !body.has("is_ai_generated"))).toBe(true);
+      expect(bodies[2].get("is_ai_generated")).toBe("true");
+      expect(bodies[2].get("media_type")).toBe("CAROUSEL");
+    } finally {
+      mock.mockRestore();
+    }
+  });
+
   it("attaches a catalog track and both volume levels to a Reel container", () => {
     const media = { url: "https://bento.surf/reel.mp4", mimeType: "video/mp4" };
     const settings = {

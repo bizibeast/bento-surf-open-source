@@ -44,7 +44,7 @@ describe("onboarding preparation", () => {
   it("recommends a plan from intent without changing the user's choice", () => {
     expect(recommendedPlan("sell")).toBe("store");
     expect(recommendedPlan("grow")).toBe("creator");
-    expect(recommendedPlan("publish")).toBe("creator_plus");
+    expect(recommendedPlan("publish")).toBe("creator");
   });
 });
 

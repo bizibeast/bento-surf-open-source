@@ -159,6 +159,23 @@ describe("social scheduler validation", () => {
     ).toMatch(/Thread post 2 allows 280/);
   });
 
+  it("preserves an explicit Instagram AI disclosure and rejects ambiguous values", () => {
+    const input = {
+      body: "Caption",
+      scheduledAt: null,
+      connectionIds: [],
+      asDraft: true,
+      providerSettings: { instagram: { isAiGenerated: true } },
+    };
+    expect(socialPostInputSchema.parse(input).providerSettings.instagram.isAiGenerated).toBe(true);
+    expect(
+      socialPostInputSchema.safeParse({
+        ...input,
+        providerSettings: { instagram: { isAiGenerated: "false" } },
+      }).success,
+    ).toBe(false);
+  });
+
   it("keeps unfinished text as a draft before a destination is selected", () => {
     const input = {
       body: "An idea in progress",

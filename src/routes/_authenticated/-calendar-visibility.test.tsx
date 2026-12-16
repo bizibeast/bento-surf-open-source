@@ -169,7 +169,9 @@ it("creates an unlisted custom session using the saved default currency", async 
   fireEvent.change(screen.getByRole("combobox", { name: "Session visibility" }), {
     target: { value: "unlisted" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Create custom session" }));
+  const create = screen.getByRole("button", { name: "Create custom session" });
+  await waitFor(() => expect(create).toBeEnabled());
+  fireEvent.click(create);
   await waitFor(() =>
     expect(createCommerceProduct).toHaveBeenCalledWith(
       expect.objectContaining({

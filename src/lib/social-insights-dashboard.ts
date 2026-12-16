@@ -55,13 +55,13 @@ export function dailySocialPerformance(
   now = new Date(),
 ) {
   const firstDay = new Date(now);
-  firstDay.setHours(0, 0, 0, 0);
-  firstDay.setDate(firstDay.getDate() - days + 1);
+  firstDay.setUTCHours(0, 0, 0, 0);
+  firstDay.setUTCDate(firstDay.getUTCDate() - days + 1);
   const byDate = new Map<string, DailySocialActivity>();
   for (let index = 0; index < days; index += 1) {
     const date = new Date(firstDay);
-    date.setDate(firstDay.getDate() + index);
-    const key = localDateKey(date);
+    date.setUTCDate(firstDay.getUTCDate() + index);
+    const key = date.toISOString().slice(0, 10);
     byDate.set(key, {
       date: key,
       views: 0,
@@ -73,7 +73,9 @@ export function dailySocialPerformance(
     });
   }
   for (const item of content) {
-    const key = localDateKey(new Date(item.publishedAt));
+    const published = new Date(item.publishedAt);
+    if (!Number.isFinite(published.getTime()) || published.getTime() > now.getTime()) continue;
+    const key = published.toISOString().slice(0, 10);
     const day = byDate.get(key);
     if (!day) continue;
     day.views += item.views || 0;
@@ -253,6 +255,8 @@ export type BestContentMetric =
   | "reposts"
   | "quotes"
   | "follows"
+  | "averageWatchSeconds"
+  | "skipRate"
   | "watchSeconds";
 
 export function socialContentExposureMetric(
@@ -274,7 +278,10 @@ export function bestSocialContent(
   return [...content]
     .sort(
       (left, right) =>
-        (socialPostMetric(right, metric) ?? -1) - (socialPostMetric(left, metric) ?? -1) ||
+        (metric === "skipRate"
+          ? (socialPostMetric(left, metric) ?? Infinity) -
+            (socialPostMetric(right, metric) ?? Infinity)
+          : (socialPostMetric(right, metric) ?? -1) - (socialPostMetric(left, metric) ?? -1)) ||
         right.publishedAt.localeCompare(left.publishedAt),
     )
     .slice(0, limit);
@@ -303,11 +310,42 @@ export function socialContentForRange(
   range: SocialInsightsRange,
   now: Date,
 ) {
-  if (range === "all") return content;
   const cutoff = socialInsightsCutoff(range, now);
   return content.filter((item) => {
     const published = Date.parse(item.publishedAt);
     return published >= cutoff && published <= now.getTime();
+  });
+}
+
+/** Current audience, plus lifetime metrics for cached posts published in range. */
+export function socialPeriodOverview(
+  accounts: SocialAnalyticsAccount[],
+  content: SocialContentInsight[],
+  range: SocialInsightsRange,
+  now: Date,
+) {
+  const period = socialContentForRange(content, range, now);
+  return accounts.map((account) => {
+    const posts = period.filter((post) => post.connectionId === account.connectionId);
+    const imported = content.some((post) => post.connectionId === account.connectionId);
+    const knownEmpty = imported || account.posts === 0;
+    const total = (key: "views" | "impressions" | "engagements") => {
+      const values = posts
+        .map((post) => post[key])
+        .filter((value): value is number => value !== null);
+      return values.length
+        ? values.reduce((sum, value) => sum + value, 0)
+        : posts.length || !knownEmpty
+          ? null
+          : 0;
+    };
+    return {
+      ...account,
+      posts: knownEmpty ? posts.length : null,
+      views: total(["twitter", "linkedin"].includes(account.provider) ? "impressions" : "views"),
+      reach: null,
+      engagements: total("engagements"),
+    };
   });
 }
 

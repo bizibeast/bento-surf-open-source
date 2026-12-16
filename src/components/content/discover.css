@@ -2102,3 +2102,466 @@ button.discover-identity:hover strong {
 .discover-skeleton-image {
   width: 100%;
 }
+/* A layered overview uses the existing Bento tints, with counts scoped to loaded data. */
+.discover-editorial-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 25px;
+  padding: 12px 0 30px;
+}
+.discover-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 550;
+  letter-spacing: 1.8px;
+  color: var(--discover-muted);
+}
+.discover-eyebrow > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tint-sky-fg);
+}
+.discover-editorial-header h1 {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  font-size: 64px;
+  line-height: 1.02;
+  letter-spacing: -1.5px;
+  margin: 18px 0 14px;
+}
+.discover-editorial-header h1 em {
+  color: var(--tint-sky-fg);
+}
+.discover-editorial-header > div > p:last-child {
+  font-size: 13px;
+  color: var(--discover-muted);
+  line-height: 1.7;
+}
+.discover-editorial-note {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+  background: color-mix(in oklab, var(--tint-amber), var(--card) 45%);
+  padding: 17px 23px;
+  border-radius: 14px;
+  margin-bottom: 6px;
+  transform: rotate(-2deg);
+}
+.discover-editorial-note svg {
+  color: var(--tint-amber-fg);
+}
+.discover-editorial-note strong {
+  font-weight: 500;
+  color: var(--discover-ink);
+}
+.discover-editorial-header .discover-editorial-note p {
+  font-size: 12px;
+}
+.discover-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 30px;
+}
+.discover-overview > button {
+  text-align: left;
+  border-radius: 15px;
+  padding: 19px 21px;
+  position: relative;
+  overflow: hidden;
+  transition:
+    box-shadow 0.18s,
+    transform 0.18s;
+  background: var(--overview-tone);
+}
+.discover-overview > button:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-subtle);
+}
+.discover-overview-sky {
+  --overview-tone: var(--tint-sky);
+}
+.discover-overview-lavender {
+  --overview-tone: var(--tint-lavender);
+}
+.discover-overview-amber {
+  --overview-tone: var(--tint-amber);
+}
+.discover-overview-mint {
+  --overview-tone: var(--tint-mint);
+}
+.discover-overview > button:before {
+  content: "";
+  position: absolute;
+  width: 90px;
+  height: 90px;
+  border-radius: 30%;
+  right: -20px;
+  top: -25px;
+  transform: rotate(20deg);
+  background: color-mix(in oklab, var(--overview-tone), var(--foreground) 5%);
+}
+.discover-overview > button > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  position: relative;
+}
+.discover-overview strong {
+  display: block;
+  font-family: "Instrument Serif", Georgia, serif;
+  font-size: 43px;
+  line-height: 1;
+  font-weight: 400;
+  margin: 18px 0 10px;
+}
+.discover-overview small {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--discover-muted);
+}
+.discover-search-bar {
+  border-radius: 13px;
+}
+.discover-idea-card {
+  background: color-mix(in oklab, var(--card), var(--tint-lavender) 12%);
+}
+.discover-idea-topline {
+  background: color-mix(in oklab, var(--tint-lavender), var(--card) 35%);
+}
+@media (min-width: 1200px) {
+  .discover-shell-main {
+    padding: 26px 40px 48px;
+  }
+  .discover-overview {
+    gap: 18px;
+  }
+}
+@media (max-width: 900px) {
+  .discover-editorial-header h1 {
+    font-size: 50px;
+  }
+  .discover-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .discover-editorial-note {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .discover-editorial-header {
+    padding-top: 5px;
+  }
+  .discover-editorial-header h1 {
+    font-size: 44px;
+  }
+  .discover-overview {
+    gap: 10px;
+  }
+  .discover-overview > button {
+    padding: 17px 15px;
+  }
+  .discover-overview > button > span {
+    font-size: 10px;
+  }
+  .discover-overview strong {
+    font-size: 37px;
+  }
+  .discover-overview small {
+    font-size: 9px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .discover-overview > button {
+    transition: none;
+  }
+  .discover-overview > button:hover {
+    transform: none;
+  }
+}
+@layer components {
+  .app-ui-rectangular .discover-overview > button {
+    border-radius: 15px !important;
+  }
+}
+.discover-pulse {
+  margin: 30px 0;
+}
+.discover-pulse-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+.discover-pulse-title > div > span {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 9px;
+  letter-spacing: 1.2px;
+  color: var(--discover-muted);
+}
+.discover-pulse-title h2 {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-size: 30px;
+  font-weight: 400;
+  margin-top: 8px;
+}
+.discover-pulse-title a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--tint-sky-fg);
+}
+.discover-pulse-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.discover-pulse-stats > div {
+  border-radius: 16px;
+  background: var(--tint-sky);
+  padding: 18px;
+}
+.discover-pulse-stats > div:nth-child(2) {
+  background: var(--tint-lavender);
+}
+.discover-pulse-stats > div:nth-child(3) {
+  background: var(--tint-amber);
+}
+.discover-pulse-stats span {
+  font-size: 10px;
+}
+.discover-pulse-stats strong {
+  display: block;
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  font-size: 32px;
+  margin: 6px 0;
+}
+.discover-pulse-stats small {
+  display: block;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--discover-muted);
+}
+.discover-topic-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.discover-topic-grid > article {
+  background: var(--card);
+  border: 1px solid var(--discover-line);
+  border-radius: 18px;
+  padding: 20px;
+}
+.discover-topic-badge {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 9px;
+  background: var(--tint-lavender);
+  color: var(--tint-lavender-fg);
+  padding: 5px 8px;
+  border-radius: 8px;
+}
+.discover-topic-grid h3 {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-size: 24px;
+  line-height: 1.2;
+  font-weight: 400;
+  margin: 14px 0;
+}
+.discover-topic-grid p {
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--discover-muted);
+}
+.discover-topic-grid article > p {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.discover-topic-grid article > div {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--discover-line);
+}
+.discover-topic-grid article > div strong {
+  font-size: 10px;
+}
+.discover-topic-grid blockquote {
+  background: var(--muted);
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  border-radius: 9px;
+  margin: 14px 0;
+}
+.discover-topic-grid details {
+  margin-top: 14px;
+  font-size: 11px;
+}
+.discover-topic-grid summary {
+  cursor: pointer;
+}
+.discover-topic-grid details p {
+  margin-top: 8px;
+}
+.discover-topic-grid details button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tint-sky-fg);
+  margin-top: 8px;
+}
+.discover-plan-idea {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 11px;
+  margin-top: 18px;
+  padding: 10px;
+  width: 100%;
+  border: 1px solid var(--discover-line);
+  border-radius: 10px;
+}
+.discover-plan-idea:hover {
+  background: var(--tint-sky);
+}
+.discover-plan-idea:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.discover-pulse-empty {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  border: 1px dashed var(--discover-line);
+  border-radius: 18px;
+  padding: 32px;
+  text-align: center;
+}
+.discover-pulse-empty strong {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-size: 24px;
+  font-weight: 400;
+}
+.discover-rankings {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 18px;
+  margin-top: 18px;
+}
+.discover-rankings > section {
+  border: 1px solid var(--discover-line);
+  border-radius: 18px;
+  background: var(--card);
+  padding: 20px;
+}
+.discover-rankings header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.discover-rankings h3 {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-size: 22px;
+  font-weight: 400;
+}
+.discover-rankings header span {
+  font-size: 9px;
+  color: var(--discover-muted);
+}
+.discover-rankings button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 0;
+  text-align: left;
+  border-top: 1px solid var(--discover-line);
+  font-size: 11px;
+}
+.discover-rankings button:hover strong {
+  color: var(--tint-sky-fg);
+}
+.discover-rankings button > i {
+  font-style: normal;
+  font-size: 10px;
+  width: 23px;
+  height: 23px;
+  display: grid;
+  place-items: center;
+  background: var(--tint-lavender);
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.discover-rankings button > span {
+  flex: 1;
+  min-width: 0;
+}
+.discover-rankings strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.discover-rankings small {
+  display: block;
+  color: var(--discover-muted);
+  font-size: 9px;
+  margin-top: 5px;
+}
+.discover-rankings b {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.discover-rankings > section > p {
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--discover-muted);
+  margin: 20px 0;
+}
+.discover-pulse-footnote {
+  font-size: 9px;
+  color: var(--discover-muted);
+  margin-top: 12px;
+  line-height: 1.7;
+}
+@media (max-width: 900px) {
+  .discover-topic-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 640px) {
+  .discover-pulse-title {
+    align-items: start;
+    flex-direction: column;
+  }
+  .discover-pulse-stats {
+    grid-template-columns: 1fr;
+  }
+  .discover-rankings {
+    grid-template-columns: 1fr;
+  }
+}

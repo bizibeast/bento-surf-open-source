@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { sourcePresentation, type ContentSourcePresentation } from "./content-source-media";
 import { discoverBaselineSchema, observedDiscoverMetric } from "./content-discover-baseline";
 import { discoverEvidenceId } from "./content-discover-identity";
-import { requireContentWorkspace } from "./content-access.server";
+import { requireContentWorkspace, requireCreatorMemory } from "./content-access.server";
 import { enforceRequestRateLimit, RequestHttpError } from "./request-security.server";
 import { readWorkspaceDataSchema, type ReadWorkspaceDataInput } from "./mcp-workspace-data";
 import { getSchedulerPost, listSchedulerPosts } from "./mcp-scheduler-read.server";
@@ -14,9 +14,9 @@ export { mcpAnalyticsWindow } from "./mcp-analytics-window.server";
 import type { CreatorMcpContext } from "./mcp.creator-ops.server";
 
 export const SOCIAL_ACCOUNT_FIELDS =
-  "connection_id,provider,provider_handle,provider_display_name,provider_avatar_url,followers,following,posts,views,reach,engagements,status,note,fetched_at";
+  "connection_id,provider,provider_handle,provider_display_name,provider_avatar_url,followers,following,posts,views,reach,engagements,status,note,fetched_at,period_metrics";
 export const SOCIAL_POST_FIELDS =
-  "id,connection_id,provider,remote_post_id,remote_post_url,caption,content_type,thumbnail_url,views,impressions,reach,engagements,likes,comments,shares,saves,published_at,fetched_at";
+  "id,connection_id,provider,remote_post_id,remote_post_url,caption,content_type,thumbnail_url,views,impressions,reach,engagements,likes,comments,shares,saves,published_at,fetched_at,detail_metrics";
 
 const collections = {
   brain_items: {
@@ -69,7 +69,7 @@ const collections = {
   social_history: {
     table: "social_analytics_history",
     fields:
-      "id,connection_id,provider,followers,following,posts,views,reach,engagements,status,captured_at",
+      "id,connection_id,provider,followers,following,posts,views,reach,engagements,status,captured_at,detail_metrics",
     key: "id",
     date: "captured_at",
   },
@@ -93,7 +93,9 @@ export async function readWorkspaceData(
   if (data.workspaceId && data.workspaceId !== context.userId)
     throw new RequestHttpError(403, "Workspace is unavailable.");
   await enforceRequestRateLimit("PUBLIC_API_RATE_LIMITER", "mcp-workspace-read", context.userId);
-  if (["brain_items", "brain_sources", "routines", "routine_runs"].includes(data.collection))
+  if (["brain_items", "brain_sources"].includes(data.collection))
+    await requireCreatorMemory(context.userId);
+  if (["routines", "routine_runs"].includes(data.collection))
     await requireContentWorkspace(context.userId);
   if (data.collection === "discover_items")
     await requireContentWorkspace(context.userId, "discover");

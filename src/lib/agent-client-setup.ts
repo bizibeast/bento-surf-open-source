@@ -61,7 +61,7 @@ export const AGENT_CLIENT_SETUP = {
 export type AgentMcpClient = keyof typeof AGENT_CLIENT_SETUP;
 
 export const AGENT_CLIENT_STARTER_PROMPT =
-  "Use my Bento Brain to understand my voice and review my latest Agent drafts. Suggest one fresh LinkedIn post and one X post. Save them as drafts for my review. Do not publish or schedule anything.";
+  "List my Bento workspaces and read the creative studio skill. Use my saved visual style and available planner ideas to make a carousel project. Save it in Bento so I can review it in the visual editor. Do not publish or schedule anything.";
 
 export function agentClientConfiguration(client: AgentMcpClient, mcpUrl: string) {
   return client === "cursor"

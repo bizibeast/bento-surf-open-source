@@ -12,13 +12,16 @@ export function AppHeader({
   fullWidth?: boolean;
 }) {
   return (
-    <header className="sticky top-14 z-40 border-b border-border bg-background/95 backdrop-blur-sm lg:top-0">
+    <header className="bento-app-header sticky top-14 z-40 border-b border-border bg-background/95 backdrop-blur-xl lg:top-0">
       <div
         className={`flex h-14 items-center gap-4 px-4 sm:px-8 ${fullWidth ? "w-full" : "mx-auto max-w-7xl"}`}
       >
         <h1
           className={`min-w-0 truncate font-ui-display text-xl text-foreground sm:text-2xl ${afterTitle ? "shrink-0" : "flex-1"}`}
         >
+          <span className="bento-header-spark" aria-hidden="true">
+            ✦
+          </span>
           {title}
         </h1>
 

@@ -3,6 +3,9 @@ import { act, fireEvent, render, screen, within, waitFor } from "@testing-librar
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ContentDiscoverData } from "@/lib/content-discovery.functions";
 import { ContentDiscover } from "./ContentDiscover";
+// The discovery feed has independent behavior from the summary dashboard,
+// whose ranking, empty state and planner handoff are covered in its own tests.
+vi.mock("./DiscoverPulse", () => ({ DiscoverPulse: () => null }));
 
 const trend = {
   id: "11111111-1111-4111-8111-111111111111",

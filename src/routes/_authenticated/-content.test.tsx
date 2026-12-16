@@ -667,7 +667,9 @@ it("connects proactive rationale and feedback to the actual Agent message", asyn
 });
 
 it("opens legacy studio links in chat without an editor dialog or saved-project navigation", () => {
-  render(<ContentPage initialTab="studio" />);
+  render(
+    <ContentPage initialTab="studio" initialStudioEntry="00000000-0000-4000-8000-000000000001" />,
+  );
   expect(screen.getByLabelText("Message Agent")).toBeVisible();
   expect(screen.queryByRole("dialog", { name: "Content editor" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Open saved projects" })).not.toBeInTheDocument();

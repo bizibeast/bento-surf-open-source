@@ -207,6 +207,7 @@ let serverEntryPromise: Promise<ServerEntry> | undefined;
 
 const RUNTIME_STRING_BINDING_PREFIXES = [
   "APIMART_",
+  "KIE_",
   "PEXELS_",
   "PIXABAY_",
   "SUPABASE_",
@@ -239,6 +240,7 @@ const RUNTIME_STRING_BINDING_PREFIXES = [
   "TIKTOK_",
   "LINKEDIN_",
   "X_",
+  "TWITTERAPI_IO_",
   "TELEGRAM_",
   "CONTENT_",
   "NOTION_",
@@ -1606,13 +1608,35 @@ export default {
         }
       }
     })();
+    // Start analytics independently of email, publishing, and other maintenance.
+    // Due jobs and stale-job recovery must also survive each other's failures.
+    const socialInsightsTask = (async () => {
+      if (
+        controller.cron === "0 9 * * *" ||
+        new Date(controller.scheduledTime).getUTCMinutes() % 5 !== 0
+      )
+        return;
+      const results = await Promise.allSettled([
+        enqueueDueSocialInsightsRefreshes(env.SOCIAL_INSIGHTS_QUEUE),
+        requeueStaleSocialInsightsBackfills(env.SOCIAL_INSIGHTS_QUEUE),
+      ]);
+      for (const [index, result] of results.entries()) {
+        const task = index === 0 ? "daily refresh" : "stale import recovery";
+        if (result.status === "rejected") {
+          console.error(`[social-insights] ${task} failed`, result.reason);
+        } else if (result.value.queued > 0) {
+          console.log(`[social-insights] ${task} queued`, result.value);
+        }
+      }
+    })();
     try {
       if (controller.cron === "0 9 * * *") {
         const { supabaseAdmin } = await import("./integrations/supabase/client.server");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cleanup RPC precedes generated database types.
-        const { error: cleanupError } = await (supabaseAdmin as any).rpc(
-          "cleanup_provider_cost_data",
-        );
+        const { error: cleanupError } = await (
+          supabaseAdmin as unknown as {
+            rpc(name: "cleanup_provider_cost_data"): PromiseLike<{ error: unknown }>;
+          }
+        ).rpc("cleanup_provider_cost_data");
         if (cleanupError) console.warn("Provider cost cache cleanup deferred");
         await enqueueLifecycleEmails();
         await reconcileReferralLedger();
@@ -1687,10 +1711,6 @@ export default {
         console.error("[trial-reminder] scheduling failed", error);
         await captureServerException(error, "trial-reminder-scheduled", { surface: "billing" });
       }
-      const socialInsightsDue = await enqueueDueSocialInsightsRefreshes(env.SOCIAL_INSIGHTS_QUEUE);
-      const socialInsightsRecovery = await requeueStaleSocialInsightsBackfills(
-        env.SOCIAL_INSIGHTS_QUEUE,
-      );
       const referralResult = await enqueueDueReferralReach(env.REFERRAL_QUEUE);
       const instagramReconciliation = await enqueueInstagramCommentReconciliations(
         env.INSTAGRAM_DM_QUEUE,
@@ -1773,10 +1793,6 @@ export default {
       if (priorityDmNotificationResult.repaired > 0 || priorityDmNotificationResult.failed > 0) {
         console.log("[email] repaired Priority DM notifications", priorityDmNotificationResult);
       }
-      if (socialInsightsDue.queued > 0)
-        console.log("[social-insights] daily refreshes queued", socialInsightsDue);
-      if (socialInsightsRecovery.queued > 0)
-        console.log("[social-insights] stale imports requeued", socialInsightsRecovery);
       if (contentIndexResult?.claimed) console.log("[content-index] processed", contentIndexResult);
       if (contentRoutineResult?.claimed)
         console.log("[content-routines] processed", contentRoutineResult);
@@ -1798,7 +1814,7 @@ export default {
       });
       throw error;
     } finally {
-      await connectionHealthTask;
+      await Promise.all([connectionHealthTask, socialInsightsTask]);
     }
   },
 };

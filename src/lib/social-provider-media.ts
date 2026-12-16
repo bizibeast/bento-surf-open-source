@@ -128,7 +128,10 @@ export async function downloadProviderMedia(
   return { bytes, mimeType: responseMimeType };
 }
 
-async function readProviderMediaBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+export async function readProviderMediaBytes(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
   const declared = Number(response.headers.get("content-length"));
   if (declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
@@ -192,13 +195,14 @@ async function readProviderMediaBytes(response: Response, maxBytes: number): Pro
   return bytes;
 }
 
-async function optimizeProviderImage(
+export async function optimizeProviderImage(
   source: Uint8Array,
   mimeType: string,
   maxBytes: number,
   allowedMimeTypes: readonly string[],
   images?: ImagesBinding,
   beforeTransform?: () => Promise<void>,
+  bounds?: { width: number; height: number },
 ) {
   if (source.byteLength > SOCIAL_IMAGE_OPTIMIZATION_MAX_BYTES) {
     throw new ProviderMediaDownloadError(
@@ -225,19 +229,22 @@ async function optimizeProviderImage(
       false,
     );
   }
-  const attempts = png
-    ? [{}, ...[4096, 2560, 2048, 1600, 1280].map((dimension) => ({ dimension }))]
-    : [
-        { quality: 95 },
-        { quality: 92 },
-        { quality: 90 },
-        ...[2560, 2048, 1600, 1280].map((dimension) => ({ dimension, quality: 92 })),
-      ];
+  const attempts = bounds
+    ? [{ quality: 95 }]
+    : png
+      ? [{}, ...[4096, 2560, 2048, 1600, 1280].map((dimension) => ({ dimension }))]
+      : [
+          { quality: 95 },
+          { quality: 92 },
+          { quality: 90 },
+          ...[2560, 2048, 1600, 1280].map((dimension) => ({ dimension, quality: 92 })),
+        ];
   for (const attempt of attempts as { dimension?: number; quality?: number }[]) {
     await beforeTransform?.();
     try {
       let transformer = images.input(new Response(source as BodyInit).body!);
-      if (attempt.dimension)
+      if (bounds) transformer = transformer.transform({ ...bounds, fit: "scale-down" });
+      else if (attempt.dimension)
         transformer = transformer.transform({
           width: attempt.dimension,
           height: attempt.dimension,

@@ -1,3 +1,4 @@
+import { youtubeSettingsError, youtubeUploadSettingsSchema } from "./youtube-settings";
 import {
   xThreadRepliesSchema,
   linkedInFirstCommentSchema,
@@ -580,7 +581,11 @@ export function schedulerMediaCompatibility(
     accept: acceptParts.join(","),
     maxMedia,
     disabled: false,
-    summary: `${maxMedia} ${format}${maxMedia === 1 ? "" : " files"} per post for the selected destinations. Images are saved as JPEG for network compatibility.`,
+    summary:
+      maxMedia > 1 &&
+      selectedProviders.some((provider) => provider === "facebook" || provider === "threads")
+        ? `Up to ${maxMedia} images or one video per post. Images are saved as JPEG for network compatibility.`
+        : `${maxMedia} ${format}${maxMedia === 1 ? "" : " files"} per post for the selected destinations. Images are saved as JPEG for network compatibility.`,
   };
 }
 
@@ -982,7 +987,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/png"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 1,
+    maxMedia: 10,
     setupNote: "Connect a Facebook Page you manage; personal timelines are not supported.",
   },
   threads: {
@@ -994,7 +999,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/png"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 1,
+    maxMedia: 10,
     setupNote: "Publishing uses Meta's official Threads API.",
   },
   tiktok: {
@@ -1241,6 +1246,34 @@ export const socialPostInputSchema = z
     }
     const reddit = value.providerSettings.reddit || {};
     const instagram = value.providerSettings.instagram || {};
+    if (instagram.isAiGenerated !== undefined && typeof instagram.isAiGenerated !== "boolean") {
+      context.addIssue({
+        code: "custom",
+        message: "Choose whether this Instagram post contains AI-generated content.",
+        path: ["providerSettings", "instagram", "isAiGenerated"],
+      });
+    }
+    const youtubeSettings = value.providerSettings.youtube;
+    if (youtubeSettings) {
+      const parsed = youtubeUploadSettingsSchema.safeParse(youtubeSettings);
+      if (!parsed.success)
+        for (const issue of parsed.error.issues)
+          context.addIssue({ ...issue, path: ["providerSettings", "youtube", ...issue.path] });
+      if (!value.asDraft && youtubeSettings.publishAt) {
+        const publishAt = Date.parse(String(youtubeSettings.publishAt));
+        if (
+          youtubeSettings.youtubePrivacy !== "private" ||
+          publishAt <= Date.now() ||
+          (value.scheduledAt && publishAt <= Date.parse(value.scheduledAt))
+        )
+          context.addIssue({
+            code: "custom",
+            path: ["providerSettings", "youtube", "publishAt"],
+            message:
+              "YouTube publish time must be in the future, after Bento uploads the video, with Private visibility.",
+          });
+      }
+    }
     const twitter = value.providerSettings.twitter || {};
     if (twitter.xCommunity != null) {
       const shape = xCommunityDraftSchema.safeParse(twitter.xCommunity);
@@ -1439,6 +1472,16 @@ function hasInvalidPublishingText(text: string) {
   return false;
 }
 
+export function metaPhotoBatchError(provider: "facebook" | "threads", media: SchedulerMedia[]) {
+  const { name, maxMedia } = SOCIAL_PROVIDER_DEFINITIONS[provider];
+  if (
+    media.length > maxMedia ||
+    (media.length > 1 && media.some((item) => !item.mimeType.startsWith("image/")))
+  )
+    return `${name} supports up to ${maxMedia} images or one video per post.`;
+  return null;
+}
+
 export function validatePostForProviders(
   body: string,
   media: SchedulerMedia[],
@@ -1494,6 +1537,13 @@ export function validatePostForProviders(
       const communityError = xCommunityError(settings);
       if (communityError) {
         errors.twitter = communityError;
+        continue;
+      }
+    }
+    if (provider === "facebook" || provider === "threads") {
+      const error = metaPhotoBatchError(provider, media);
+      if (error) {
+        errors[provider] = error;
         continue;
       }
     }
@@ -1570,6 +1620,11 @@ export function validatePostForProviders(
         ? normalizeDashes(youtubeDescriptionFrom(providerBody, settings))
         : providerBody;
     if (provider === "youtube") {
+      const settingsError = youtubeSettingsError(settings);
+      if (settingsError) {
+        errors.youtube = settingsError;
+        continue;
+      }
       if (youtubeDescriptionBytes(textForLimit) > 5_000) {
         errors.youtube =
           "YouTube descriptions allow 5,000 UTF-8 bytes. Shorten the description before publishing.";

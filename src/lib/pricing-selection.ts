@@ -4,7 +4,7 @@ export function pricingSelection(
   plan: unknown,
   period: unknown,
 ): { plan: PaidPlanId; period: BillingPeriod } | null {
-  if (plan !== "store" && plan !== "creator" && plan !== "creator_plus") return null;
+  if (plan !== "store" && plan !== "creator") return null;
   return { plan, period: newPlanBillingPeriod(plan, period === "yearly" ? "yearly" : "monthly") };
 }
 

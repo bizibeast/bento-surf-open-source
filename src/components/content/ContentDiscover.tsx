@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowLeft,
+  ArrowUpRight,
+  Lightbulb,
+  Users,
   Bookmark,
   Check,
   ChevronRight,
@@ -44,6 +47,8 @@ import {
 import { creatorMatchesSource } from "@/lib/content-discover-creators";
 import { DiscoverCreators, type TrackCreatorInput } from "./DiscoverCreators";
 import { DiscoverIdeaCard } from "./DiscoverIdea";
+import { DiscoverPulse } from "./DiscoverPulse";
+import type { PlannerIdeaInput } from "./PlannerIdeaEditor";
 import { DiscoverLoading, DiscoverSkeletonCards } from "./DiscoverLoading";
 import { curateDiscoverPosts, publishedWithin } from "./discover-feed";
 import { discoverPostKey } from "@/lib/content-discover-identity";
@@ -80,6 +85,7 @@ export function ContentDiscover({
   pagination = {},
   availablePlatforms = [],
   onLoadMore,
+  onPlanIdea,
 }: {
   data: ContentDiscoverData;
   now?: Date;
@@ -101,6 +107,7 @@ export function ContentDiscover({
   pagination?: Record<string, DiscoverPageState>;
   availablePlatforms?: string[];
   onLoadMore?: (platform: string, retry?: boolean) => void | Promise<void>;
+  onPlanIdea?: (item: PlannerIdeaInput) => Promise<void>;
 }) {
   const [view, setView] = useState<"discover" | "creators" | "saved">("discover");
   const [feed, setFeed] = useState<Feed>("all");
@@ -438,6 +445,96 @@ export function ContentDiscover({
 
   return (
     <section aria-labelledby="discover-heading" className="discover-workspace">
+      {!creator && view === "discover" && (
+        <>
+          <header className="discover-editorial-header">
+            <div>
+              <p className="discover-eyebrow">
+                <span /> A WORLD OF INSPIRATION
+              </p>
+              <h1>
+                Your next idea
+                <br />
+                is <em>out there.</em>
+              </h1>
+              <p>Find what’s resonating. Follow your curiosity. Make it your own.</p>
+            </div>
+            <div className="discover-editorial-note">
+              <Lightbulb size={21} />
+              <p>
+                Good content starts with
+                <br />
+                <strong>a fresh perspective.</strong>
+              </p>
+            </div>
+          </header>
+          <div className="discover-overview" aria-label="Your inspiration at a glance">
+            <button
+              className="discover-overview-sky"
+              onClick={() => {
+                resetFilters();
+                changeFeed("trends");
+              }}
+            >
+              <span>
+                Posts to explore <Flame size={17} />
+              </span>
+              <strong>
+                {
+                  uniqueDiscoverPosts(
+                    items.filter((item) => item.kind === "trend" && !item.savedOnly),
+                  ).length
+                }
+              </strong>
+              <small>
+                In your loaded feed <ArrowUpRight size={13} />
+              </small>
+            </button>
+            <button
+              className="discover-overview-lavender"
+              onClick={() => {
+                resetFilters();
+                changeFeed("ideas");
+              }}
+            >
+              <span>
+                Creative starting points <Lightbulb size={17} />
+              </span>
+              <strong>
+                {
+                  items.filter(
+                    (item) =>
+                      item.kind === "idea" &&
+                      !item.savedOnly &&
+                      (item.angles.length || item.inspiration),
+                  ).length
+                }
+              </strong>
+              <small>
+                Ideas to make your own <ArrowUpRight size={13} />
+              </small>
+            </button>
+            <button className="discover-overview-amber" onClick={() => changeView("creators")}>
+              <span>
+                Creators to discover <Users size={17} />
+              </span>
+              <strong>{data.suggestedCreators?.length || 0}</strong>
+              <small>
+                Explore their perspective <ArrowUpRight size={13} />
+              </small>
+            </button>
+            <button className="discover-overview-mint" onClick={() => changeView("saved")}>
+              <span>
+                Your inspiration shelf <Bookmark size={17} />
+              </span>
+              <strong>{items.filter((item) => item.saved).length}</strong>
+              <small>
+                Saved for a spark later <ArrowUpRight size={13} />
+              </small>
+            </button>
+          </div>
+        </>
+      )}
       <div className="discover-search-bar">
         <Search aria-hidden="true" />
         <input
@@ -703,6 +800,21 @@ export function ContentDiscover({
           )}
         </div>
       </div>
+      {!creator &&
+        view === "discover" &&
+        feed === "all" &&
+        !search.trim() &&
+        !activeFilters &&
+        !preset &&
+        !mediaOnly && (
+          <DiscoverPulse
+            items={items}
+            winners={data.winners}
+            onOpen={openPost}
+            onCreator={openCreator}
+            onPlanIdea={onPlanIdea}
+          />
+        )}
       {view !== "creators" && (
         <div className="discover-feed-heading">
           <div>
