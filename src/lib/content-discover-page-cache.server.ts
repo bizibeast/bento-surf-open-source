@@ -33,6 +33,15 @@ const sourceSchema = z.object({
   retrievedAt: z.string(),
   kind: z.enum(["rss", "gdelt", "hackernews", "youtube", "reddit", "social_search"]),
   platform: z.string().optional(),
+  threadsTopTopic: z.string().min(1).max(100).optional(),
+  instagramRecentHashtag: z
+    .string()
+    .regex(/^[\p{L}\p{N}_]{1,100}$/u)
+    .optional(),
+  instagramTopHashtag: z
+    .string()
+    .regex(/^[\p{L}\p{N}_]{1,100}$/u)
+    .optional(),
   author: z.string().nullable().optional(),
   thumbnailUrl: z.string().nullable().optional(),
   authorUrl: z.string().nullable().optional(),

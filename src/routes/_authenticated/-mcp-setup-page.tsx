@@ -1,5 +1,9 @@
 import {
   Bot,
+  Clapperboard,
+  Layers,
+  Image,
+  ArrowUpRight,
   Brain,
   CalendarDays,
   Check,
@@ -19,8 +23,17 @@ import {
 } from "lucide-react";
 import { useState, type ComponentType, type ReactNode } from "react";
 import { SiClaude, SiClaudecode, SiCursor } from "react-icons/si";
+import { Link } from "@tanstack/react-router";
+import { StudioArtwork } from "@/components/content/StudioArtwork";
+import { CREATIVE_TEMPLATES } from "@/lib/creative-studio";
+import creativeSkill from "../../../skills/creative-studio/SKILL.md?raw";
+import creativeRenderer from "../../../skills/creative-studio/render.py?raw";
+import { downloadStudioBlob } from "@/lib/creative-studio-ui";
+import "@/components/content/content-studio.css";
+import "@/components/content/creative-workspace.css";
 import { toast } from "sonner";
 import { AppHeader } from "@/components/AppHeader";
+import { McpPublishingPermissions } from "@/components/McpPublishingPermissions";
 import { MobileTabSelect } from "@/components/MobileTabSelect";
 import { micro } from "@/lib/micro-app-ui";
 import { AGENT_CLIENT_SETUP, AGENT_CLIENT_STARTER_PROMPT } from "@/lib/agent-client-setup";
@@ -114,6 +127,21 @@ const CLIENTS = [
 }>;
 
 const CAPABILITIES = [
+  {
+    id: "creative",
+    title: "Creative studio",
+    icon: Clapperboard,
+    detail:
+      "Shared carousel, thumbnail and video projects, reusable styles, six templates and real exports.",
+    prompt:
+      "Read Bento’s creative skill and my saved style. Turn my uploaded footage into a captioned short video, and save the editable project for review.",
+    events: [
+      "Load the creative skill, template and source footage",
+      "Save an editable timeline in my Bento workspace",
+      "Render with Claude Code, or open Bento to preview and export",
+    ],
+  },
+
   {
     id: "content",
     title: "Content",
@@ -226,12 +254,12 @@ const FAQS = [
   {
     question: "What can my agent change?",
     answer:
-      "It can work across Content Brain, Media, Routines, Agent, Discover, pages, Store, Calendar, Community, profile, analytics, referrals, social publishing, and Auto-DMs while respecting your plan and workspace permissions.",
+      "It can create shared creative projects, render carousels and thumbnails, edit video timelines, save styles and planner ideas, and work across Content Brain, Media, Routines, Agent, Discover, pages, Store, Calendar, Community, profile, analytics, referrals, social publishing, and Auto-DMs while respecting your plan and workspace permissions.",
   },
   {
     question: "Can an agent publish or delete without asking?",
     answer:
-      "Bento marks destructive and externally visible actions for confirmation. Good MCP clients ask before publishing, sending campaigns, deleting records, or requesting payouts.",
+      "Choose Always allow scheduling and publishing below to give connected agents standing permission for social posts in this workspace. Ask each time is the default. Deleting, sending campaigns, and payouts still need your request. Your AI client's separate tool permissions still apply.",
   },
   {
     question: "How do I disconnect Bento?",
@@ -241,15 +269,15 @@ const FAQS = [
 ] as const;
 
 export function McpSetupPage({ externalTools }: { externalTools?: ReactNode } = {}) {
-  const [activeClientId, setActiveClientId] = useState<(typeof CLIENTS)[number]["id"]>("chatgpt");
+  const [activeClientId, setActiveClientId] = useState<(typeof CLIENTS)[number]["id"]>("claude");
   const [activeCapabilityId, setActiveCapabilityId] =
-    useState<(typeof CAPABILITIES)[number]["id"]>("pages");
+    useState<(typeof CAPABILITIES)[number]["id"]>("creative");
   const activeClient = CLIENTS.find((client) => client.id === activeClientId) ?? CLIENTS[0];
   const activeCapability =
     CAPABILITIES.find((capability) => capability.id === activeCapabilityId) ?? CAPABILITIES[0];
 
   return (
-    <main className={micro.shell}>
+    <main className={`${micro.shell} mcp-creative-page`}>
       <AppHeader title="MCP" />
 
       <div className={`${micro.main} pb-10 pt-7 sm:pb-14 sm:pt-10`}>
@@ -258,14 +286,18 @@ export function McpSetupPage({ externalTools }: { externalTools?: ReactNode } = 
             id="mcp-hero-heading"
             className="max-w-4xl font-ui-display text-4xl leading-[0.98] tracking-[-0.035em] text-[#17213a] sm:text-6xl lg:text-7xl"
           >
-            Your Bento. In any AI agent.
+            Your Claude. A whole creative world.
           </h2>
           <p className="mt-5 max-w-3xl text-base leading-7 text-[#17213a]/58 sm:text-lg sm:leading-8">
-            Connect ChatGPT, Claude, Grok, Cursor, Claude Code, Codex, or another MCP client. Your
-            agent can safely work across Content, pages, Store, Calendar, Community, social posts,
-            and Auto-DMs, with your permission.
+            Bring the AI you already love. Bento gives it skills, templates and a visual home for
+            everything you make, from a first idea to a finished carousel, thumbnail or video.
           </p>
 
+          <div className="mcp-plan-notes">
+            <span>Creator · your own Claude</span>
+            <span>Creator Plus · hosted generation too</span>
+            <span>One project, AI + visual editor</span>
+          </div>
           <div className="mt-7 flex max-w-3xl flex-col gap-2 sm:flex-row sm:items-center">
             <div className="flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-black/[0.08] bg-white px-4 py-3 shadow-sm">
               <Link2 className="size-4 shrink-0 text-[#3478f6]" aria-hidden="true" />
@@ -364,7 +396,7 @@ export function McpSetupPage({ externalTools }: { externalTools?: ReactNode } = 
                   {[
                     "Read your workspace",
                     "Create and update content",
-                    "Publish only when you ask",
+                    "Follow your publishing permission",
                   ].map((permission) => (
                     <div
                       key={permission}
@@ -387,6 +419,92 @@ export function McpSetupPage({ externalTools }: { externalTools?: ReactNode } = 
               <CopyButton value={AGENT_CLIENT_STARTER_PROMPT} label="Copy starter prompt" />
             </div>
           </div>
+        </section>
+
+        <McpPublishingPermissions />
+
+        <section
+          className="mcp-workflow-library mx-auto mt-12 max-w-6xl"
+          aria-label="Creative skill library"
+        >
+          <SectionHeading
+            id="creative-skills-heading"
+            title="Little skills. Big possibilities."
+            description="Your agent reads the same templates that you open in the studio. Every project stays editable."
+          />
+          <div className="mcp-skill-cards">
+            {[
+              {
+                kind: "carousel" as const,
+                title: "Carousels with a story",
+                icon: Layers,
+                detail: "From a hook to the last swipe. Real PNG slides, in your saved style.",
+              },
+              {
+                kind: "thumbnail" as const,
+                title: "A cover worth a click",
+                icon: Image,
+                detail:
+                  "Your photo, your words, your look. A visual editor for every finishing touch.",
+              },
+              {
+                kind: "video" as const,
+                title: "Find the story in your footage",
+                icon: Clapperboard,
+                detail:
+                  "Source cuts, captions and framing. Claude Code can render; Bento can preview and export.",
+              },
+            ].map((skill) => (
+              <article
+                key={skill.kind}
+                className={`studio-tint-${skill.kind === "carousel" ? "sky" : skill.kind === "thumbnail" ? "lavender" : "rose"}`}
+              >
+                <StudioArtwork tool={skill.kind} />
+                <div>
+                  <skill.icon size={18} />
+                  <h3>{skill.title}</h3>
+                  <p>{skill.detail}</p>
+                  <Link to="/content" search={{ tab: "studio", tool: skill.kind }}>
+                    Open visual editor <ArrowUpRight size={14} />
+                  </Link>
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="mcp-skill-downloads">
+            <div>
+              <h3>The creative skill, ready to go.</h3>
+              <p>
+                Available automatically through MCP. Claude Code also gets a local video renderer
+                that uses FFmpeg.
+              </p>
+            </div>
+            <CopyButton value={creativeSkill} label="Copy creative skill" />
+            <button
+              className={micro.btnOutline}
+              onClick={() =>
+                downloadStudioBlob(
+                  new Blob([creativeRenderer], { type: "text/x-python" }),
+                  "bento-render.py",
+                )
+              }
+            >
+              Download video renderer
+            </button>
+          </div>
+          <div className="mcp-template-tags" aria-label="Included templates">
+            {CREATIVE_TEMPLATES.map((t) => (
+              <Link key={t.id} to="/content" search={{ tab: "studio", tool: t.kind }}>
+                {t.title} <ArrowUpRight size={12} />
+              </Link>
+            ))}
+          </div>
+          <p className="mt-4 text-xs leading-6 text-muted-foreground">
+            Your own Claude handles the reasoning on Creator. It can read and update projects
+            through MCP without a Bento-hosted model call. Video rendering needs Claude Code with
+            FFmpeg, or the Bento visual editor. Other tools follow your plan and workspace
+            permissions.
+          </p>
         </section>
 
         <section

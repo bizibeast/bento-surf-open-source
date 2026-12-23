@@ -1,6 +1,8 @@
 import { sanitizeMcpReadData } from "./mcp-read-results";
 import { publicSourceUrl } from "./content-source-media";
 
+export const DISCOVER_PAGE_SIZE = 20;
+
 /** Stable post identity shared by feed, saved items and related recommendations. */
 export function discoverPostKey(item: {
   id?: string;

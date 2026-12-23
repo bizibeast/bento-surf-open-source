@@ -24,7 +24,13 @@ export function FacebookAutoDmConnect({
   const queryClient = useQueryClient();
   const needsReconnect = connections.some((connection) => !connection.canAutomate);
   const connect = useMutation({
-    mutationFn: () => beginSocialConnection({ data: { provider: "facebook" } }),
+    mutationFn: () =>
+      beginSocialConnection({
+        data: {
+          provider: "facebook",
+          reconnectFacebookId: needsReconnect ? connections[0]?.id : undefined,
+        },
+      }),
     onSuccess: ({ url }) => {
       window.sessionStorage.setItem(
         "facebookConnectionReturnTo",

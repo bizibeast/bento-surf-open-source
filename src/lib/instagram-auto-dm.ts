@@ -173,7 +173,7 @@ export type InstagramDmActivity = {
   eventContext: InstagramEventContext;
   senderLabel: string;
   matchedKeyword: string | null;
-  status: "received" | "processing" | "sent" | "failed" | "ignored";
+  status: "received" | "processing" | "queued" | "sent" | "failed" | "ignored";
   errorMessage: string | null;
   createdAt: string;
 };
@@ -183,6 +183,7 @@ export type InstagramDmWorkflow = {
   automationName: string | null;
   senderLabel: string;
   status:
+    | "queued"
     | "awaiting_confirmation"
     | "awaiting_follow"
     | "awaiting_email"
@@ -306,7 +307,7 @@ export const instagramDmAutomationInputSchema = z
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["openingMessage"],
-        message: "Comment automations require the opening message and Send it action.",
+        message: "Comment automations require an opening message and confirmation reply.",
       });
     }
     if (!isCommentAutomation && value.followGateEnabled) {

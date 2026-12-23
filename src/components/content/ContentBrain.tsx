@@ -334,7 +334,7 @@ export function ContentBrain({
   return (
     <section
       aria-label="Content Brain"
-      className="content-workspace grid h-[calc(100dvh-7rem)] lg:h-[calc(100dvh-3.5rem)] min-h-0 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[240px_minmax(0,1fr)]"
+      className="content-workspace bento-brain-library grid h-[calc(100dvh-7rem)] lg:h-[calc(100dvh-3.5rem)] min-h-0 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[240px_minmax(0,1fr)]"
     >
       <aside className="content-rail min-w-0">
         <nav

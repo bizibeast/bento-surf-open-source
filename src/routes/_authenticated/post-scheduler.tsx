@@ -1,3 +1,5 @@
+import { YouTubeSettings } from "@/components/scheduler/YouTubeSettings";
+import { youtubeUploadSettingsShape, type YouTubeUploadSettings } from "@/lib/youtube-settings";
 import {
   SchedulerFirstComment,
   SchedulerThreadReplies,
@@ -23,6 +25,8 @@ import { SchedulerRewrite } from "@/components/scheduler/SchedulerRewrite";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -185,8 +189,17 @@ import {
   type WebMcpTool,
 } from "@/lib/webmcp";
 
+function youtubeOptionsFrom(settings: Record<string, unknown>): Partial<YouTubeUploadSettings> {
+  return Object.fromEntries(
+    Object.keys(youtubeUploadSettingsShape)
+      .filter((key) => settings[key] !== undefined)
+      .map((key) => [key, settings[key]]),
+  );
+}
+
 export const Route = createFileRoute("/_authenticated/post-scheduler")({
-  validateSearch: (search: Record<string, unknown>): { postId?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { postId?: string; view?: "published" } => ({
+    ...(search.view === "published" ? { view: "published" as const } : {}),
     postId:
       typeof search.postId === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -643,6 +656,7 @@ export function createAvatarRepairHandler(input: {
   };
 }
 
+const PublishedMetaPosts = lazy(() => import("@/components/scheduler/MetaManagement"));
 function SchedulerPage() {
   const queryClient = useQueryClient();
   const activity = usePageActivity();
@@ -721,6 +735,7 @@ function SchedulerPage() {
   const [tiktokBrandedContent, setTiktokBrandedContent] = useState(false);
   const [tiktokAiGenerated, setTiktokAiGenerated] = useState(false);
   const [youtubePrivacy, setYoutubePrivacy] = useState("private");
+  const [youtubeOptions, setYoutubeOptions] = useState<Partial<YouTubeUploadSettings>>({});
   const [youtubeDescription, setYoutubeDescription] = useState("");
   const [youtubeThumbnail, setYoutubeThumbnail] = useState<PendingThumbnail | null>(null);
   const [youtubeFrameMs, setYoutubeFrameMs] = useState(1_000);
@@ -733,6 +748,7 @@ function SchedulerPage() {
   const [instagramFrameMs, setInstagramFrameMs] = useState(1_000);
   const coverCaptureSequence = useRef(0);
   const [instagramTrialReel, setInstagramTrialReel] = useState(false);
+  const [instagramAiGenerated, setInstagramAiGenerated] = useState(false);
   const [autoDmEnabled, setAutoDmEnabled] = useState(false);
   const [postAutoDms, setPostAutoDms] = useState(() => ({
     twitter: scheduledPostAutoDmDraft("twitter"),
@@ -808,7 +824,10 @@ function SchedulerPage() {
     maxHeight: number;
   } | null>(null);
   const [postingSettingsOpen, setPostingSettingsOpen] = useState(false);
-  const [postListView, setPostListView] = useState<"drafts" | "published">("drafts");
+  const { postId: requestedPostId, view: requestedView } = Route.useSearch();
+  const [postListView, setPostListView] = useState<"drafts" | "published">(
+    requestedView ?? "drafts",
+  );
   const [publishingPostId, setPublishingPostId] = useState<string | null>(null);
   const [viewingPostId, setViewingPostId] = useState<string | null>(null);
   const [postPendingDelete, setPostPendingDelete] = useState<SchedulerPost | null>(null);
@@ -838,7 +857,24 @@ function SchedulerPage() {
           article: _article,
           ...preferences
         } = target.providerSettings || {};
-        settings[target.provider] = preferences;
+        settings[target.provider] =
+          target.provider === "youtube"
+            ? Object.fromEntries(
+                Object.entries(preferences).filter(
+                  ([key]) =>
+                    ![
+                      "tags",
+                      "publishAt",
+                      "recordingDate",
+                      "localizations",
+                      "captions",
+                      "playlistIds",
+                      "brandPartner",
+                      "youtubeAttachmentReceipts",
+                    ].includes(key),
+                ),
+              )
+            : preferences;
       }
     }
     return settings;
@@ -924,6 +960,7 @@ function SchedulerPage() {
     setYoutubePrivacy(
       typeof youtube.youtubePrivacy === "string" ? youtube.youtubePrivacy : "private",
     );
+    setYoutubeOptions(youtubeOptionsFrom(youtube));
     setYoutubeDescription("");
     replacePendingThumbnail("youtube", null);
     setYoutubeFrameMs(1_000);
@@ -931,6 +968,7 @@ function SchedulerPage() {
     replacePendingThumbnail("instagram", null);
     setInstagramFrameMs(1_000);
     setInstagramTrialReel(instagram.trialReel === true);
+    setInstagramAiGenerated(instagram.isAiGenerated === true);
     setAutoDmEnabled(savedAutoDm.success);
     setPostAutoDms({
       twitter: scheduledPostAutoDmDraft("twitter", preferences.twitter?.scheduledAutoDm),
@@ -1175,9 +1213,11 @@ function SchedulerPage() {
     setTiktokAiGenerated(tiktok.isAigc === true);
     if (typeof tiktok.videoCoverTimestampMs === "number")
       setTiktokCoverMs(tiktok.videoCoverTimestampMs);
-    if (typeof youtube.youtubePrivacy === "string") setYoutubePrivacy(youtube.youtubePrivacy);
+    setYoutubeOptions(youtubeOptionsFrom(youtube));
+    setYoutubePrivacy(typeof youtube.youtubePrivacy === "string" ? youtube.youtubePrivacy : "");
     if (typeof youtube.description === "string") setYoutubeDescription(youtube.description);
     setInstagramTrialReel(instagram.trialReel === true);
+    setInstagramAiGenerated(instagram.isAiGenerated === true);
     const scheduledAutoDm = scheduledInstagramAutoDmSchema.safeParse(instagram.scheduledAutoDm);
     if (scheduledAutoDm.success) {
       setAutoDmEnabled(true);
@@ -1224,7 +1264,6 @@ function SchedulerPage() {
     setComposeOpen(true);
   };
 
-  const { postId: requestedPostId } = Route.useSearch();
   const deepLinkedPost = useQuery({
     queryKey: ["social-scheduler-post", requestedPostId],
     queryFn: () => getSocialDraftById({ data: { postId: requestedPostId! } }),
@@ -1571,7 +1610,8 @@ function SchedulerPage() {
       },
       youtube: {
         ...savedProviderSettings.youtube,
-        youtubePrivacy,
+        ...youtubeOptions,
+        ...(youtubePrivacy ? { youtubePrivacy } : { youtubePrivacy: undefined }),
         ...(youtubeFormat ? { youtubeFormat } : {}),
         ...(usesCaption ? { description: youtubeDescription } : {}),
         ...(hasVideo && youtubeThumbnail
@@ -1581,6 +1621,7 @@ function SchedulerPage() {
       instagram: {
         ...savedProviderSettings.instagram,
         trialReel: instagramReelCover && instagramTrialReel,
+        isAiGenerated: instagramAiGenerated,
         reelAudio: activeInstagramReelAudio,
         catalogAudio: activeInstagramCatalogAudio,
         graduationStrategy: instagramGraduationStrategy,
@@ -1692,6 +1733,7 @@ function SchedulerPage() {
     instagramGraduationStrategy,
     instagramReelCover,
     instagramTrialReel,
+    instagramAiGenerated,
     redditCommunity,
     redditKind,
     redditUrl,
@@ -1720,6 +1762,7 @@ function SchedulerPage() {
     youtubeDescription,
     youtubeFormat,
     youtubePrivacy,
+    youtubeOptions,
     youtubeThumbnail,
     videoMeta?.durationSeconds,
   ]);
@@ -2414,6 +2457,12 @@ function SchedulerPage() {
       mediaCompatibility.allowedKinds,
       mediaCompatibility.allowedMimeTypes,
     );
+    if (selection.overflowCount || selection.rejectedCount) {
+      const message = `No files added. ${mediaCompatibility.summary}`;
+      setUploadError(message);
+      toast.error(message);
+      return;
+    }
     if (!selection.accepted.length) {
       const message =
         media.length >= mediaCompatibility.maxMedia
@@ -2458,7 +2507,7 @@ function SchedulerPage() {
     mediaUploadController.current = controller;
     try {
       // Prepare one file at a time so a carousel cannot run several encoders
-      // simultaneously on a phone. Keep successful files when another fails.
+      // simultaneously on a phone. Attach the batch only when every file succeeds.
       const results: PromiseSettledResult<Awaited<ReturnType<typeof uploadFileResult>>>[] = [];
       for (const file of selection.accepted) {
         controller.signal.throwIfAborted();
@@ -2537,24 +2586,22 @@ function SchedulerPage() {
         )
         .map((result) => result.value)
         .filter((item) => Boolean(item.publicUrl));
-      setMedia((current) => [
-        ...current,
-        ...uploaded.map((item) => ({ ...item, url: item.publicUrl || "" })),
-      ]);
       const failures = results.flatMap((result) =>
         result.status === "rejected"
           ? [result.reason instanceof Error ? result.reason.message : "Upload failed"]
           : [],
       );
       const failedCount = failures.length + (results.length - uploaded.length - failures.length);
-      if (failedCount || selection.rejectedCount || selection.overflowCount) {
-        const skipped = failedCount + selection.rejectedCount + selection.overflowCount;
-        const message =
-          failures[0] ||
-          `${uploaded.length} file${uploaded.length === 1 ? "" : "s"} uploaded. ${skipped} could not be added.`;
-        setUploadError(message);
-        toast.error(message);
-      } else if (uploaded.length) {
+      if (failedCount) {
+        throw new Error(
+          `No files added. ${failures[0] || "Upload failed. Please retry the batch."}`,
+        );
+      }
+      setMedia((current) => [
+        ...current,
+        ...uploaded.map((item) => ({ ...item, url: item.publicUrl || "" })),
+      ]);
+      if (uploaded.length) {
         setUploadError(null);
         toast.success(
           `${uploaded.length} file${uploaded.length === 1 ? "" : "s"} added to this post.`,
@@ -3025,6 +3072,11 @@ function SchedulerPage() {
 
               {postListView === "published" && (
                 <div role="region" aria-label="Published posts">
+                  {!data?.locked && (
+                    <Suspense fallback={null}>
+                      <PublishedMetaPosts />
+                    </Suspense>
+                  )}
                   <MicroAppPanel>
                     <div className="flex min-w-0 items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -3884,10 +3936,9 @@ function SchedulerPage() {
                                     {youtubeFormat === "short" && (
                                       <p className="text-xs leading-5 text-muted-foreground">
                                         YouTube will treat this file as a Short. Bento can submit
-                                        the selected image as its thumbnail, but YouTube may require
-                                        you to set it in YouTube Studio on a computer after
-                                        publishing. The Shorts feed plays the video instead of this
-                                        image.
+                                        the selected image as its thumbnail after YouTube finishes
+                                        processing the video. The Shorts feed plays the video
+                                        instead of this image.
                                       </p>
                                     )}
                                     <input
@@ -3932,6 +3983,7 @@ function SchedulerPage() {
                                         onChange={(event) => setYoutubePrivacy(event.target.value)}
                                         className={`scheduler-select mt-2 ${micro.input}`}
                                       >
+                                        <option value="">Use YouTube default</option>
                                         <option value="private">Private</option>
                                         <option value="unlisted">Unlisted</option>
                                         <option value="public">Public</option>
@@ -3940,109 +3992,130 @@ function SchedulerPage() {
                                   </ProviderComposeCard>
                                 )}
 
-                                {activeProvider === "instagram" && instagramReelCover && (
+                                {activeProvider === "instagram" && (
                                   <ProviderComposeCard
                                     provider="instagram"
                                     title="Instagram"
-                                    hint="Choose Trial Reel delivery, audio, and a custom thumbnail"
+                                    hint="Set the AI info label and publishing options"
                                   >
                                     <label className="flex items-center gap-2 text-sm font-medium">
                                       <input
                                         type="checkbox"
-                                        checked={instagramTrialReel}
+                                        checked={instagramAiGenerated}
                                         onChange={(event) =>
-                                          setInstagramTrialReel(event.target.checked)
+                                          setInstagramAiGenerated(event.target.checked)
                                         }
                                       />
-                                      Publish as a Trial Reel
+                                      Mark as AI-generated content
                                     </label>
-                                    {instagramTrialReel && (
-                                      <label className="block max-w-sm">
-                                        <span className="text-xs font-semibold text-muted-foreground">
-                                          Graduation strategy
-                                        </span>
-                                        <select
-                                          aria-label="Graduation strategy"
-                                          value={instagramGraduationStrategy}
-                                          onChange={(event) =>
-                                            setInstagramGraduationStrategy(
-                                              event.target
-                                                .value as InstagramTrialGraduationStrategy,
-                                            )
-                                          }
-                                          className={`scheduler-select mt-2 ${micro.input}`}
-                                        >
-                                          <option value="MANUAL">Manual</option>
-                                          <option value="SS_PERFORMANCE">
-                                            Automatic if it performs well
-                                          </option>
-                                        </select>
-                                      </label>
-                                    )}
-                                    {primaryVideo && (
-                                      <InstagramReelAudioEditor
-                                        key={primaryVideo.key}
-                                        video={primaryVideo}
-                                        saved={activeInstagramReelAudio}
-                                        catalogAudio={activeInstagramCatalogAudio}
-                                        catalogConnectionId={catalogConnectionId}
-                                        postId={editingPostId}
-                                        onCatalogChange={(audio) => {
-                                          setInstagramCatalogAudio(audio);
-                                          if (audio) setInstagramReelAudio(null);
-                                        }}
-                                        busy={uploading || save.isPending}
-                                        onChange={(audio) => {
-                                          setInstagramReelAudio(audio);
-                                          if (audio) setInstagramCatalogAudio(null);
-                                        }}
-                                        onProcessing={setMixingReelAudio}
-                                        maxBytes={schedulerVideoByteLimit(
-                                          ["instagram"],
-                                          uploadLimitMb("video", data?.plan || "creator") *
-                                            1024 ** 2,
+                                    <p className="text-xs text-muted-foreground">
+                                      Instagram will apply its AI info label to this post or Reel.
+                                    </p>
+                                    {instagramReelCover && (
+                                      <>
+                                        <label className="flex items-center gap-2 text-sm font-medium">
+                                          <input
+                                            type="checkbox"
+                                            checked={instagramTrialReel}
+                                            onChange={(event) =>
+                                              setInstagramTrialReel(event.target.checked)
+                                            }
+                                          />
+                                          Publish as a Trial Reel
+                                        </label>
+                                        {instagramTrialReel && (
+                                          <label className="block max-w-sm">
+                                            <span className="text-xs font-semibold text-muted-foreground">
+                                              Graduation strategy
+                                            </span>
+                                            <select
+                                              aria-label="Graduation strategy"
+                                              value={instagramGraduationStrategy}
+                                              onChange={(event) =>
+                                                setInstagramGraduationStrategy(
+                                                  event.target
+                                                    .value as InstagramTrialGraduationStrategy,
+                                                )
+                                              }
+                                              className={`scheduler-select mt-2 ${micro.input}`}
+                                            >
+                                              <option value="MANUAL">Manual</option>
+                                              <option value="SS_PERFORMANCE">
+                                                Automatic if it performs well
+                                              </option>
+                                            </select>
+                                          </label>
                                         )}
-                                        upload={async (file, signal) => {
-                                          const uploaded = await uploadFileResult(file, "video", {
-                                            optimize: false,
-                                            signal,
-                                          });
-                                          if (!uploaded.publicUrl)
-                                            throw new Error(
-                                              "The mixed Reel upload could not finish.",
-                                            );
-                                          return { ...uploaded, url: uploaded.publicUrl };
-                                        }}
-                                      />
-                                    )}
-                                    <input
-                                      ref={instagramCoverInputRef}
-                                      type="file"
-                                      accept="image/jpeg,image/png,image/webp"
-                                      className="hidden"
-                                      onChange={(event) => {
-                                        const file = event.currentTarget.files?.[0];
-                                        event.currentTarget.value = "";
-                                        void prepareCoverImage(file, "instagram");
-                                      }}
-                                    />
-                                    {primaryVideo && (
-                                      <VideoCoverFramePicker
-                                        video={primaryVideo}
-                                        timestampMs={instagramFrameMs}
-                                        onChange={(timestampMs) =>
-                                          changeCoverFrame("instagram", timestampMs)
-                                        }
-                                        onSelectFrame={(video, timestampMs) =>
-                                          void selectVideoFrame(video, timestampMs, "instagram")
-                                        }
-                                        image={instagramCoverMedia}
-                                        aspect="portrait"
-                                        uploading={uploading}
-                                        onPick={() => instagramCoverInputRef.current?.click()}
-                                        onRemove={() => removeCover("instagram")}
-                                        hint="Portrait JPEG works best. This image is sent as the Reel cover."
-                                      />
+                                        {primaryVideo && (
+                                          <InstagramReelAudioEditor
+                                            key={primaryVideo.key}
+                                            video={primaryVideo}
+                                            saved={activeInstagramReelAudio}
+                                            catalogAudio={activeInstagramCatalogAudio}
+                                            catalogConnectionId={catalogConnectionId}
+                                            postId={editingPostId}
+                                            onCatalogChange={(audio) => {
+                                              setInstagramCatalogAudio(audio);
+                                              if (audio) setInstagramReelAudio(null);
+                                            }}
+                                            busy={uploading || save.isPending}
+                                            onChange={(audio) => {
+                                              setInstagramReelAudio(audio);
+                                              if (audio) setInstagramCatalogAudio(null);
+                                            }}
+                                            onProcessing={setMixingReelAudio}
+                                            maxBytes={schedulerVideoByteLimit(
+                                              ["instagram"],
+                                              uploadLimitMb("video", data?.plan || "creator") *
+                                                1024 ** 2,
+                                            )}
+                                            upload={async (file, signal) => {
+                                              const uploaded = await uploadFileResult(
+                                                file,
+                                                "video",
+                                                {
+                                                  optimize: false,
+                                                  signal,
+                                                },
+                                              );
+                                              if (!uploaded.publicUrl)
+                                                throw new Error(
+                                                  "The mixed Reel upload could not finish.",
+                                                );
+                                              return { ...uploaded, url: uploaded.publicUrl };
+                                            }}
+                                          />
+                                        )}
+                                        <input
+                                          ref={instagramCoverInputRef}
+                                          type="file"
+                                          accept="image/jpeg,image/png,image/webp"
+                                          className="hidden"
+                                          onChange={(event) => {
+                                            const file = event.currentTarget.files?.[0];
+                                            event.currentTarget.value = "";
+                                            void prepareCoverImage(file, "instagram");
+                                          }}
+                                        />
+                                        {primaryVideo && (
+                                          <VideoCoverFramePicker
+                                            video={primaryVideo}
+                                            timestampMs={instagramFrameMs}
+                                            onChange={(timestampMs) =>
+                                              changeCoverFrame("instagram", timestampMs)
+                                            }
+                                            onSelectFrame={(video, timestampMs) =>
+                                              void selectVideoFrame(video, timestampMs, "instagram")
+                                            }
+                                            image={instagramCoverMedia}
+                                            aspect="portrait"
+                                            uploading={uploading}
+                                            onPick={() => instagramCoverInputRef.current?.click()}
+                                            onRemove={() => removeCover("instagram")}
+                                            hint="Portrait JPEG works best. This image is sent as the Reel cover."
+                                          />
+                                        )}
+                                      </>
                                     )}
                                   </ProviderComposeCard>
                                 )}
@@ -4054,7 +4127,7 @@ function SchedulerPage() {
                                     hint={
                                       primaryVideo
                                         ? "TikTok does not accept a custom thumbnail image. Pick a frame from this video."
-                                        : "Post up to 10 images as a TikTok photo carousel. The first image is the cover."
+                                        : `Post up to ${SOCIAL_PROVIDER_DEFINITIONS.tiktok.maxMedia} images as a TikTok photo carousel. The first image is the cover.`
                                     }
                                   >
                                     {tiktokCreatorInfo.isPending && (
@@ -4239,11 +4312,21 @@ function SchedulerPage() {
                                 onChange={(event) => setYoutubePrivacy(event.target.value)}
                                 className={`scheduler-select mt-2 ${micro.input}`}
                               >
+                                <option value="">Use YouTube default</option>
                                 <option value="private">Private</option>
                                 <option value="unlisted">Unlisted</option>
                                 <option value="public">Public</option>
                               </select>
                             </label>
+                          )}
+
+                          {activeProvider === "youtube" && (
+                            <YouTubeSettings
+                              key={activeConnection?.id || "youtube-settings"}
+                              connectionId={activeConnection?.id}
+                              value={youtubeOptions}
+                              onChange={setYoutubeOptions}
+                            />
                           )}
 
                           {(activeProvider === "twitter" || activeProvider === "facebook") && (
@@ -4339,17 +4422,17 @@ function SchedulerPage() {
                                       onChange={(event) => setAutoDmOpening(event.target.value)}
                                       maxLength={1000}
                                       rows={2}
-                                      placeholder="Thanks for commenting! Tap Send it to get the details."
+                                      placeholder={autoDmDefaults.openingMessage}
                                       className={`mt-1 ${micro.input}`}
                                     />
                                   </label>
                                   <label className="block text-xs font-semibold text-muted-foreground">
-                                    Opening reply button
+                                    Confirmation reply
                                     <input
                                       value={autoDmButton}
                                       onChange={(event) => setAutoDmButton(event.target.value)}
                                       maxLength={20}
-                                      placeholder="Send it"
+                                      placeholder={autoDmDefaults.confirmationButtonLabel}
                                       className={`mt-1 ${micro.input}`}
                                     />
                                   </label>
@@ -4458,7 +4541,7 @@ function SchedulerPage() {
                                     </label>
                                   )}
                                   <label className="block text-xs font-semibold text-muted-foreground">
-                                    DM after they tap Send it
+                                    DM after they confirm
                                     <textarea
                                       value={autoDmReply}
                                       onChange={(event) => setAutoDmReply(event.target.value)}
@@ -4854,7 +4937,10 @@ function SchedulerPage() {
                   <AlertDialogHeader>
                     <AlertDialogTitle>Delete this post?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      Are you sure you want to delete this post? This action cannot be undone.
+                      {postPendingDelete?.status === "published" ||
+                      postPendingDelete?.status === "partially_failed"
+                        ? "This removes the record from Bento only. Published posts stay on their social networks."
+                        : "Are you sure you want to delete this post? This action cannot be undone."}
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>

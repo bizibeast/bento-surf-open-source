@@ -57,7 +57,7 @@ import { beginInstagramConnection } from "@/lib/social-connections.functions";
 import { beginSocialConnection } from "@/lib/social-oauth.functions";
 import { createCheckout } from "@/lib/billing.functions";
 import {
-  PAID_PLAN_IDS,
+  OFFERED_PLAN_IDS,
   newPlanBillingPeriod,
   newPlanPrice,
   TRIAL_DAYS,
@@ -191,7 +191,7 @@ export function OnboardingExperience() {
         : false,
   });
   const managedAvailable = query.data?.fullyManagedCheckoutAvailable === true;
-  const plan = !managedAvailable && selectedPlan === "creator_plus" ? "creator" : selectedPlan;
+  const plan = selectedPlan === "creator_plus" ? "creator" : selectedPlan;
   const connections = (query.data?.connections || []) as OnboardingConnection[];
   const hasHostedAccess = Boolean(
     query.data?.selfHosted || (query.data?.plan && query.data.plan !== "free"),
@@ -360,7 +360,7 @@ export function OnboardingExperience() {
         const choice = params.has("plan")
           ? { plan: params.get("plan"), period: params.get("period") }
           : JSON.parse(window.sessionStorage.getItem("bentoPricingSelection") || "null");
-        if (choice?.plan && PAID_PLAN_IDS.includes(choice.plan)) setPlan(choice.plan);
+        if (choice?.plan && OFFERED_PLAN_IDS.includes(choice.plan)) setPlan(choice.plan);
         if (choice?.period === "yearly") setPeriod("yearly");
       } catch {
         /* An invalid saved pricing preference does not block setup. */
@@ -668,11 +668,14 @@ export function OnboardingExperience() {
       }
     });
   }
-  async function checkout(selection = { plan, period }, retry = Boolean(checkoutFailure)) {
+  async function checkout(
+    selection: { plan: PaidPlanId; period: BillingPeriod } = { plan, period },
+    retry = Boolean(checkoutFailure),
+  ) {
     const { plan } = selection;
     clearCheckoutRecovery();
     setRecoverable(null);
-    if (plan === "creator_plus" && !managedAvailable) return;
+    if (!OFFERED_PLAN_IDS.includes(plan)) return;
     const period = newPlanBillingPeriod(plan, selection.period);
     captureProductEvent("trial_cta_clicked", {
       source: "onboarding",
@@ -1174,11 +1177,7 @@ export function OnboardingExperience() {
                     <div>
                       <span className="ob-eyebrow">Your selected plan</span>
                       <h2>Bento {planName(plan)}</h2>
-                      <p>
-                        {plan === "creator_plus"
-                          ? "Your Brain, Agent, and tools to grow."
-                          : "Your page and the tools included in your plan."}
-                      </p>
+                      <p>Your page and the tools included in your plan.</p>
                     </div>
                     <div className="ob-price">
                       <strong>{trialEligible ? "$0" : price.label}</strong>

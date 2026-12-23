@@ -5,10 +5,22 @@ export function selectAutoDmMessage(
   eventKey: string,
 ): string {
   const choices = (messages || []).map((message) => message.trim()).filter(Boolean);
-  if (!choices.length) return fallback;
   let hash = 0;
   for (const character of eventKey) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
-  return choices[hash % choices.length];
+  const selected = choices.length ? choices[hash % choices.length] : fallback;
+  let block = 0;
+  // Creator-approved phrase choices. No model call, and retries render the same copy.
+  return selected.replace(/\[\[([^\]\n[]+)\]\]/g, (original, content: string) => {
+    const phrases = content
+      .split("|")
+      .map((phrase) => phrase.trim())
+      .filter(Boolean);
+    if (phrases.length < 2) return original;
+    let seed = hash ^ Math.imul(++block, 0x9e3779b9);
+    seed = Math.imul(seed ^ (seed >>> 16), 0x85ebca6b);
+    seed = Math.imul(seed ^ (seed >>> 13), 0xc2b2ae35);
+    return phrases[((seed ^ (seed >>> 16)) >>> 0) % phrases.length];
+  });
 }
 
 export function hasAutoDmTextLink(messages: readonly string[]) {

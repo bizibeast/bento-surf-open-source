@@ -5,6 +5,7 @@ import {
   trackDiscoverCreatorSchema,
 } from "./content-discover-creators";
 import { fetchTrackedCreatorPosts } from "./content-discover-follows.server";
+import type { ContentSourceItem } from "./content-sources.server";
 
 it("normalizes supported profiles and communities while rejecting posts, spoofed hosts and private targets", () => {
   expect(normalizeDiscoverCreator("https://reddit.com/u/Alice/")).toMatchObject({
@@ -69,9 +70,27 @@ it("falls back after Reddit blocks the JSON API and excludes unrelated indexed r
     topics: "",
     avatarUrl: null,
   };
-  const posts = [
-    { canonicalUrl: `${creator.profileUrl}/comments/abc/story`, title: "Startup story" },
-    { canonicalUrl: "https://www.reddit.com/r/pics/comments/other/story", title: "Other" },
+  const posts: ContentSourceItem[] = [
+    {
+      canonicalUrl: `${creator.profileUrl}/comments/abc/story`,
+      title: "Startup story",
+      summary: "",
+      sourceName: "r/startups",
+      publishedAt: null,
+      retrievedAt: "2026-12-19T00:00:00.000Z",
+      kind: "social_search",
+      platform: "Reddit",
+    },
+    {
+      canonicalUrl: "https://www.reddit.com/r/pics/comments/other/story",
+      title: "Other",
+      summary: "",
+      sourceName: "r/pics",
+      publishedAt: null,
+      retrievedAt: "2026-12-19T00:00:00.000Z",
+      kind: "social_search",
+      platform: "Reddit",
+    },
   ];
   const dependencies = {
     reddit: vi.fn().mockRejectedValue(new Error("403")),

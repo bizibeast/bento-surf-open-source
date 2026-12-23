@@ -1,6 +1,7 @@
+import { toast } from "sonner";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useRouter } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { useTheme } from "next-themes";
 import { Check, ChevronDown, CreditCard, LogOut, Moon, Plus, Settings, Sun } from "lucide-react";
 import { DecodedImage } from "@/components/DecodedImage";
@@ -51,8 +52,8 @@ export function WorkspaceMenu({
   } | null;
 }) {
   const queryClient = useQueryClient();
-  const router = useRouter();
   const { setTheme } = useTheme();
+  const [switching, setSwitching] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const workspace =
     session?.workspace ??
@@ -69,11 +70,18 @@ export function WorkspaceMenu({
       : null);
 
   const selectWorkspace = async (workspaceId: string) => {
-    if (workspaceId === session?.workspaceId) return;
-    await switchWorkspace({ data: { workspaceId } });
-    await queryClient.cancelQueries();
-    queryClient.clear();
-    await router.invalidate();
+    if (switching || workspaceId === session?.workspaceId) return;
+    setSwitching(true);
+    try {
+      await switchWorkspace({ data: { workspaceId } });
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      // A fresh document resets mounted editors and reruns workspace entry checks.
+      window.location.reload();
+    } catch {
+      setSwitching(false);
+      toast.error("Could not switch profiles. Please try again.");
+    }
   };
 
   const toggleTheme = async () => {
@@ -95,6 +103,7 @@ export function WorkspaceMenu({
           <button
             type="button"
             aria-label="Open workspace menu"
+            disabled={switching}
             className={`mt-2 flex min-h-11 w-full shrink-0 items-center gap-2 rounded-lg border border-border bg-card p-1.5 pr-3 text-left hover:bg-accent ${
               collapsed ? "lg:justify-center lg:p-1" : ""
             }`}

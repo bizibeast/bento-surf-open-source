@@ -1,3 +1,5 @@
+import { youtubeUploadMetadata } from "./youtube-settings";
+import { finishYouTubeAttachments } from "./youtube-publishing.server";
 import { INSTAGRAM_AUDIO_GRAPH_URL, instagramAudioAuthorization } from "./instagram-audio.server";
 import {
   runSocialPublishSequence,
@@ -25,6 +27,7 @@ import { normalizeDashes } from "./text/dashes";
 import { decryptServerSecret, encryptServerSecret } from "./secret-crypto.server";
 import {
   deriveSocialPostStatus,
+  metaPhotoBatchError,
   parseRetryAfterSeconds,
   socialRetryDelaySeconds,
   SOCIAL_PROVIDER_DEFINITIONS,
@@ -54,11 +57,15 @@ import {
   downloadProviderMedia,
   openProviderMedia,
   providerMediaChunks,
+  INSTAGRAM_CAROUSEL_MAX_ITEMS,
+  TIKTOK_IMAGE_MAX_COUNT,
+  LINKEDIN_IMAGE_MAX_COUNT,
   LINKEDIN_DOCUMENT_MAX_BYTES,
   LINKEDIN_IMAGE_MAX_BYTES,
   LINKEDIN_VIDEO_MAX_BYTES,
   ProviderMediaDownloadError,
   X_GIF_MAX_BYTES,
+  X_IMAGE_MAX_COUNT,
   X_IMAGE_MAX_BYTES,
   X_MEDIA_CHUNK_BYTES,
   LINKEDIN_VIDEO_PART_BYTES,
@@ -243,12 +250,47 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function publishThreads(
+function assertPhotoBatch(provider: "facebook" | "threads", media: SchedulerMedia[]) {
+  const error = metaPhotoBatchError(provider, media);
+  if (error) throw new ProviderError(error, "invalid_media", false);
+}
+
+async function createThreadsContainer(userId: string, params: URLSearchParams) {
+  const created = await providerJson(
+    `https://graph.threads.net/v1.0/${userId}/threads`,
+    { method: "POST", body: params },
+    "threads",
+  );
+  return mediaReceiptId(created.data.id, "threads");
+}
+
+// Keep the ordered children in the queue's pending ID until the carousel exists.
+const THREADS_CHILDREN = "children:";
+
+export async function publishThreads(
   userId: string,
   token: string,
   body: string,
   media: SchedulerMedia[],
 ) {
+  assertPhotoBatch("threads", media);
+  if (media.length > 1) {
+    const ids: string[] = [];
+    for (const item of media) {
+      ids.push(
+        await createThreadsContainer(
+          userId,
+          new URLSearchParams({
+            access_token: token,
+            media_type: "IMAGE",
+            image_url: item.url,
+            is_carousel_item: "true",
+          }),
+        ),
+      );
+    }
+    return { id: THREADS_CHILDREN + ids.join(","), pending: true };
+  }
   const params = new URLSearchParams({ access_token: token, text: body });
   const first = media[0];
   if (first?.mimeType.startsWith("video/")) {
@@ -260,20 +302,10 @@ async function publishThreads(
   } else {
     params.set("media_type", "TEXT");
   }
-  const created = await providerJson(
-    `https://graph.threads.net/v1.0/${userId}/threads`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: params,
-    },
-    "threads",
-  );
-  const containerId = mediaReceiptId(created.data.id, "threads");
-  return { id: containerId, pending: true };
+  return { id: await createThreadsContainer(userId, params), pending: true };
 }
 
-async function finishThreads(userId: string, containerId: string, token: string) {
+async function threadsContainerReady(containerId: string, token: string) {
   const statusResult = await providerJson(
     `https://graph.threads.net/v1.0/${containerId}?fields=status,error_message&access_token=${encodeURIComponent(token)}`,
     { method: "GET" },
@@ -296,9 +328,32 @@ async function finishThreads(userId: string, containerId: string, token: string)
       false,
     );
   }
-  if (status !== "FINISHED") {
-    return { id: containerId, pending: true };
+  return status === "FINISHED";
+}
+
+export async function finishThreads(
+  userId: string,
+  containerId: string,
+  token: string,
+  body: string,
+) {
+  if (containerId.startsWith(THREADS_CHILDREN)) {
+    const children = containerId.slice(THREADS_CHILDREN.length);
+    for (const id of children.split(",")) {
+      if (!(await threadsContainerReady(id, token))) return { id: containerId, pending: true };
+    }
+    const id = await createThreadsContainer(
+      userId,
+      new URLSearchParams({
+        access_token: token,
+        media_type: "CAROUSEL",
+        children,
+        text: body,
+      }),
+    );
+    return { id, pending: true };
   }
+  if (!(await threadsContainerReady(containerId, token))) return { id: containerId, pending: true };
   const published = await providerJson(
     `https://graph.threads.net/v1.0/${userId}/threads_publish`,
     {
@@ -318,6 +373,7 @@ export function buildInstagramMediaParams(
   settings: Record<string, unknown> = {},
 ) {
   const params = new URLSearchParams({ caption: body });
+  if (settings.isAiGenerated === true) params.set("is_ai_generated", "true");
   if (media.mimeType.startsWith("video/")) {
     params.set("media_type", "REELS");
     params.set("video_url", media.url);
@@ -345,7 +401,7 @@ export function buildInstagramMediaParams(
   return params;
 }
 
-async function publishInstagram(
+export async function publishInstagram(
   userId: string,
   token: string,
   body: string,
@@ -355,6 +411,12 @@ async function publishInstagram(
 ) {
   if (!media.length)
     throw new ProviderError("Instagram needs an image or video.", "media_required", false);
+  if (media.length > INSTAGRAM_CAROUSEL_MAX_ITEMS)
+    throw new ProviderError(
+      `Instagram accepts up to ${INSTAGRAM_CAROUSEL_MAX_ITEMS} images or videos per carousel.`,
+      "media_limit",
+      false,
+    );
 
   for (const item of media) {
     if (item.mimeType.startsWith("image/") && item.mimeType !== "image/jpeg") {
@@ -432,6 +494,7 @@ async function publishInstagram(
         media_type: "CAROUSEL",
         children: childIds.join(","),
         caption: body,
+        ...(settings.isAiGenerated === true ? { is_ai_generated: "true" } : {}),
       }),
     },
     "instagram",
@@ -502,16 +565,32 @@ async function finishInstagram(
   };
 }
 
-async function publishFacebook(
+export async function publishFacebook(
   pageId: string,
   token: string,
   body: string,
   media: SchedulerMedia[],
 ) {
-  const first = media[0];
+  assertPhotoBatch("facebook", media);
+  const first = media.length === 1 ? media[0] : undefined;
   const isVideo = first?.mimeType.startsWith("video/");
   const path = first ? (isVideo ? "videos" : "photos") : "feed";
   const params = new URLSearchParams({ access_token: token });
+  if (media.length > 1) {
+    // Stage unpublished photos. Only the final feed request makes them public.
+    for (const [index, item] of media.entries()) {
+      const photo = await providerJson(
+        `https://graph.facebook.com/v25.0/${pageId}/photos`,
+        {
+          method: "POST",
+          body: new URLSearchParams({ access_token: token, published: "false", url: item.url }),
+        },
+        "facebook",
+      );
+      const photoId = mediaReceiptId(photo.data.id, "facebook");
+      params.set(`attached_media[${index}]`, JSON.stringify({ media_fbid: photoId }));
+    }
+  }
   if (first) params.set(isVideo ? "file_url" : "url", first.url);
   params.set(first ? (isVideo ? "description" : "caption") : "message", body);
   const result = await providerJson(
@@ -639,8 +718,12 @@ export async function publishLinkedIn(
   if (documents.length > 1) {
     throw new ProviderError("LinkedIn accepts one document per post.", "media_limit", false);
   }
-  if (images.length > 20) {
-    throw new ProviderError("LinkedIn accepts up to 20 images per post.", "media_limit", false);
+  if (images.length > LINKEDIN_IMAGE_MAX_COUNT) {
+    throw new ProviderError(
+      `LinkedIn accepts up to ${LINKEDIN_IMAGE_MAX_COUNT} images per post.`,
+      "media_limit",
+      false,
+    );
   }
 
   let content: Record<string, unknown> | undefined;
@@ -1415,8 +1498,12 @@ export async function publishX(
   if (gifs.length > 1) {
     throw new ProviderError("X accepts one GIF per post.", "media_limit", false);
   }
-  if (stills.length > 4) {
-    throw new ProviderError("X accepts up to 4 images per post.", "media_limit", false);
+  if (stills.length > X_IMAGE_MAX_COUNT) {
+    throw new ProviderError(
+      `X accepts up to ${X_IMAGE_MAX_COUNT} images per post.`,
+      "media_limit",
+      false,
+    );
   }
 
   const mediaIds: string[] = [];
@@ -1520,7 +1607,40 @@ async function setYouTubeThumbnail(
         "invalid_content",
         false,
       );
-    return;
+    return true;
+  }
+  if (format === "short") {
+    const response = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=processingDetails,status&id=${encodeURIComponent(videoId)}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    if (!response.ok)
+      throw new ProviderError(
+        "YouTube video processing could not be checked.",
+        String(response.status),
+        response.status === 404 || response.status === 429 || response.status >= 500,
+        response.status,
+      );
+    const data = (await response.json()) as {
+      items?: {
+        processingDetails?: { processingStatus?: string };
+        status?: { uploadStatus?: string };
+      }[];
+    };
+    const video = data.items?.[0];
+    if (
+      ["failed", "terminated"].includes(video?.processingDetails?.processingStatus || "") ||
+      ["failed", "rejected", "deleted"].includes(video?.status?.uploadStatus || "")
+    )
+      throw new ProviderError(
+        "YouTube could not process this Short. Check it in YouTube Studio.",
+        "processing_failed",
+        false,
+      );
+    if (video?.processingDetails?.processingStatus !== "succeeded") return false;
   }
   let downloaded: Awaited<ReturnType<typeof downloadProviderMedia>>;
   try {
@@ -1583,6 +1703,7 @@ async function setYouTubeThumbnail(
       true,
     );
   }
+  return true;
 }
 
 export async function publishYouTube(
@@ -1595,20 +1716,28 @@ export async function publishYouTube(
 ) {
   const existingId = String(target.remote_post_id || "");
   const format = resolvedYouTubeFormat(settings.youtubeFormat, null);
-  if (existingId) {
-    await setYouTubeThumbnail(token, existingId, settings, format);
-    return { id: existingId, url: youtubePublishedUrl(existingId, format) };
-  }
+  const finishVideo = async (id: string) => {
+    if (
+      target.processing_started_at &&
+      Date.now() - Date.parse(target.processing_started_at) > 24 * 60 * 60_000
+    )
+      throw new ProviderError(
+        "YouTube did not finish processing within 24 hours. Check the video in Studio, then retry this destination.",
+        "processing_timeout",
+        false,
+      );
+    if (!(await setYouTubeThumbnail(token, id, settings, format))) return { id, pending: true };
+    if (!(await finishYouTubeAttachments(token, id, settings, target)))
+      return { id, pending: true };
+    return { id, url: youtubePublishedUrl(id, format) };
+  };
+  if (existingId) return finishVideo(existingId);
   const contentError = validatePostForProviders(body, media, ["youtube"], title, {
     youtube: settings,
   }).youtube;
   if (contentError) throw new ProviderError(contentError, "invalid_content", false);
   const video = media.find((item) => item.mimeType.startsWith("video/"));
   if (!video) throw new ProviderError("YouTube needs a video.", "video_required", false);
-  const requestedPrivacy = String(settings.youtubePrivacy || "private");
-  const privacyStatus = ["private", "unlisted", "public"].includes(requestedPrivacy)
-    ? requestedPrivacy
-    : "private";
   const description = youtubeDescriptionForUpload(body, settings);
   const db = supabaseAdmin as any;
   const chunkSize = 256 * 1024 * 8; // 2 MiB, multiple of 256 KiB
@@ -1657,8 +1786,7 @@ export async function publishYouTube(
       remote_post_id: id,
       remote_post_url: youtubePublishedUrl(id, format),
     });
-    await setYouTubeThumbnail(token, id, settings, format);
-    return { id, url: youtubePublishedUrl(id, format) };
+    return finishVideo(id);
   };
   const validSessionUrl = (value: string) => {
     try {
@@ -1720,27 +1848,23 @@ export async function publishYouTube(
       } else throw rejectUpload(status);
     }
     if (!location) {
-      const initialized = await fetch(
-        "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Length": String(total),
-            "X-Upload-Content-Type": downloaded.mimeType,
-          },
-          body: JSON.stringify({
-            snippet: {
-              title: title.trim(),
-              description,
-              categoryId: "22",
-            },
-            status: { privacyStatus, selfDeclaredMadeForKids: false },
-          }),
-          signal: AbortSignal.timeout(30_000),
+      const metadata = youtubeUploadMetadata(title.trim(), description, settings);
+      const uploadUrl = new URL("https://www.googleapis.com/upload/youtube/v3/videos");
+      uploadUrl.searchParams.set("uploadType", "resumable");
+      uploadUrl.searchParams.set("part", Object.keys(metadata).join(","));
+      if (typeof settings.notifySubscribers === "boolean")
+        uploadUrl.searchParams.set("notifySubscribers", String(settings.notifySubscribers));
+      const initialized = await fetch(uploadUrl.toString(), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Length": String(total),
+          "X-Upload-Content-Type": downloaded.mimeType,
         },
-      );
+        body: JSON.stringify(metadata),
+        signal: AbortSignal.timeout(30_000),
+      });
       if (!initialized.ok) throw rejectUpload(initialized);
       location = initialized.headers.get("location") || "";
       if (!validSessionUrl(location))
@@ -1937,6 +2061,12 @@ export async function publishTikTok(
   const video = media.find((item) => item.mimeType.startsWith("video/"));
   if (!media.length)
     throw new ProviderError("TikTok needs an image or video.", "media_required", false);
+  if (media.length > TIKTOK_IMAGE_MAX_COUNT)
+    throw new ProviderError(
+      `TikTok accepts up to ${TIKTOK_IMAGE_MAX_COUNT} photos per post.`,
+      "media_limit",
+      false,
+    );
   if (video && media.length !== 1)
     throw new ProviderError(
       "TikTok cannot mix images and video in one post.",
@@ -2019,6 +2149,16 @@ export async function publishTikTok(
   return { id, pending: true };
 }
 
+class TikTokPhotoSizeFailure extends ProviderError {
+  constructor() {
+    super(
+      "TikTok rejected the photo dimensions. Retry the failed destination to prepare 1080p copies.",
+      "picture_size_check_failed",
+      false,
+    );
+  }
+}
+
 async function finishTikTok(publishId: string, token: string): Promise<PublishResult> {
   const result = await providerJson(
     "https://open.tiktokapis.com/v2/post/publish/status/fetch/",
@@ -2035,6 +2175,7 @@ async function finishTikTok(publishId: string, token: string): Promise<PublishRe
   const status = String(result.data.data?.status || "").toUpperCase();
   if (status === "FAILED") {
     const reason = String(result.data.data?.fail_reason || "TikTok could not publish this post.");
+    if (reason === "picture_size_check_failed") throw new TikTokPhotoSizeFailure();
     throw new ProviderError(
       reason,
       reason || "publish_failed",
@@ -2383,9 +2524,12 @@ async function publish(
       for (const item of media)
         prepared.push(
           item.mimeType.startsWith("image/")
-            ? await prepareSocialImageUrl(item, socialMediaByteLimit(provider, item.mimeType)!, [
-                "image/jpeg",
-              ])
+            ? await prepareSocialImageUrl(
+                item,
+                socialMediaByteLimit(provider, item.mimeType)!,
+                ["image/jpeg"],
+                provider === "tiktok" ? provider : undefined,
+              )
             : item,
         );
       media = prepared;
@@ -2484,7 +2628,12 @@ async function finishPendingPublish(
   const token = await accessTokenForConnection(connection);
   if (provider === "instagram")
     return finishInstagram(connection.provider_user_id, remoteId, token);
-  if (provider === "threads") return finishThreads(connection.provider_user_id, remoteId, token);
+  if (provider === "threads") {
+    const body = remoteId.startsWith(THREADS_CHILDREN)
+      ? targetPostCopy(target.post, target.provider_settings || {}, provider).body
+      : "";
+    return finishThreads(connection.provider_user_id, remoteId, token, body);
+  }
   if (provider === "tiktok") return finishTikTok(remoteId, token);
   throw new ProviderError(
     "This provider does not use asynchronous publishing.",
@@ -2530,7 +2679,7 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
     return;
   }
 
-  const isStatusCheck =
+  let isStatusCheck =
     Boolean(target.remote_post_id) &&
     (["instagram", "threads", "tiktok"] as SocialProvider[]).includes(target.provider);
   const isResumableUpload =
@@ -2569,11 +2718,29 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
         false,
       );
     }
-    const result = isStatusCheck
-      ? await finishPendingPublish(target.provider, target.connection, target)
-      : await withProviderBudgetWorkspace(target.connection.user_id, () =>
-          publish(target.provider, target.connection, target.post, target),
-        );
+    // Manual retries retain old receipts to avoid duplicates. Only resubmit when
+    // TikTok explicitly confirms the previous photo job failed its size check.
+    let result: PublishResult | undefined;
+    if (isStatusCheck) {
+      try {
+        result = await finishPendingPublish(target.provider, target.connection, target);
+      } catch (error) {
+        if (
+          target.provider !== "tiktok" ||
+          !target.retry_started_at ||
+          attempt !== 1 ||
+          !(error instanceof TikTokPhotoSizeFailure) ||
+          !target.post.media?.length ||
+          !target.post.media.every((item: SchedulerMedia) => item.mimeType.startsWith("image/"))
+        )
+          throw error;
+        target.remote_post_id = null;
+        isStatusCheck = false;
+      }
+    }
+    result ??= await withProviderBudgetWorkspace(target.connection.user_id, () =>
+      publish(target.provider, target.connection, target.post, target),
+    );
     // Only YouTube can safely resume without a post ID: its durable upload
     // session is the receipt until Google finishes the last chunk.
     if (!(result.pending && target.provider === "youtube" && target.upload_session_url))
@@ -2591,9 +2758,7 @@ export async function processSocialPublishMessage(message: SocialPublishMessage)
           attempt_count:
             isStatusCheck || isResumableUpload ? Number(target.attempt_count || 0) : attempt,
           remote_post_id: result.id || target.remote_post_id || null,
-          processing_started_at: isStatusCheck
-            ? target.processing_started_at
-            : new Date(started).toISOString(),
+          processing_started_at: target.processing_started_at || new Date(started).toISOString(),
           next_attempt_at: new Date(Date.now() + 60_000).toISOString(),
           lease_expires_at: null,
           last_error_code: null,

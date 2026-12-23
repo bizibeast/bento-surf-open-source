@@ -1,32 +1,22 @@
 import { MicroAppTabs } from "@/components/MicroAppTabs";
+import {
+  SocialContentSignals,
+  SocialPublishingRhythm,
+  SocialPostingDays,
+} from "@/components/SocialContentSignals";
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
 import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
-  Award,
   Zap,
   BarChart3,
-  Eye,
   ExternalLink,
   Heart,
   Play,
   Repeat2,
   LoaderCircle,
-  MessageCircle,
   Plus,
-  Send,
-  TrendingUp,
-  Trophy,
-  UserRoundSearch,
   UsersRound,
   RefreshCw,
 } from "lucide-react";
@@ -43,7 +33,20 @@ import {
 import { toast } from "sonner";
 import { AppHeader } from "@/components/AppHeader";
 import { DecodedImage } from "@/components/DecodedImage";
-import { MicroAppPanel, MicroAppStatCard } from "@/components/MicroAppPanel";
+import { MicroAppPanel } from "@/components/MicroAppPanel";
+import { InsightBars, InsightChartCard } from "@/components/insights-charts";
+import { InstagramProfileBreakdowns } from "@/components/instagram-profile-breakdowns";
+import {
+  ContentPerformanceOverview,
+  ProfileActivityCharts,
+  InstagramVideoPerformance,
+  PostMetricCharts,
+} from "@/components/social-insights-visuals";
+import {
+  contentFormatReport,
+  contentPerformanceReport,
+  insightRangeLabel,
+} from "@/lib/social-insights-report";
 import { UpgradeDialog } from "@/components/UpgradeDialog";
 import {
   Dialog,
@@ -52,7 +55,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Switch } from "@/components/ui/switch";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,7 +84,6 @@ import {
   setPublicSocialInsightsPeriod,
   SOCIAL_INSIGHTS_DISPLAY_PERIODS,
   socialInsightsDisplayPeriodLabel,
-  summarizeSocialAnalytics,
   type SocialAnalyticsAccount,
   type SocialAnalyticsHistoryPoint,
   type SocialInsightsDisplayPeriodDays,
@@ -92,21 +93,10 @@ import {
   bestSocialContent,
   type BestContentMetric,
   dailySocialPerformance,
-  followerGrowthSeries,
   selectedSocialAnalyticsAccount,
   socialContentExposureMetric,
-  socialAccountActivity,
-  socialContentForRange,
   socialPostMetric,
-  socialEngagementSeries,
-  socialGrowthMetricsFor,
-  socialImpressionSeries,
   socialProviderEmptyStateMessage,
-  socialReachSeries,
-  socialViewSeries,
-  socialContentTypePerformance,
-  socialMilestones,
-  type SocialGrowthMetric,
 } from "@/lib/social-insights-dashboard";
 import {
   SOCIAL_DETAIL_METRICS,
@@ -139,14 +129,6 @@ const PROVIDER_ICONS: Record<SocialProvider, ComponentType<{ className?: string 
   reddit: SiReddit,
 };
 
-const GROWTH_METRICS: Array<{ id: SocialGrowthMetric; label: string }> = [
-  { id: "views", label: "Views" },
-  { id: "impressions", label: "Impressions" },
-  { id: "reach", label: "Reach" },
-  { id: "engagements", label: "Engagements" },
-  { id: "followers", label: "Followers" },
-];
-
 function SocialInsightsPage() {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>("all");
@@ -158,13 +140,22 @@ function SocialInsightsPage() {
     refetchInterval: (query) =>
       query.state.data?.accounts?.some((account: SocialAnalyticsAccount) => account.refreshing)
         ? 15_000
-        : false,
+        : query.state.data?.locked
+          ? false
+          : 60_000,
   });
   const refresh = useMutation({
     mutationFn: () => refreshSocialAnalytics(),
     onSuccess: (result) => {
       queryClient.setQueryData(["social-analytics"], { locked: false, ...result });
-      toast.success("Social insights refresh started");
+      if (result.refreshOutcome === "started") toast.success("Social insights refresh started");
+      else if (result.refreshOutcome === "in_progress")
+        toast.info("Insights are already refreshing");
+      else if (result.refreshOutcome === "paused") toast.info("X analytics refresh is paused");
+      else if (result.refreshOutcome === "no_accounts")
+        toast.info("Connect an account to refresh insights");
+      else
+        toast.info("Insights were refreshed recently. Manual refresh is available once an hour.");
     },
     onError: (error) =>
       toast.error(error instanceof Error ? error.message : "Social insights could not refresh"),
@@ -305,120 +296,88 @@ export function InsightsDashboard({
 }) {
   const [range, setRange] = useState<SocialInsightsRange>(30);
   const selected = selectedSocialAnalyticsAccount(accounts, selectedId, content);
-  const totals = useMemo(() => summarizeSocialAnalytics(accounts), [accounts]);
-  const selectedContent = content.filter((item) => item.connectionId === selected?.connectionId);
-  const selectedHistory = history.filter((item) => item.connectionId === selected?.connectionId);
-
+  const now = new Date();
   if (!selected) {
     return (
-      <MicroAppPanel className="flex min-h-72 flex-col items-center justify-center text-center">
-        <UsersRound className="size-8 text-primary" />
-        <h2 className="mt-4 font-ui-display text-2xl">Connect your first social account</h2>
-        <p className="mt-2 max-w-md text-sm text-muted-foreground">
-          Official platform analytics will appear here after the first connection refresh.
-        </p>
-        <Link
-          to="/settings"
-          search={{ section: "integrations", integration: "social" }}
-          className={`${micro.btnPrimary} mt-5`}
-        >
-          <Plus className="size-4" /> Connect account
-        </Link>
-      </MicroAppPanel>
+      <div>
+        <MicroAppPanel className="flex min-h-72 flex-col items-center justify-center text-center">
+          <UsersRound className="size-8 text-primary" />
+          <h2 className="mt-4 font-ui-display text-2xl">Connect your first social account</h2>
+          <p className="mt-2 max-w-md text-sm text-muted-foreground">
+            Your charts and content insights will appear after the first refresh.
+          </p>
+          <Link
+            to="/settings"
+            search={{ section: "integrations", integration: "social" }}
+            className={`${micro.btnPrimary} mt-5`}
+          >
+            <Plus className="size-4" /> Connect account
+          </Link>
+        </MicroAppPanel>
+        <SocialContentSignals content={[]} />
+      </div>
     );
   }
-
   const all = selectedId === "all";
-  const now = new Date();
-  const scopedContent = all ? content : selectedContent;
-  const periodContent = socialContentForRange(scopedContent, range, now);
-  const periodActivity = socialAccountActivity(
-    all ? accounts : [selected],
-    history,
-    periodContent,
-    range,
-    now,
-  );
+  const scopedAccounts = all ? accounts : [selected];
+  const report = contentPerformanceReport(scopedAccounts, content, range, now);
+  const periodContent = report.posts;
+  const initialImport = scopedAccounts.some((account) => account.initialImportActive);
   return (
-    <div className="space-y-5">
-      <MicroAppPanel>
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+    <div className="space-y-7">
+      <section className="space-y-4" aria-label="Reporting controls">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
           <div>
-            <p className={micro.eyebrowMuted}>All social media</p>
-            <h2 className="mt-1 font-ui-display text-2xl">
-              Totals across every connected platform
+            <p className={micro.eyebrow}>Your social performance</p>
+            <h2 className="mt-1 font-ui-display text-3xl tracking-tight">
+              {all ? "The bigger picture" : `@${selected.handle} at a glance`}
             </h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {all
+                ? `${accounts.length} connected ${accounts.length === 1 ? "account" : "accounts"}`
+                : SOCIAL_PROVIDER_DEFINITIONS[selected.provider].name}{" "}
+              · {insightRangeLabel(range, now)}
+            </p>
           </div>
-          <p className="text-xs text-muted-foreground">
-            {accounts.length} connected {accounts.length === 1 ? "account" : "accounts"}
-          </p>
-        </div>
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-          {[
-            { label: "Total followers", value: totals.totalFollowers, icon: UsersRound },
-            { label: "Total views", value: totals.totalViews, icon: Eye },
-            { label: "Total reach", value: totals.totalReach, icon: UserRoundSearch },
-            { label: "Total engagements", value: totals.totalEngagements, icon: MessageCircle },
-            { label: "Total posts", value: totals.totalPosts, icon: Send },
-          ].map((metric) => (
-            <MicroAppStatCard key={metric.label} className="min-w-0 p-4">
-              <metric.icon className="size-4 text-primary" />
-              <p className="mt-4 text-2xl font-semibold tabular-nums">
-                {compactMetric(metric.value)}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">{metric.label}</p>
-            </MicroAppStatCard>
-          ))}
-        </div>
-      </MicroAppPanel>
-      <MicroAppPanel className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <p className={micro.eyebrowMuted}>Visitor page</p>
-          <h2 className="mt-1 font-ui-display text-xl">Choose what visitors see</h2>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
-            Followers stay current. Activity totals include posts published during the selected
-            period.
-          </p>
-        </div>
-        <select
-          aria-label="Visitor insights period"
-          value={displayPeriodDays}
-          disabled={savingDisplayPeriod}
-          onChange={(event) =>
-            onDisplayPeriodChange(Number(event.target.value) as SocialInsightsDisplayPeriodDays)
-          }
-          className={`${micro.input} w-full shrink-0 sm:w-44`}
-        >
-          {SOCIAL_INSIGHTS_DISPLAY_PERIODS.map((days) => (
-            <option key={days} value={days}>
-              {socialInsightsDisplayPeriodLabel(days)}
-            </option>
-          ))}
-        </select>
-      </MicroAppPanel>
-      <section>
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <p className={micro.eyebrowMuted}>Connected accounts</p>
-            <h2 className="mt-1 font-ui-display text-2xl">Choose an audience</h2>
-          </div>
-          <div className="flex items-center gap-3">
-            <InsightsFreshness accounts={all ? accounts : [selected]} />
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="min-w-40 flex-1 text-[11px] font-medium text-muted-foreground sm:flex-none">
+              Reporting period
+              <select
+                className={`${micro.input} mt-1 !bg-white sm:!w-44`}
+                aria-label="Insights reporting period"
+                value={range}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setRange(value === "all" ? value : (Number(value) as SocialInsightsRange));
+                }}
+              >
+                {SOCIAL_INSIGHTS_RANGES.map((days) => (
+                  <option key={days} value={days}>
+                    {days === "all"
+                      ? "All imported history"
+                      : days === 366
+                        ? "Last year"
+                        : `Last ${days} days`}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               onClick={onRefresh}
               disabled={refreshing || accounts.some((account) => account.refreshing)}
               aria-label="Refresh insights"
-              className={`${micro.btnSoft} inline-flex items-center gap-2`}
+              className={`${micro.btnOutline} h-[42px]`}
             >
-              <RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
-              <span className="hidden sm:inline">Refresh</span>
+              <RefreshCw
+                className={`size-4 ${refreshing || accounts.some((account) => account.refreshing) ? "animate-spin" : ""}`}
+              />
+              <span>Refresh</span>
             </button>
           </div>
         </div>
         <MicroAppTabs
           ariaLabel="Social media view"
-          className="mb-3"
           value={all ? "all" : selected.connectionId}
           onChange={onSelect}
           tabs={[
@@ -430,107 +389,104 @@ export function InsightsDashboard({
             })),
           ]}
         />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {accounts.map((account) => (
-            <AccountSelector
-              key={account.connectionId}
-              account={account}
-              active={!all && account.connectionId === selected.connectionId}
-              onClick={() => onSelect(account.connectionId)}
-            />
-          ))}
-          <Link
-            to="/settings"
-            search={{ section: "integrations", integration: "social" }}
-            className="flex min-h-36 flex-col justify-between rounded-xl border border-dashed border-border bg-white p-4 transition hover:border-primary/35 hover:shadow-sm"
-          >
-            <div>
-              <p className="text-sm font-semibold">Connect more accounts</p>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Compare every supported social platform here.
-              </p>
-            </div>
-            <span className="mt-4 flex items-center gap-1.5 text-xs font-semibold text-primary">
-              <Plus className="size-3.5" /> Go to integrations
-            </span>
-          </Link>
-        </div>
+        <InsightsFreshness accounts={scopedAccounts} refreshing={refreshing} />
       </section>
-
-      <MicroAppPanel className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-ui-display text-xl">Reporting period</h2>
-        <select
-          className={micro.input}
-          aria-label="Insights reporting period"
-          value={range}
-          onChange={(event) => {
-            const value = event.target.value;
-            setRange(value === "all" ? value : (Number(value) as SocialInsightsRange));
-          }}
-        >
-          {SOCIAL_INSIGHTS_RANGES.map((days) => (
-            <option key={days} value={days}>
-              {days === "all" ? "All time" : days === 366 ? "1 year" : `${days} days`}
-            </option>
-          ))}
-        </select>
-      </MicroAppPanel>
-      {(all || selected.provider !== "linkedin") && <PeriodActivity {...periodActivity} />}
-      {(all ? accounts.some((account) => account.archivePending) : selected.archivePending) && (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-          <RefreshCw className="size-3.5" /> Older posts are imported in batches with each refresh.
-        </p>
-      )}
+      {scopedAccounts
+        .filter((account) => account.status === "error" && account.note)
+        .map((account) => (
+          <p
+            key={account.connectionId}
+            className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+            role="alert"
+          >
+            @{account.handle}: {account.note}
+          </p>
+        ))}
       {!all && selected.provider === "linkedin" ? (
         <LinkedInAnalyticsComingSoon account={selected} />
-      ) : all ? (
+      ) : (
         <>
-          <ActivityHeatmap content={content} />
-          <div className="grid gap-4 lg:grid-cols-2">
-            {accounts.map((account) => (
-              <AccountOverview key={account.connectionId} account={account} />
-            ))}
-          </div>
+          {initialImport && periodContent.length === 0 && (
+            <HistoricalImporting
+              account={scopedAccounts.find((account) => account.initialImportActive)!}
+            />
+          )}
+          <ContentPerformanceOverview
+            accounts={scopedAccounts}
+            content={content}
+            range={range}
+            now={now}
+          />
+          <SocialContentSignals content={periodContent} accounts={scopedAccounts} now={now} />
+          <SocialPostingDays content={periodContent} accounts={scopedAccounts} now={now} />
+          <SocialPublishingRhythm
+            content={content.filter((post) =>
+              scopedAccounts.some((account) => account.connectionId === post.connectionId),
+            )}
+            now={now}
+          />
+          <ProfileActivityCharts
+            accounts={scopedAccounts}
+            history={history}
+            content={periodContent}
+            range={range}
+            now={now}
+          />
+          {!all && selected.provider === "instagram" && (
+            <InstagramProfileBreakdowns cached={selected.periodMetrics?.breakdowns} range={range} />
+          )}
+          {scopedAccounts.some((account) => account.provider === "instagram") && (
+            <InstagramVideoPerformance content={periodContent} />
+          )}
           <ContentPerformancePanel content={periodContent} provider={selected.provider} />
+          {scopedAccounts.some((account) => account.archivePending) && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+              <RefreshCw className="size-3.5" />
+              Older posts are imported in batches with each refresh.
+            </p>
+          )}
           <BestContentPanel
-            key={`all:${range}`}
+            key={`${all ? "all" : selected.connectionId}:${range}`}
             content={periodContent}
             provider={selected.provider}
             onSaveResearch={onSaveResearch}
             savingResearch={savingResearch}
           />
-        </>
-      ) : (
-        <>
-          <AccountOverview account={selected} />
-
-          {selected.initialImportActive && <HistoricalImporting account={selected} />}
-          {(!selected.initialImportActive || selectedContent.length > 0) && (
-            <ActivityHeatmap account={selected} content={selectedContent} />
-          )}
-          {(!selected.initialImportActive || selectedHistory.length > 0) && (
-            <GrowthPanel
-              account={selected}
-              history={history}
-              content={selectedContent}
-              range={range === "all" ? 366 : range}
-            />
-          )}
-          <MilestonesPanel account={selected} content={selectedContent} />
-          {(!selected.initialImportActive || selectedContent.length > 0) && (
-            <>
-              <ContentPerformancePanel content={periodContent} provider={selected.provider} />
-              <BestContentPanel
-                key={`${selected.connectionId}:${range}`}
-                content={periodContent}
-                provider={selected.provider}
-                onSaveResearch={onSaveResearch}
-                savingResearch={savingResearch}
-              />
-            </>
-          )}
+          <details className="rounded-2xl border border-black/[0.07] bg-white p-4">
+            <summary className="cursor-pointer text-sm font-semibold">Publishing calendar</summary>
+            <div className="mt-4">
+              <ActivityHeatmap content={periodContent} range={range} />
+            </div>
+          </details>
         </>
       )}
+      <details className="rounded-2xl border border-black/[0.07] bg-white p-5">
+        <summary className="cursor-pointer text-sm font-semibold">Public profile settings</summary>
+        <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="max-w-lg text-xs leading-5 text-muted-foreground">
+            Choose the period shown to visitors on your public page. This setting does not change
+            the private report above.
+          </p>
+          <label className="text-xs font-medium text-muted-foreground">
+            Public page period
+            <select
+              aria-label="Public page insights period"
+              value={displayPeriodDays}
+              disabled={savingDisplayPeriod}
+              onChange={(event) =>
+                onDisplayPeriodChange(Number(event.target.value) as SocialInsightsDisplayPeriodDays)
+              }
+              className={`${micro.input} mt-1 sm:!w-44`}
+            >
+              {SOCIAL_INSIGHTS_DISPLAY_PERIODS.map((days) => (
+                <option key={days} value={days}>
+                  {socialInsightsDisplayPeriodLabel(days)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </details>
     </div>
   );
 }
@@ -550,310 +506,61 @@ function LinkedInAnalyticsComingSoon({ account }: { account: SocialAnalyticsAcco
   );
 }
 
-function InsightsFreshness({ accounts }: { accounts: SocialAnalyticsAccount[] }) {
+function InsightsFreshness({
+  accounts,
+  refreshing = false,
+}: {
+  accounts: SocialAnalyticsAccount[];
+  refreshing?: boolean;
+}) {
   const allAccounts = accounts.length > 1;
+  const inProgress = refreshing || accounts.some((account) => account.refreshing);
+  const paused = accounts.some((account) => account.refreshPaused);
+  const failed = accounts.some((account) => !account.refreshPaused && account.status === "error");
   const lastUpdated = accounts
     .map((account) => account.lastUpdatedAt || account.fetchedAt)
-    .filter((value) => Number.isFinite(Date.parse(value)))
+    .filter((value) => Number.isFinite(Date.parse(value)) && Date.parse(value) > 0)
     .sort((left, right) => Date.parse(left) - Date.parse(right))[0];
   const overdue = accounts.some((account) => {
+    if (account.refreshing || account.refreshPaused) return false;
     const updated = Date.parse(account.lastUpdatedAt || account.fetchedAt);
-    return (
-      account.status === "error" ||
-      (!account.refreshing && Number.isFinite(updated) && Date.now() - updated > 24 * 60 * 60_000)
-    );
+    const due = Date.parse(account.nextRefreshAt || "");
+    // Daily refreshes run on the five-minute maintenance tick. Respect the
+    // actual schedule (including local timezone/DST), with one tick of grace.
+    return Number.isFinite(due)
+      ? Date.now() > due + 5 * 60_000
+      : Number.isFinite(updated) && Date.now() - updated > 24 * 60 * 60_000;
   });
   const nextRefresh = accounts
+    .filter((account) => !account.refreshPaused && !account.refreshing)
     .flatMap((account) => (account.nextRefreshAt ? [account.nextRefreshAt] : []))
     .filter((value) => Number.isFinite(Date.parse(value)))
     .sort((left, right) => Date.parse(left) - Date.parse(right))[0];
   return (
-    <div className="text-right text-xs text-muted-foreground">
-      <p className={`font-semibold ${overdue ? "text-rose-700" : "text-foreground"}`}>
-        {overdue ? "Refresh overdue" : "Updated every 24 hours"}
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+      <p
+        role="status"
+        className={`font-semibold ${!inProgress && (failed || overdue) ? "text-rose-700" : "text-foreground"}`}
+      >
+        {inProgress
+          ? "Refreshing insights…"
+          : failed
+            ? "Refresh failed"
+            : overdue
+              ? "Refresh overdue"
+              : paused
+                ? "X refresh paused"
+                : "Updated every 24 hours"}
       </p>
       {lastUpdated && (
         <p className="mt-0.5">
           {allAccounts ? "Oldest update" : "Last updated"} {formatDateTime(lastUpdated)}
         </p>
       )}
-      {nextRefresh && <p className="mt-0.5">Next refresh {formatDateTime(nextRefresh)}</p>}
+      {!inProgress && nextRefresh && (
+        <p className="mt-0.5">Next refresh {formatDateTime(nextRefresh)}</p>
+      )}
     </div>
-  );
-}
-
-function AccountSelector({
-  account,
-  active,
-  onClick,
-}: {
-  account: SocialAnalyticsAccount;
-  active: boolean;
-  onClick: () => void;
-}) {
-  const Icon = PROVIDER_ICONS[account.provider];
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`min-h-36 rounded-xl border bg-white p-4 text-left transition ${
-        active
-          ? "border-[#17213a] shadow-[0_4px_0_rgba(23,33,58,0.12),0_14px_35px_-25px_rgba(23,33,58,0.55)]"
-          : "border-border hover:border-[#17213a]/30 hover:shadow-sm"
-      }`}
-    >
-      <div className="flex items-center gap-3">
-        <span
-          className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-[#f2f5fb]"
-          style={{ color: SOCIAL_PROVIDER_DEFINITIONS[account.provider].color }}
-        >
-          <Icon className="size-5" />
-        </span>
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-semibold">
-            {SOCIAL_PROVIDER_DEFINITIONS[account.provider].name}
-          </span>
-          <span className="block truncate text-xs text-muted-foreground">@{account.handle}</span>
-        </span>
-      </div>
-      {account.provider === "linkedin" ? (
-        <p className="mt-5 text-sm font-semibold text-[#0a66c2]">Analytics coming soon</p>
-      ) : (
-        <>
-          <p className="mt-5 text-2xl font-semibold tabular-nums">
-            {compactMetric(account.followers)}
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">followers</p>
-        </>
-      )}
-      {account.initialImportActive && (
-        <span className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
-          <LoaderCircle className="size-3.5 animate-spin" /> Importing history
-        </span>
-      )}
-    </button>
-  );
-}
-
-function AccountOverview({ account }: { account: SocialAnalyticsAccount }) {
-  const metrics = [
-    { label: "Followers", value: account.followers, icon: UsersRound },
-    {
-      label: ["instagram", "facebook", "threads", "youtube", "tiktok"].includes(account.provider)
-        ? "Views"
-        : "Impressions",
-      value: account.views,
-      icon: Eye,
-    },
-    { label: "Reach", value: account.reach, icon: UserRoundSearch },
-    { label: "Engagements", value: account.engagements, icon: MessageCircle },
-    { label: "Posts", value: account.posts, icon: Send },
-  ].filter((metric) => metric.value !== null);
-  return (
-    <MicroAppPanel>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className={micro.eyebrowMuted}>
-            {SOCIAL_PROVIDER_DEFINITIONS[account.provider].name} account overview
-          </p>
-          <h2 className="mt-1 font-ui-display text-2xl">{account.displayName}</h2>
-        </div>
-        <p className="text-xs text-muted-foreground">Updated {formatDateTime(account.fetchedAt)}</p>
-      </div>
-      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5">
-        {metrics.map((metric) => (
-          <div key={metric.label} className={`${micro.soft} p-4`}>
-            <metric.icon className="size-4 text-muted-foreground" />
-            <p className="mt-4 text-2xl font-semibold tabular-nums">
-              {compactMetric(metric.value)}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">{metric.label}</p>
-          </div>
-        ))}
-      </div>
-      {account.status === "error" && account.note && (
-        <p className="mt-4 rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-700" role="alert">
-          {account.note}
-        </p>
-      )}
-      {account.note && account.status !== "error" && (
-        <p className="mt-4 text-xs leading-5 text-muted-foreground">{account.note}</p>
-      )}
-    </MicroAppPanel>
-  );
-}
-
-function GrowthPanel({
-  account,
-  history,
-  content,
-  range,
-}: {
-  account: SocialAnalyticsAccount;
-  history: SocialAnalyticsHistoryPoint[];
-  content: SocialContentInsight[];
-  range: 7 | 30 | 90 | 366;
-}) {
-  const availableMetrics = useMemo(
-    () => socialGrowthMetricsFor(account.provider),
-    [account.provider],
-  );
-  const [metric, setMetric] = useState<SocialGrowthMetric>(availableMetrics[0]);
-  const [cumulative, setCumulative] = useState(false);
-  const followerStart = useMemo(
-    () => followerGrowthSeries(history, account.connectionId)[0]?.date || null,
-    [account.connectionId, history],
-  );
-  useEffect(() => {
-    setMetric(availableMetrics[0]);
-    setCumulative(false);
-  }, [account.connectionId, availableMetrics]);
-  const rawPoints = useMemo(() => {
-    if (metric === "followers") {
-      const cutoff = Date.now() - range * 24 * 60 * 60_000;
-      return followerGrowthSeries(history, account.connectionId).filter(
-        (point) => new Date(point.date).getTime() >= cutoff,
-      );
-    }
-    const series =
-      metric === "reach"
-        ? socialReachSeries(history, account.connectionId, content, range, new Date())
-        : metric === "views"
-          ? socialViewSeries(history, account.connectionId, content, range, new Date())
-          : metric === "engagements"
-            ? socialEngagementSeries(history, account.connectionId, content, range, new Date())
-            : socialImpressionSeries(history, account.connectionId, content, range, new Date());
-    return series.map((point) => ({
-      date: point.date,
-      value: point[metric],
-    }));
-  }, [account.connectionId, content, history, metric, range]);
-  const points = useMemo(() => {
-    if (!cumulative || metric === "followers") return rawPoints;
-    let total = 0;
-    return rawPoints.map((point) => ({ ...point, value: (total += point.value) }));
-  }, [cumulative, metric, rawPoints]);
-  const historyMetric = metric === "impressions" ? "views" : metric;
-  const hasMetricData =
-    history.some(
-      (point) => point.connectionId === account.connectionId && point[historyMetric] !== null,
-    ) ||
-    (metric !== "followers" && content.some((item) => item[metric] !== null));
-  const currentValue =
-    metric === "followers"
-      ? account.followers
-      : rawPoints.reduce((total, point) => total + point.value, 0);
-  const midpoint = Math.floor(rawPoints.length / 2);
-  const prior = rawPoints.slice(0, midpoint).reduce((total, point) => total + point.value, 0);
-  const recent = rawPoints.slice(midpoint).reduce((total, point) => total + point.value, 0);
-  const change = metric !== "followers" && prior ? ((recent - prior) / prior) * 100 : null;
-
-  return (
-    <MicroAppPanel>
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <TrendingUp className="size-4 text-primary" />
-            <h2 className="font-ui-display text-2xl">Growth</h2>
-          </div>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {compactMetric(currentValue)}{" "}
-            {GROWTH_METRICS.find((item) => item.id === metric)?.label.toLowerCase()}
-            {change !== null ? ` · ${change >= 0 ? "+" : ""}${change.toFixed(1)}%` : ""}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {GROWTH_METRICS.filter((item) => availableMetrics.includes(item.id)).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setMetric(item.id)}
-              className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
-                item.id === metric
-                  ? "border-primary/35 bg-primary/10 text-primary"
-                  : "border-border bg-white text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-          <label
-            title={metric === "followers" ? "Follower totals are already cumulative" : undefined}
-            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold ${
-              metric === "followers" || cumulative
-                ? "border-primary/35 bg-primary/10 text-primary"
-                : "border-border bg-white text-muted-foreground hover:text-foreground"
-            } ${metric === "followers" ? "cursor-default" : "cursor-pointer"}`}
-          >
-            <Switch
-              checked={metric === "followers" || cumulative}
-              disabled={metric === "followers"}
-              onCheckedChange={setCumulative}
-              aria-label="Show cumulative growth"
-            />
-            <span>Cumulative</span>
-          </label>
-        </div>
-      </div>
-
-      {points.length >= 2 && hasMetricData ? (
-        <div className="mt-6 h-72 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={points} margin={{ top: 8, right: 8, left: -14, bottom: 0 }}>
-              <defs>
-                <linearGradient id="social-growth-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#3478f6" stopOpacity={0.25} />
-                  <stop offset="100%" stopColor="#3478f6" stopOpacity={0.02} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid vertical={false} stroke="#e7eaf0" />
-              <XAxis
-                dataKey="date"
-                tickFormatter={shortDate}
-                axisLine={false}
-                tickLine={false}
-                minTickGap={40}
-              />
-              <YAxis tickFormatter={compactMetric} axisLine={false} tickLine={false} width={62} />
-              <Tooltip
-                labelFormatter={(value) => formatDateTime(String(value))}
-                formatter={(value) => [
-                  Number(value).toLocaleString(),
-                  metric === "followers" ? "Followers" : cumulative ? "Cumulative" : "Daily",
-                ]}
-              />
-              <Area
-                type="monotone"
-                dataKey="value"
-                stroke="#3478f6"
-                strokeWidth={2}
-                fill="url(#social-growth-fill)"
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      ) : (
-        <div className="mt-6 flex min-h-56 items-center justify-center rounded-xl border border-dashed border-border bg-[#fafbfe] px-5 text-center">
-          <div>
-            <TrendingUp className="mx-auto size-6 text-muted-foreground" />
-            <p className="mt-3 text-sm font-semibold">No historical {metric} yet</p>
-            <p className="mt-1 max-w-md text-xs leading-5 text-muted-foreground">
-              {socialProviderEmptyStateMessage(account.provider)}
-            </p>
-          </div>
-        </div>
-      )}
-      {metric === "followers" &&
-        ["instagram", "threads", "tiktok", "linkedin", "twitter", "reddit"].includes(
-          account.provider,
-        ) && (
-          <p className="mt-4 rounded-lg border border-[#3478f6]/20 bg-[#eef5ff] px-3 py-2 text-xs leading-5 text-[#285fbf]">
-            {socialProviderEmptyStateMessage(account.provider)}
-            {followerStart ? ` (${shortDate(followerStart)})` : ""}.
-          </p>
-        )}
-    </MicroAppPanel>
   );
 }
 
@@ -861,15 +568,29 @@ export function ActivityHeatmap({
   account,
   content,
   now = new Date(),
+  range = 366,
 }: {
+  range?: SocialInsightsRange;
   account?: SocialAnalyticsAccount;
   content: SocialContentInsight[];
   now?: Date;
 }) {
-  const days = dailySocialPerformance(content, 366, now);
+  const calendarDays =
+    range === "all"
+      ? Math.max(
+          1,
+          ...content.map((post) => {
+            const published = Date.parse(post.publishedAt);
+            return Number.isFinite(published)
+              ? Math.floor(now.getTime() / 86_400_000) - Math.floor(published / 86_400_000) + 1
+              : 1;
+          }),
+        )
+      : range;
+  const days = dailySocialPerformance(content, calendarDays, now);
   const total = days.reduce((sum, day) => sum + day.posts, 0);
   const max = Math.max(...days.map((day) => day.posts), 1);
-  const leading = new Date(days[0].date).getDay();
+  const leading = new Date(days[0].date).getUTCDay();
   const cells: Array<(typeof days)[number] | null> = [
     ...Array.from({ length: leading }, () => null),
     ...days,
@@ -886,12 +607,18 @@ export function ActivityHeatmap({
         <h2 className="font-ui-display text-4xl">
           {compactMetric(total)} {total === 1 ? "post" : "posts"}
         </h2>
-        <span className="pb-1 text-sm text-muted-foreground">past year</span>
+        <span className="pb-1 text-sm text-muted-foreground">
+          {range === "all"
+            ? "all imported history"
+            : range === 366
+              ? "past year"
+              : `past ${range} days`}
+        </span>
       </div>
       {total > 0 ? (
         <div className="mt-6 overflow-x-auto pb-2">
           <HoverTooltipProvider delayDuration={80}>
-            <div className="grid min-w-[780px] grid-flow-col grid-rows-7 gap-1.5">
+            <div className="grid w-max grid-flow-col grid-rows-7 gap-1.5">
               {cells.map((day, index) => {
                 if (!day) return <span key={`empty-${index}`} className="size-3.5" />;
                 const level = day.posts ? Math.max(1, Math.ceil((day.posts / max) * 4)) : 0;
@@ -976,47 +703,9 @@ export function ActivityHeatmap({
         <ProviderDataEmpty provider={account.provider} />
       ) : (
         <p className="mt-5 text-sm text-muted-foreground">
-          No imported posts in the past year. Refresh to import available content.
+          No imported posts in this period. Refresh to import available content.
         </p>
       )}
-    </MicroAppPanel>
-  );
-}
-
-function MilestonesPanel({
-  account,
-  content,
-}: {
-  account: SocialAnalyticsAccount;
-  content: SocialContentInsight[];
-}) {
-  const milestones = socialMilestones(account, content);
-  return (
-    <MicroAppPanel className="!border-[#3478f6]/30 !bg-[#eef5ff]">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="font-ui-display text-2xl">Milestones</h2>
-        <Award className="size-5 text-primary" />
-      </div>
-      <div className="mt-5 flex gap-3 overflow-x-auto pb-2">
-        {milestones.map((milestone) => (
-          <div
-            key={milestone.label}
-            className={`flex min-h-36 min-w-36 flex-col items-center justify-center rounded-xl border p-4 text-center ${
-              milestone.reached
-                ? "border-[#3478f6]/35 bg-white/80"
-                : "border-[#3478f6]/20 bg-white/55 opacity-60"
-            }`}
-          >
-            <Trophy
-              className={`size-7 ${milestone.reached ? "text-[#3478f6]" : "text-muted-foreground"}`}
-            />
-            <p className="mt-4 text-sm font-semibold">{milestone.label}</p>
-            <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-              {milestone.reached ? "Reached" : "Next up"}
-            </p>
-          </div>
-        ))}
-      </div>
     </MicroAppPanel>
   );
 }
@@ -1028,69 +717,66 @@ function ContentPerformancePanel({
   content: SocialContentInsight[];
   provider: SocialProvider;
 }) {
-  const performance = socialContentTypePerformance(content);
-  const exposureMetric = socialContentExposureMetric(content);
-  const exposureLabel =
-    exposureMetric === "views"
-      ? "views"
-      : exposureMetric === "impressions"
+  const performance = contentFormatReport(content);
+  const usesViews = content.some((post) => post.views != null);
+  const usesImpressions = content.some((post) => post.views == null && post.impressions != null);
+  const label =
+    usesViews && usesImpressions
+      ? "views / impressions"
+      : usesImpressions
         ? "impressions"
-        : "engagements";
-  const exposure = (item: (typeof performance)[number]) =>
-    exposureMetric === "views"
-      ? item.averageViews
-      : exposureMetric === "impressions"
-        ? item.averageImpressions
-        : item.averageEngagements;
-  const max = Math.max(...performance.map(exposure), 1);
+        : "views";
+  const names: Record<string, string> = {
+    video: "Videos",
+    image: "Images",
+    carousel: "Carousels",
+    text: "Text posts",
+    link: "Links",
+  };
   return (
-    <MicroAppPanel>
-      <p className={micro.eyebrowMuted}>Content type performance</p>
-      <h2 className="mt-2 font-ui-display text-2xl">What performs best</h2>
+    <section className="space-y-4">
+      <h2 className="font-ui-display text-2xl">What performs best</h2>
       {performance.length ? (
-        <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.5fr)_minmax(240px,1fr)]">
-          <div className="space-y-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Average {exposureLabel}
-            </p>
-            {performance.map((item) => (
-              <div key={item.type}>
-                <div className="flex items-center justify-between text-sm">
-                  <span className="font-semibold capitalize">
-                    {item.type}{" "}
-                    <span className="font-normal text-muted-foreground">· {item.posts} posts</span>
-                  </span>
-                  <span className="tabular-nums">{compactMetric(exposure(item))}</span>
-                </div>
-                <div className="mt-2 h-2 overflow-hidden rounded-lg bg-[#eef0f5]">
-                  <div
-                    className="h-full rounded-lg bg-[#3478f6]"
-                    style={{ width: `${(exposure(item) / max) * 100}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Engagement rate
-            </p>
-            <div className="mt-4 space-y-3">
-              {performance.map((item) => (
-                <div key={item.type} className="flex items-center justify-between text-sm">
-                  <span className="capitalize text-muted-foreground">{item.type}</span>
-                  <span className="font-semibold tabular-nums">
-                    {item.engagementRate === null ? "N/A" : `${item.engagementRate.toFixed(1)}%`}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <InsightChartCard
+            title={`Average ${label} by format`}
+            description="Compare formats using posts with reported metrics."
+          >
+            <InsightBars
+              label="Average performance by content type"
+              rows={performance.flatMap((item) =>
+                item.averageExposure == null
+                  ? []
+                  : [
+                      {
+                        label: `${names[item.type] || item.type} · ${item.reported} posts reported`,
+                        value: item.averageExposure,
+                      },
+                    ],
+              )}
+            />
+          </InsightChartCard>
+          <InsightChartCard
+            title="Engagement rate by format"
+            description={`Engagements ÷ ${label}, using posts that report both.`}
+          >
+            <InsightBars
+              label="Engagement rate by content type"
+              format={(value) => `${value.toFixed(1)}%`}
+              rows={performance.flatMap((item) =>
+                item.engagementRate == null
+                  ? []
+                  : [{ label: names[item.type] || item.type, value: item.engagementRate }],
+              )}
+            />
+          </InsightChartCard>
         </div>
       ) : (
-        <ProviderDataEmpty provider={provider} />
+        <MicroAppPanel>
+          <ProviderDataEmpty provider={provider} period />
+        </MicroAppPanel>
       )}
-    </MicroAppPanel>
+    </section>
   );
 }
 
@@ -1132,46 +818,6 @@ function MetricTiles({
   );
 }
 
-function PeriodActivity({
-  accountMetrics,
-  postMetrics,
-  followerChange,
-  partialFollowerHistory,
-}: ReturnType<typeof socialAccountActivity>) {
-  return (
-    <MicroAppPanel className="space-y-4">
-      <div>
-        <h2 className="font-ui-display text-2xl">Account activity</h2>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Reported activity through the latest available day.
-        </p>
-      </div>
-      <div className="rounded-lg border border-border bg-muted/30 p-3">
-        <p className="text-xs text-muted-foreground">Net follower change</p>
-        <p className="mt-1 text-lg font-semibold tabular-nums">
-          {followerChange === null
-            ? "Awaiting follower history"
-            : `${followerChange > 0 ? "+" : ""}${compactMetric(followerChange)}`}
-        </p>
-        {partialFollowerHistory && followerChange !== null && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            Based on the follower history available for this period.
-          </p>
-        )}
-      </div>
-      <MetricTiles metrics={accountMetrics} />
-      {Object.keys(postMetrics).length > 0 && (
-        <details className="space-y-3">
-          <summary className="cursor-pointer text-sm font-semibold">
-            Lifetime totals for posts published in this period
-          </summary>
-          <MetricTiles metrics={postMetrics} />
-        </details>
-      )}
-    </MicroAppPanel>
-  );
-}
-
 function InsightThumbnail({ item, cover }: { item: SocialContentInsight; cover?: string }) {
   const [failed, setFailed] = useState<string[]>([]);
   const primary = safeMediaUrl(cover || item.thumbnailUrl);
@@ -1197,7 +843,7 @@ function InsightThumbnail({ item, cover }: { item: SocialContentInsight; cover?:
       src={src}
       alt={`${item.contentType} post thumbnail`}
       loading="lazy"
-      className="mt-3 aspect-video w-full rounded-lg bg-muted object-cover"
+      className="mt-3 block h-auto w-full rounded-lg bg-muted object-contain"
       onError={() => setFailed((current) => [...current, src])}
     />
   );
@@ -1327,12 +973,33 @@ function PostInsightsDialog({
             {item.caption && (
               <p className="whitespace-pre-line break-words text-sm">{item.caption}</p>
             )}
+            {Object.keys(metrics).length > 0 && <PostMetricCharts metrics={metrics} />}
             {Object.keys(metrics).length ? (
               <MetricTiles metrics={metrics} provider={item.provider} />
             ) : (
               <p className="text-sm text-muted-foreground">
                 This platform has yet to report metrics for this post.
               </p>
+            )}
+            {item.provider === "instagram" && item.contentType === "video" && (
+              <div className="space-y-2 text-xs text-muted-foreground">
+                {(["skipRate", "averageWatchSeconds", "watchSeconds"] as const)
+                  .filter((key) => metrics[key] === undefined)
+                  .map((key) => (
+                    <p key={key}>
+                      {SOCIAL_DETAIL_METRICS[key]}: not available from Meta for this video.
+                    </p>
+                  ))}
+                <p>
+                  Retention curve: not available through the Instagram API. Skip rate measures skips
+                  within the first 3 seconds. Watch time includes replays. Reach and skip rate are
+                  estimates.
+                </p>
+                <p>
+                  Instagram, Facebook, and combined view counts overlap and should not be added
+                  together. Meta metrics can take up to 48 hours to update.
+                </p>
+              </div>
             )}
             <p className="text-xs text-muted-foreground">
               Last refreshed {formatDateTime(item.fetchedAt)}. Available metrics vary by platform
@@ -1390,6 +1057,8 @@ function BestContentPanel({
           "quotes",
           "follows",
           "watchSeconds",
+          "averageWatchSeconds",
+          "skipRate",
         ] as BestContentMetric[]
       ).filter(
         (option, index, all) =>
@@ -1465,6 +1134,7 @@ function BestContentPanel({
               {options.map((option) => (
                 <option key={option} value={option}>
                   {SOCIAL_DETAIL_METRICS[option]}
+                  {option === "skipRate" ? " (lowest first)" : ""}
                 </option>
               ))}
             </select>
@@ -1501,6 +1171,28 @@ function BestContentPanel({
                     <p className="mt-3 line-clamp-2 break-words text-sm font-medium">
                       {post.caption || `${platform} ${post.contentType}`}
                     </p>
+                    {post.provider === "instagram" && post.contentType === "video" && (
+                      <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+                        {(["skipRate", "averageWatchSeconds", "watchSeconds"] as const).map(
+                          (key) => (
+                            <div key={key}>
+                              <dt className="text-muted-foreground">
+                                {key === "skipRate"
+                                  ? "Skip rate"
+                                  : key === "averageWatchSeconds"
+                                    ? "Avg. watch"
+                                    : "Total watch"}
+                              </dt>
+                              <dd className="mt-1 font-semibold tabular-nums">
+                                {post.detailMetrics?.[key] === undefined
+                                  ? "Not available"
+                                  : formatDetailMetric(key, post.detailMetrics[key])}
+                              </dd>
+                            </div>
+                          ),
+                        )}
+                      </dl>
+                    )}
                     <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
                       <span>
                         {matched === undefined ? "N/A" : formatDetailMetric(metric, matched)}{" "}

@@ -568,6 +568,27 @@ export async function saveSocialPostForUser(
   if (checkedConnections.some((connection: any) => !isPublicSocialProvider(connection.provider))) {
     throw new Error("One or more selected accounts are no longer supported.");
   }
+  if (
+    !data.asDraft &&
+    ((data.providerSettings.youtube?.playlistIds as unknown[])?.length ||
+      (data.providerSettings.youtube?.captions as unknown[])?.length)
+  ) {
+    for (const connection of connections.filter(
+      (c: { provider: string }) => c.provider === "youtube",
+    )) {
+      if (
+        !connection.scopes?.some((scope: string) =>
+          [
+            "https://www.googleapis.com/auth/youtube",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
+          ].includes(scope),
+        )
+      )
+        throw new Error(
+          "Reconnect YouTube and approve video management access before adding playlists or captions.",
+        );
+    }
+  }
   if (!data.asDraft) await validateScheduledPostAutoDms(userId, data.providerSettings, connections);
   if (!data.asDraft && data.providerSettings.instagram?.scheduledAutoDm != null) {
     scheduledInstagramAutoDmSchema.parse(data.providerSettings.instagram.scheduledAutoDm);

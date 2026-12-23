@@ -20,6 +20,8 @@ const account = {
   status: "active",
   canPublish: true,
 } as SchedulerConnection;
+const scheduledAt = new Date(Date.now() + 86_400_000);
+scheduledAt.setUTCHours(12, 0, 0, 0);
 const action = {
   id,
   tool: "create_social_post",
@@ -29,7 +31,7 @@ const action = {
     connectionIds: [id],
     mode: "schedule",
     timezone: "UTC",
-    scheduledAt: "2026-12-20T12:00:00Z",
+    scheduledAt: scheduledAt.toISOString(),
     media: [],
     providerSettings: { linkedin: { bodyOverride: "LinkedIn-specific caption" } },
   },
@@ -96,7 +98,7 @@ it("shows saved captions after a reload and submits the current revision", async
     data: {
       id,
       revision,
-      edit: { connectionId: id, body: "Edited once more", scheduledAt: "2026-12-20T12:00:00.000Z" },
+      edit: { connectionId: id, body: "Edited once more", scheduledAt: scheduledAt.toISOString() },
     },
   });
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();

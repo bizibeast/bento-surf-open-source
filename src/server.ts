@@ -1,3 +1,8 @@
+import { handleAutoDmLinkRequest, autoDmLinkOrigin } from "./lib/auto-dm-links.server";
+import {
+  enqueueDeferredInstagramDms,
+  cleanupInstagramDmLinks,
+} from "./lib/instagram-dm-deferred.server";
 import { handlePublicPostStatsRequest } from "./lib/public-post-stats.server";
 import { PUBLIC_POST_STATS_PATH } from "./lib/public-post-stats";
 import { deferAutoDmDelivery } from "./lib/auto-dm-delay.server";
@@ -207,6 +212,7 @@ let serverEntryPromise: Promise<ServerEntry> | undefined;
 
 const RUNTIME_STRING_BINDING_PREFIXES = [
   "APIMART_",
+  "KIE_",
   "PEXELS_",
   "PIXABAY_",
   "SUPABASE_",
@@ -239,6 +245,7 @@ const RUNTIME_STRING_BINDING_PREFIXES = [
   "TIKTOK_",
   "LINKEDIN_",
   "X_",
+  "TWITTERAPI_IO_",
   "TELEGRAM_",
   "CONTENT_",
   "NOTION_",
@@ -390,7 +397,8 @@ export function withDeploymentHeaders(response: Response, env: unknown, request?
     headers.set(name, value);
   }
   headers.set("x-content-type-options", "nosniff");
-  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  if (headers.get("referrer-policy") !== "no-referrer")
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
   headers.set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=()");
   headers.set("cross-origin-opener-policy", "same-origin-allow-popups");
 
@@ -401,7 +409,7 @@ export function withDeploymentHeaders(response: Response, env: unknown, request?
     "style-src 'self' 'unsafe-inline' https:",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data: https:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.google-analytics.com https://region1.google-analytics.com https://www.googletagmanager.com https://us.i.posthog.com https://cloudflareinsights.com https://*.featurebase.app wss://ws.featurebase.app https://api.razorpay.com https://maps.googleapis.com https://maps.gstatic.com",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.google-analytics.com https://region1.google-analytics.com https://www.googletagmanager.com https://us.i.posthog.com https://cloudflareinsights.com https://*.featurebase.app wss://ws.featurebase.app https://api.razorpay.com https://maps.googleapis.com https://maps.gstatic.com https://graph.facebook.com",
     "media-src 'self' blob: https:",
     "frame-src 'self' https:",
     "worker-src 'self' blob:",
@@ -920,6 +928,11 @@ export default {
     const env = hydrateRuntimeEnv(request.runtime?.cloudflare?.env ?? globalThis.__env__);
     const ctx = request.runtime?.cloudflare?.context;
 
+    // Guide redirect links are served on the instance's own public origin at /r.
+    const guideLinkUrl = new URL(request.url);
+    if (guideLinkUrl.pathname === "/r" && guideLinkUrl.origin === autoDmLinkOrigin()) {
+      return withDeploymentHeaders(await handleAutoDmLinkRequest(request), env, request);
+    }
     const leakedTemplate = leakedRouteTemplateResponse(request);
     if (leakedTemplate) return withDeploymentHeaders(leakedTemplate, env, request);
 
@@ -1345,6 +1358,7 @@ export default {
       (message): message is Message<InstagramDmQueueMessage> =>
         "kind" in message.body &&
         (message.body.kind === "instagram_dm_event" ||
+          message.body.kind === "instagram_dm_deferred" ||
           message.body.kind === "instagram_comment_reconcile"),
     );
     const twitterDmMessages = batch.messages.filter(
@@ -1606,13 +1620,35 @@ export default {
         }
       }
     })();
+    // Start analytics independently of email, publishing, and other maintenance.
+    // Due jobs and stale-job recovery must also survive each other's failures.
+    const socialInsightsTask = (async () => {
+      if (
+        controller.cron === "0 9 * * *" ||
+        new Date(controller.scheduledTime).getUTCMinutes() % 5 !== 0
+      )
+        return;
+      const results = await Promise.allSettled([
+        enqueueDueSocialInsightsRefreshes(env.SOCIAL_INSIGHTS_QUEUE),
+        requeueStaleSocialInsightsBackfills(env.SOCIAL_INSIGHTS_QUEUE),
+      ]);
+      for (const [index, result] of results.entries()) {
+        const task = index === 0 ? "daily refresh" : "stale import recovery";
+        if (result.status === "rejected") {
+          console.error(`[social-insights] ${task} failed`, result.reason);
+        } else if (result.value.queued > 0) {
+          console.log(`[social-insights] ${task} queued`, result.value);
+        }
+      }
+    })();
     try {
       if (controller.cron === "0 9 * * *") {
         const { supabaseAdmin } = await import("./integrations/supabase/client.server");
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cleanup RPC precedes generated database types.
-        const { error: cleanupError } = await (supabaseAdmin as any).rpc(
-          "cleanup_provider_cost_data",
-        );
+        const { error: cleanupError } = await (
+          supabaseAdmin as unknown as {
+            rpc(name: "cleanup_provider_cost_data"): PromiseLike<{ error: unknown }>;
+          }
+        ).rpc("cleanup_provider_cost_data");
         if (cleanupError) console.warn("Provider cost cache cleanup deferred");
         await enqueueLifecycleEmails();
         await reconcileReferralLedger();
@@ -1624,6 +1660,12 @@ export default {
         controller.cron === "* * * * *" ||
         getDeploymentEnvironment(env as unknown as Record<string, unknown>) === "staging"
       ) {
+        try {
+          await enqueueDeferredInstagramDms(env.INSTAGRAM_DM_QUEUE);
+          await cleanupInstagramDmLinks();
+        } catch (error) {
+          console.error("[instagram-auto-dm] deferred delivery scheduling failed", error);
+        }
         const audienceCampaignResult = await enqueueDueAudienceCampaigns(env.EMAIL_QUEUE);
         if (env.EMAIL_QUEUE && (await hasDeliverableEmailOutbox())) {
           await env.EMAIL_QUEUE.send({ kind: "email_outbox_kick" });
@@ -1687,10 +1729,6 @@ export default {
         console.error("[trial-reminder] scheduling failed", error);
         await captureServerException(error, "trial-reminder-scheduled", { surface: "billing" });
       }
-      const socialInsightsDue = await enqueueDueSocialInsightsRefreshes(env.SOCIAL_INSIGHTS_QUEUE);
-      const socialInsightsRecovery = await requeueStaleSocialInsightsBackfills(
-        env.SOCIAL_INSIGHTS_QUEUE,
-      );
       const referralResult = await enqueueDueReferralReach(env.REFERRAL_QUEUE);
       const instagramReconciliation = await enqueueInstagramCommentReconciliations(
         env.INSTAGRAM_DM_QUEUE,
@@ -1773,10 +1811,6 @@ export default {
       if (priorityDmNotificationResult.repaired > 0 || priorityDmNotificationResult.failed > 0) {
         console.log("[email] repaired Priority DM notifications", priorityDmNotificationResult);
       }
-      if (socialInsightsDue.queued > 0)
-        console.log("[social-insights] daily refreshes queued", socialInsightsDue);
-      if (socialInsightsRecovery.queued > 0)
-        console.log("[social-insights] stale imports requeued", socialInsightsRecovery);
       if (contentIndexResult?.claimed) console.log("[content-index] processed", contentIndexResult);
       if (contentRoutineResult?.claimed)
         console.log("[content-routines] processed", contentRoutineResult);
@@ -1798,7 +1832,7 @@ export default {
       });
       throw error;
     } finally {
-      await connectionHealthTask;
+      await Promise.all([connectionHealthTask, socialInsightsTask]);
     }
   },
 };

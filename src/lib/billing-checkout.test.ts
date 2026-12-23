@@ -152,47 +152,20 @@ describe("checkout after preparation", () => {
       "https://checkout.dodopayments.com/one",
     );
   });
-  it("starts a managed trial against a verified $99 monthly product only when enabled", async () => {
-    vi.stubEnv("DODO_FULLY_MANAGED_99_MONTHLY_PRODUCT_ID", "fully-managed-99");
-    vi.stubEnv("BENTO_FULLY_MANAGED_CHECKOUT_ENABLED", "false");
-    const managed = { ...input, plan: "creator_plus" } as const;
-    await expect(createCheckout({ data: managed })).rejects.toThrow("currently unavailable");
-    expect(mocks.product).not.toHaveBeenCalled();
-    expect(mocks.create).not.toHaveBeenCalled();
-
-    vi.stubEnv("BENTO_FULLY_MANAGED_CHECKOUT_ENABLED", "true");
-    mocks.product.mockResolvedValueOnce({
-      product_id: "fully-managed-99",
-      is_recurring: true,
-      price: {
-        type: "recurring_price",
-        currency: "USD",
-        price: 9900,
-        payment_frequency_count: 1,
-        payment_frequency_interval: "Month",
-        subscription_period_count: 20,
-        subscription_period_interval: "Year",
-        discount_bps: 0,
-        trial_period_days: 0,
-      },
-    });
-    await createCheckout({ data: managed });
-    expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        product_cart: [{ product_id: "fully-managed-99", quantity: 1 }],
-        metadata: expect.objectContaining({
-          billing_catalog: "2026-11-managed",
-          period: "monthly",
-        }),
-        subscription_data: { trial_period_days: 3 },
-      }),
-    );
-
-    await expect(createCheckout({ data: { ...managed, period: "yearly" } })).rejects.toThrow(
-      "available with monthly billing",
-    );
-    expect(mocks.create).toHaveBeenCalledTimes(1);
-  });
+  it.each(["false", "true"])(
+    "retires managed checkout regardless of stale launch flag %s",
+    async (flag) => {
+      vi.stubEnv("DODO_FULLY_MANAGED_99_MONTHLY_PRODUCT_ID", "fully-managed-99");
+      vi.stubEnv("BENTO_FULLY_MANAGED_CHECKOUT_ENABLED", flag);
+      for (const period of ["monthly", "yearly"] as const) {
+        await expect(
+          createCheckout({ data: { ...input, plan: "creator_plus", period } }),
+        ).rejects.toThrow("Creator+ is retired");
+      }
+      expect(mocks.product).not.toHaveBeenCalled();
+      expect(mocks.create).not.toHaveBeenCalled();
+    },
+  );
   it("uses the current yearly product and records the yearly period", async () => {
     mocks.product.mockResolvedValueOnce({
       product_id: "creator-390",
@@ -250,7 +223,7 @@ describe("checkout after preparation", () => {
     });
     expect(mocks.create).not.toHaveBeenCalled();
   });
-  it.each(["creator_plus", "creator", "store"] as const)(
+  it.each(["creator", "store"] as const)(
     "short-circuits %s when a Creator+ grant covers it",
     async (plan) => {
       mocks.grant.mockResolvedValueOnce({ data: { plan_id: "creator_plus" }, error: null });
@@ -263,41 +236,6 @@ describe("checkout after preparation", () => {
       expect(mocks.create).not.toHaveBeenCalled();
     },
   );
-  it.each([
-    { price: 9800 },
-    { currency: "EUR" },
-    { discount: 1 },
-    { discount_bps: 1 },
-    { subscription_period_count: 0 },
-    { subscription_period_count: 1.5 },
-    { subscription_period_interval: "Invalid" },
-  ])("rejects invalid managed pricing: %j", async (override) => {
-    vi.stubEnv("DODO_FULLY_MANAGED_99_MONTHLY_PRODUCT_ID", "fully-managed-99");
-    vi.stubEnv("BENTO_FULLY_MANAGED_CHECKOUT_ENABLED", "true");
-    mocks.eligibility.mockResolvedValueOnce({
-      trialEligible: false,
-      active: false,
-      profile: { billing_catalog: "2026-10", onboarded: true },
-    });
-    mocks.product.mockResolvedValueOnce({
-      product_id: "fully-managed-99",
-      is_recurring: true,
-      price: {
-        type: "recurring_price",
-        currency: "USD",
-        price: 9900,
-        payment_frequency_count: 1,
-        payment_frequency_interval: "Month",
-        subscription_period_count: 120,
-        subscription_period_interval: "Month",
-        ...override,
-      },
-    });
-    await expect(createCheckout({ data: { ...input, plan: "creator_plus" } })).rejects.toThrow(
-      "checkout could not be verified",
-    );
-    expect(mocks.create).not.toHaveBeenCalled();
-  });
   it("does not start a new subscription for an already active workspace", async () => {
     mocks.eligibility.mockResolvedValueOnce({ trialEligible: false, active: true });
     await expect(createCheckout({ data: input })).rejects.toThrow("existing subscription");

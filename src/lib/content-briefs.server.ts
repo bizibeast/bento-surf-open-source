@@ -1,7 +1,9 @@
+import { freeFirstDiscoverSearch, publicSearchLeads } from "./content-discover-free-search.server";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Shared brief table ships with its migration. */
 import { serverSha256 } from "./server-sha256.server";
 import { fetchSocialSearch, socialSearchPlatforms } from "./content-social-search.server";
 import { enrichContentSources } from "./content-source-enrichment.server";
+import { subjects } from "./discover-interest";
 import { discoverTopicMatches, isDiscoverSubjectTopic } from "./content-discover-personalization";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { reserveBrightDataSeoRequest } from "./seo-bright-data.server";
@@ -9,7 +11,7 @@ import { sourceFreshnessTier, sourcePublicationTime } from "./content-source-rec
 import { evaluateDiscoverQuality } from "./content-discover-quality";
 import { discoverPostKey } from "./content-discover-identity";
 
-export const DISCOVER_BRIEF_VERSION = "social-v17";
+export const DISCOVER_BRIEF_VERSION = "social-v19";
 export const DISCOVER_PROGRESS_WARNING =
   "Checking remaining sources. New posts appear as they are verified.";
 import {
@@ -35,10 +37,13 @@ export type TrendBrief = TrendBriefInput & {
   nicheKey: string;
   items: ContentSourceItem[];
   warnings: string[];
+  allSourcesFailed?: boolean;
 };
 
 export type TrendBriefDependencies = {
-  readBrief(input: TrendBriefInput & { nicheKey: string }): Promise<TrendBrief | null>;
+  readBrief(
+    input: TrendBriefInput & { nicheKey: string },
+  ): Promise<(TrendBrief & { expiresAt?: string }) | null>;
   fetchSources(
     input: TrendBriefInput,
     onBatch?: (items: ContentSourceItem[]) => void,
@@ -103,6 +108,9 @@ function focusedTopics(keywords: string[]) {
   return focused.map((topic) => contextualDiscoverTopic(topic, keywords));
 }
 
+export function isAiBuildingTopic(topic: string) {
+  return /^(ai building|building (?:with )?ai|building ai tools)$/i.test(topic.trim());
+}
 export function discoverSearchQuery(keywords: string[]) {
   const anchor = focusedTopics(keywords)[0]?.replace(/["()]/g, " ").trim();
   return keywords
@@ -110,7 +118,7 @@ export function discoverSearchQuery(keywords: string[]) {
     .slice(0, 8)
     .map((topic) => contextualDiscoverTopic(topic, keywords))
     .map((topic) =>
-      BROAD_TOPICS.has(topic.toLowerCase().trim()) && topic !== anchor
+      anchor && BROAD_TOPICS.has(topic.toLowerCase().trim()) && topic !== anchor
         ? `("${anchor}" "${topic.replace(/["()]/g, " ").trim()}")`
         : topic.toLowerCase().trim() === "startup journey"
           ? '("startup journey" OR "founder story" OR "bootstrapped founder")'
@@ -120,7 +128,10 @@ export function discoverSearchQuery(keywords: string[]) {
 }
 
 export function sourceMatchesDiscoverNiche(
-  source: Pick<ContentSourceItem, "title" | "summary">,
+  source: Pick<
+    ContentSourceItem,
+    "title" | "summary" | "instagramTopHashtag" | "instagramRecentHashtag"
+  >,
   keywords: string[],
 ) {
   const normalize = (value: string) =>
@@ -128,7 +139,8 @@ export function sourceMatchesDiscoverNiche(
       .normalize("NFKC")
       .toLowerCase()
       .replace(/\bstand[ -]+up\b/g, "standup");
-  const text = normalize(`${source.title} ${source.summary}`);
+  const tag = source.instagramTopHashtag || source.instagramRecentHashtag;
+  const text = normalize(`${source.title} ${source.summary} ${tag ? "#" + tag : ""}`);
   const prose = text.replace(/(?:^|\s)#[\p{L}\p{N}_]+/gu, " ");
   // Role labels in fictional twist stories are not evidence of a business topic.
   // Keep fiction/storytelling niches available; this guard targets business feeds.
@@ -183,11 +195,82 @@ export function sourceMatchesDiscoverNiche(
     const terms = (normalize(topic).match(/[\p{L}\p{N}]+/gu) || []).filter(
       (term) => term.length > 1 && !BROAD_TOPICS.has(term),
     );
-    if (!terms.length) return true;
+    if (!terms.length) return false;
+    // Match concrete skills in the headline and opening, not keyword lists in video footers.
+    const lead = normalize(source.title + " " + source.summary.slice(0, 200)).replace(
+      /https?:\/\/\S+|[#@]\S+/g,
+      " ",
+    );
+    if (
+      /^(?:self[ -]?(?:growth|development|improvement)|personal (?:development|growth))$/i.test(
+        topic,
+      )
+    )
+      return (
+        subjects.growth.test(lead) && !/\b(?:brand|product|image|video) consistency\b/.test(lead)
+      );
+    if (/^(?:productivity|deep work)$/i.test(topic))
+      return (
+        subjects.productivity.test(lead) &&
+        !/\b(?:gifts?|gift guide|sale ends|discount code)\b/i.test(source.title)
+      );
+    if (normalize(topic) === "distribution" && keywords.some(isAiBuildingTopic)) {
+      // A passing mention of a Reel, creator credit or follower CTA isn't
+      // evidence that the post is about reaching an audience.
+      return (
+        /\b(?:content strategy|creator tools|creator tips|cross.posting|feed rank(?:ing)?|post insights|reach more|grow your audience|edits app|post scheduling|monetization|audience growth|grow(?:ing)? (?:on|your)|creator economy)\b/i.test(
+          prose,
+        ) ||
+        (/\b(?:announc\w*|rolling out|rollout|introducing|launch\w*|expanding|new feature|how to|tips|tutorial|learn how|recommendations|algorithm|strateg\w*|update\w*)\b/i.test(
+          prose,
+        ) &&
+          /\b(?:instagram|reels?|threads|facebook|youtube|tiktok|linkedin|creators?|content|subscribers|shorts|social media)\b/i.test(
+            prose,
+          ))
+      );
+    }
+    if (isAiBuildingTopic(topic)) {
+      if (
+        /\b(?:attacked|cyberattack|weapon|lawsuit|court ruling|blackmail|celebrity gossip|gift (?:guide|ideas?|for)|data breach|encryption|cybersecurity)\b/i.test(
+          source.title,
+        )
+      )
+        return false;
+      if (
+        /\b(?:seedance|kling|sora|veo|claude code|codex|chatgpt|openai|gpt[- ]?\d|gemini|midjourney|anthropic|meta ai)\b/i.test(
+          prose,
+        ) &&
+        /\b(?:video|edit\w*|generat\w*|developer\w*|tool\w*|agent\w*|coding|workflows?|voice|prompts?|design|models?|build\w*|built|creat\w*|automation|release|launch\w*)\b/i.test(
+          prose,
+        )
+      )
+        return true;
+      // Short video captions often put the tool name in a tag. A tag alone
+      // never qualifies a clip without a concrete creative or technical action.
+      if (
+        /\b(?:editing|tutorial|breakdown|workflow|prompts?|how to|built|vfx|animation|filmmaking|coding|generate|video creation)\b/i.test(
+          prose,
+        ) &&
+        /(?:#(?:aitools|aivideo|aiediting|generativeai|aiart|aiagents|claudecode|ai)\b|\b(?:runwayml|elevenlabs|heygen|capcut|premiere pro|davinci resolve|after effects|perplexity|copilot|cursor|generative ai|ai)\b)/i.test(
+          text,
+        )
+      )
+        return true;
+      const ai =
+        /\b(ai|llms?|artificial intelligence|chatgpt|claude|gemini|openai|codex|gpt\d*)\b/i.test(
+          prose,
+        );
+      const building =
+        /\b(build\w*|built|creat\w*|automat\w*|cod(?:e|ing)|workflows?|agents?|tools?|apps?|develop\w*|prototype\w*|prompts?|integrat\w*)\b/i.test(
+          prose,
+        );
+      return ai && building;
+    }
     if (normalize(topic) === "startup fundraising")
       return /\bfund[ -]?rais\w*\b/i.test(prose) && startupFundraising.test(prose);
+    const startupJourney = terms.length === 1 && terms[0] === "startup";
     if (terms.includes("startup")) {
-      terms.push("founder", "entrepreneur", "bootstrapp");
+      if (startupJourney) terms.push("founder", "entrepreneur", "bootstrapp");
       // A startup interest must refer to a business, not an engine or a computer.
       const business = [
         "founder",
@@ -211,12 +294,11 @@ export function sourceMatchesDiscoverNiche(
     if (discoverTopicMatches(text, normalize(topic))) return true;
     if (terms.length > 1 && terms.join("").length >= 6 && words.includes(terms.join("")))
       return true;
-    if (terms.some((term) => term.startsWith("writ")))
+    if (terms.length === 1 && terms[0] === "writing")
       return words.some((word) =>
         ["writ", "copywrit", "storytell", "newsletter"].some((term) => word.startsWith(term)),
       );
-    if (topic.toLowerCase().includes("startup"))
-      return words.some((word) => terms.some((term) => word.startsWith(term)));
+    if (startupJourney) return words.some((word) => terms.some((term) => word.startsWith(term)));
     // A compound niche needs the full subject: reef restoration isn't car restoration.
     return terms.every((term) => {
       // Match an ordinary plural topic to its exact singular noun, without
@@ -226,7 +308,7 @@ export function sourceMatchesDiscoverNiche(
           ? term.slice(0, -1)
           : null;
       return words.some(
-        (word) => (term.length <= 2 ? word === term : word.startsWith(term)) || word === singular,
+        (word) => word === term || word === singular || word === `${term}s` || word === `${term}es`,
       );
     });
   });
@@ -264,10 +346,29 @@ export async function fetchTrendSources(
   overrides: Partial<TrendSourceDependencies> = {},
   onBatch?: (items: ContentSourceItem[]) => void,
 ): Promise<PromiseSettledResult<ContentSourceItem[]>[]> {
+  let sharedLinks: ReturnType<typeof publicSearchLeads> | undefined;
   const dependencies: TrendSourceDependencies = {
-    search: fetchSocialSearch,
+    search: (searchInput, options) =>
+      freeFirstDiscoverSearch(
+        searchInput,
+        {
+          ...options,
+          matches: (item) => sourceMatchesDiscoverNiche(item, input.nicheKeywords),
+          onVerified: onBatch,
+        },
+        (sharedLinks ??= publicSearchLeads(
+          searchInput.query,
+          input.creatorNames?.[0],
+          input.language,
+          options || {},
+        )),
+      ),
     news: fetchNewsStories,
-    youtube: fetchYouTubeStories,
+    youtube: (query, options) => {
+      if (!process.env.YOUTUBE_API_KEY?.trim())
+        throw new Error("Official YouTube search is not configured.");
+      return fetchYouTubeStories(query, options);
+    },
     reddit: fetchRedditStories,
     hackerNews: fetchHackerNewsStories,
     youtubeConfigured: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
@@ -296,12 +397,10 @@ export async function fetchTrendSources(
         : topic.replace(/["()|]/g, " ").trim(),
     );
   const topicQuery = topics.map((topic) => `"${topic}"`).join(" OR ");
-  const youtubeQuery = topics.map((topic) => `"${topic}"`).join(" | ");
-  const technicalTopic = topics.find((topic) =>
-    /\b(ai|artificial intelligence|tech|technology|software|programming|developer|startup|founder|science|engineering|cybersecurity|saas)\b/i.test(
-      topic,
-    ),
-  );
+  const youtubeQuery = topics
+    .flatMap((t) => (isAiBuildingTopic(t) ? ["building with AI", "AI tools", "AI agents"] : [t]))
+    .map((topic) => `"${topic}"`)
+    .join(" | ");
   const named = async (name: string, fetchSource: () => Promise<ContentSourceItem[]>) => {
     try {
       const items = await fetchSource();
@@ -313,11 +412,28 @@ export async function fetchTrendSources(
       throw new Error(`${name}: ${reason}`);
     }
   };
-  // Use native YouTube/Reddit discovery before spending scarce SERP requests there.
+  // Use native YouTube discovery before spending scarce SERP requests there.
   // All six remaining networks participate within the same four-attempt ceiling.
+  const youtube = named("YouTube", () =>
+    dependencies.youtube(youtubeQuery, {
+      limit: 50,
+      windowDays: 30,
+      signal,
+      language: input.language,
+      region: input.region,
+    }),
+  );
+  const hasMatch = async (request: Promise<ContentSourceItem[]>) =>
+    (await request.catch(() => [])).some(
+      (item) =>
+        evaluateDiscoverQuality(item).eligible &&
+        sourceMatchesDiscoverNiche(item, input.nicheKeywords),
+    );
   const platformGroups = [[0], [2], [3, 4], [5, 6]];
-  if (!dependencies.youtubeConfigured) platformGroups[1].push(1);
-  const socialRequests = platformGroups.map((indices) => {
+  const socialRequests = platformGroups.map(async (indices, index) => {
+    if (index === 1 && (!dependencies.youtubeConfigured || !(await hasMatch(youtube))))
+      indices.push(1);
+
     const sources = indices.map((index) => socialSearchPlatforms[index]);
     return named(sources.map((source) => source.platform).join(" / "), () =>
       dependencies.search(
@@ -333,11 +449,6 @@ export async function fetchTrendSources(
       ),
     );
   });
-  const technicalNiche = input.nicheKeywords.some((topic) =>
-    /\b(ai|artificial intelligence|tech|technology|software|programming|developer|startup|founder|science|engineering|cybersecurity|saas)\b/i.test(
-      topic,
-    ),
-  );
   const results = await Promise.allSettled([
     ...socialRequests,
     named("News", () =>
@@ -348,27 +459,7 @@ export async function fetchTrendSources(
         region: input.region,
       }),
     ),
-    named("YouTube", () =>
-      dependencies.youtube(youtubeQuery, {
-        limit: 50,
-        windowDays: 30,
-        signal,
-        language: input.language,
-        region: input.region,
-      }),
-    ),
-    named("Reddit", () => dependencies.reddit(topicQuery, { limit: 25, windowDays: 30, signal })),
-    ...(technicalNiche
-      ? [
-          named("Hacker News", () =>
-            dependencies.hackerNews(technicalTopic || topics[0] || "", {
-              limit: 25,
-              windowDays: 30,
-              signal,
-            }),
-          ),
-        ]
-      : []),
+    youtube,
   ]);
   // Prefer official APIs for dates and statistics when both find the same post.
   return [...results.slice(socialRequests.length), ...results.slice(0, socialRequests.length)];
@@ -383,8 +474,10 @@ const defaultDependencies: TrendBriefDependencies = {
       .eq("niche_key", input.nicheKey)
       .eq("language", input.language)
       .eq("region", input.region)
-      .eq("brief_date", input.date)
-      .gt("expires_at", new Date().toISOString())
+      .lte("brief_date", input.date)
+      .gte("fetched_at", new Date(Date.now() - 24 * 60 * 60_000).toISOString())
+      .order("brief_date", { ascending: false })
+      .limit(1)
       .maybeSingle();
     if (error) throw new Error("The niche brief could not be loaded.");
     if (!data) return null;
@@ -395,6 +488,7 @@ const defaultDependencies: TrendBriefDependencies = {
       language: data.language,
       region: data.region,
       date: data.brief_date,
+      expiresAt: data.expires_at,
       items: data.items,
       warnings: data.warnings,
     };
@@ -485,18 +579,32 @@ export async function getOrBuildTrendBrief(
   const existing = await dependencies.readBrief({ ...input, nicheKey });
   if (
     existing &&
+    existing.date === input.date &&
+    (!existing.expiresAt || Date.parse(existing.expiresAt) > Date.now()) &&
     existing.items.length &&
     !existing.warnings.includes(DISCOVER_PROGRESS_WARNING) &&
     !input.forceRefresh
-  )
-    return {
+  ) {
+    const cached = {
       ...existing,
       items: existing.items.filter((item) => sourceMatchesDiscoverNiche(item, input.nicheKeywords)),
     };
+    if (onProgress) await onProgress(cached);
+    return cached;
+  }
 
   const now = Math.min(Date.now(), Date.parse(`${input.date}T23:59:59.999Z`) || Date.now());
   let partialItems: ContentSourceItem[] = [];
-  let previewBriefId = existing?.id;
+  let previewBriefId = existing?.date === input.date ? existing.id : undefined;
+  const cachedPosts = (existing?.items || []).filter((item) => {
+    const observed = Date.parse(item.retrievedAt);
+    return (
+      observed >= now - 86_400_000 &&
+      observed <= now &&
+      evaluateDiscoverQuality(item, now).eligible &&
+      sourceMatchesDiscoverNiche(item, input.nicheKeywords)
+    );
+  });
   let progress = Promise.resolve();
   const nativeEvidence = new Map<string, ContentSourceItem>();
   const verified = new Map<string, ContentSourceItem>();
@@ -555,10 +663,16 @@ export async function getOrBuildTrendBrief(
     if (!dependencies.enrichSources || !verificationDeadline || verificationDeadline.aborted)
       return;
     const groups = new Map<string, ContentSourceItem[]>();
-    for (const item of dedupeSourceItems(batch)) {
+    const candidates = dedupeSourceItems(batch)
+      .map((item) => ({
+        item,
+        matches: sourceMatchesDiscoverNiche(item, input.nicheKeywords),
+      }))
+      .sort((a, b) => Number(b.matches) - Number(a.matches));
+    for (const { item, matches } of candidates) {
       if (
         attempted.has(item.canonicalUrl) ||
-        !sourceMatchesDiscoverNiche(item, input.nicheKeywords) ||
+        (!matches && item.kind !== "social_search") ||
         sourceFreshnessTier(item.publishedAt, now) === 0
       )
         continue;
@@ -609,6 +723,14 @@ export async function getOrBuildTrendBrief(
       );
     }
   };
+  if (onProgress && existing && cachedPosts.length) {
+    // Keep the preview tied to its original brief until this refresh confirms the new set.
+    progress = progress
+      .then(() => onProgress({ ...existing, items: cachedPosts }))
+      .catch((error) => {
+        console.warn("Discover cached preview could not be saved", error);
+      });
+  }
   const results = await dependencies.fetchSources(input, onProgress ? verifyBatch : undefined);
   retrievalComplete = true;
   if (onProgress)
@@ -633,6 +755,12 @@ export async function getOrBuildTrendBrief(
           : mergeSourceEnrichment(existing, candidate),
     );
   }
+  const refreshedPosts = new Set(byPost.keys());
+  // Current evidence, including a newly observed zero, supersedes cached metrics.
+  for (const item of cachedPosts) {
+    const key = discoverPostKey(item);
+    if (!byPost.has(key)) byPost.set(key, item);
+  }
   const ranked = dedupeSourceItems(
     [...byPost.values()]
       .filter(
@@ -642,6 +770,8 @@ export async function getOrBuildTrendBrief(
       )
       .sort(
         (left, right) =>
+          Number(evaluateDiscoverQuality(right, now).eligible) -
+            Number(evaluateDiscoverQuality(left, now).eligible) ||
           sourceFreshnessTier(right.publishedAt, now) -
             sourceFreshnessTier(left.publishedAt, now) ||
           sourcePopularity(right, now) - sourcePopularity(left, now),
@@ -693,11 +823,16 @@ export async function getOrBuildTrendBrief(
     nicheKey,
     items: relevant,
     // A failed adapter is recovered only when its own platform has usable evidence.
-    warnings: discoverSourceWarnings(warnings, relevant),
+    warnings: discoverSourceWarnings(
+      warnings,
+      relevant.filter((item) => refreshedPosts.has(discoverPostKey(item))),
+    ),
   });
   // Let the UI show enriched posts before optional AI inspiration finishes.
   if (onProgress) await onProgress(final);
-  return final;
+  return results.length && results.every((result) => result.status === "rejected")
+    ? { ...final, allSourcesFailed: true }
+    : final;
 }
 
 function sourcePopularity(item: ContentSourceItem, now: number) {

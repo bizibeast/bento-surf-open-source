@@ -23,6 +23,8 @@ import {
   MCP_UPLOAD_PART_BYTES,
 } from "./mcp-media-upload.server";
 import { defaultBentoMcpOperations } from "./mcp.server";
+import { handleR2StorageRequest } from "./r2-storage.server";
+import { reserveProviderUsage } from "./provider-budget.server";
 
 const userId = "00000000-0000-4000-8000-000000000001";
 const auth = { token: "secret-account-token", clientId: "test", scopes: [], extra: { userId } };
@@ -37,19 +39,50 @@ function video(size: number) {
 }
 
 function bucketMock() {
-  const objects = new Map<string, { key: string; size: number }>();
+  const objects = new Map<
+    string,
+    {
+      key: string;
+      size: number;
+      bytes: Uint8Array;
+      httpMetadata?: R2HTTPMetadata;
+      customMetadata?: Record<string, string>;
+    }
+  >();
   const uploads = new Map<string, Map<number, Uint8Array>>();
+  const uploadOptions = new Map<string, R2MultipartOptions>();
   const bucket = {
     head: vi.fn(async (key: string) => objects.get(key) || null),
+    get: vi.fn(async (key: string) => {
+      const object = objects.get(key);
+      return object
+        ? {
+            ...object,
+            httpEtag: '"jpeg-test"',
+            body: new Response(object.bytes as BodyInit).body,
+            writeHttpMetadata(headers: Headers) {
+              if (object.httpMetadata?.contentType)
+                headers.set("content-type", object.httpMetadata.contentType);
+            },
+          }
+        : null;
+    }),
     delete: vi.fn(async (key: string) => objects.delete(key)),
-    put: vi.fn(async (key: string, stream: ReadableStream<Uint8Array>) => {
+    put: vi.fn(async (key: string, stream: ReadableStream<Uint8Array>, options?: R2PutOptions) => {
       const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-      const object = { key, size: bytes.length };
+      const object = {
+        key,
+        size: bytes.length,
+        bytes,
+        httpMetadata: options?.httpMetadata as R2HTTPMetadata,
+        customMetadata: options?.customMetadata,
+      };
       objects.set(key, object);
       return object;
     }),
-    createMultipartUpload: vi.fn(async (key: string) => {
+    createMultipartUpload: vi.fn(async (key: string, options: R2MultipartOptions) => {
       uploads.set(key, new Map());
+      uploadOptions.set(key, options);
       return { key, uploadId: `id-${key}` };
     }),
     resumeMultipartUpload: vi.fn((key: string, uploadId: string) => ({
@@ -65,9 +98,22 @@ function bucketMock() {
           parts.some((p) => !stored.has(p.partNumber) || p.etag !== `part-${p.partNumber}`)
         )
           throw new Error("Missing part");
+        const bytes = new Uint8Array(
+          [...stored.values()].reduce((sum, value) => sum + value.length, 0),
+        );
+        let offset = 0;
+        for (const part of parts) {
+          const value = stored.get(part.partNumber)!;
+          bytes.set(value, offset);
+          offset += value.length;
+        }
+        const options = uploadOptions.get(key);
         const object = {
           key,
-          size: [...stored.values()].reduce((sum, value) => sum + value.length, 0),
+          size: bytes.length,
+          bytes,
+          httpMetadata: options?.httpMetadata as R2HTTPMetadata,
+          customMetadata: options?.customMetadata,
         };
         objects.set(key, object);
         uploads.delete(key);
@@ -121,6 +167,70 @@ const send = (upload: Prepared, method: string, body?: BodyInit, suffix = "") =>
   );
 
 describe("MCP original media uploads", () => {
+  it.each(["base64", "sourceUrl", "multipart"] as const)(
+    "preserves and delivers JPEG bytes through the %s upload path with Images enabled",
+    async (transport) => {
+      const bytes = new Uint8Array(500_000);
+      bytes.set([0xff, 0xd8, 0xff]);
+      bytes[bytes.length - 1] = 42;
+      const transform = vi.fn(() => ({
+        output: vi.fn(async () => ({ response: () => new Response("converted WebP") })),
+      }));
+      const input = vi.fn(() => ({ transform }));
+      env.IMAGES = { input } as unknown as ImagesBinding;
+      vi.mocked(reserveProviderUsage).mockClear();
+      const metadata = {
+        fileName: "Custom cover.jpeg",
+        kind: "image" as const,
+        mimeType: "image/jpeg",
+      };
+      let media: { key: string; size: number; mimeType: string; url: string };
+      if (transport === "multipart") {
+        const upload = await beginMcpMediaUpload(userId, origin, {
+          ...metadata,
+          size: bytes.length,
+        });
+        const part = await (await send(upload, "PUT", bytes, "?partNumber=1")).json();
+        const body = JSON.stringify({ parts: [part] });
+        const complete = await send(upload, "POST", body);
+        expect(complete.status).toBe(201);
+        media = ((await complete.json()) as { media: typeof media }).media;
+        const repeated = (await (await send(upload, "POST", body)).json()) as {
+          media: typeof media;
+        };
+        expect(repeated.media).toEqual(media);
+        expect(state.adjustments).toHaveBeenCalledExactlyOnceWith(bytes.length);
+      } else {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(
+            async () =>
+              new Response(bytes, {
+                headers: { "content-length": String(bytes.length), "content-type": "image/jpeg" },
+              }),
+          ),
+        );
+        media = await defaultBentoMcpOperations.uploadMedia(auth, origin, {
+          ...metadata,
+          ...(transport === "base64"
+            ? { base64: Buffer.from(bytes).toString("base64") }
+            : { sourceUrl: "https://example.com/cover.jpeg" }),
+        });
+      }
+      expect(media.key).toMatch(/\.jpeg$/);
+      expect(media.mimeType).toBe("image/jpeg");
+      expect(media.size).toBe(bytes.length);
+      expect(Buffer.from(mock.objects.get(media.key)!.bytes).equals(Buffer.from(bytes))).toBe(true);
+      expect(new URL(media.url).searchParams.get("original")).toBe("1");
+      const download = await handleR2StorageRequest(new Request(media.url), env, context);
+      expect(download?.status).toBe(200);
+      expect(download?.headers.get("content-type")).toBe("image/jpeg");
+      expect(Buffer.from(await download!.arrayBuffer()).equals(Buffer.from(bytes))).toBe(true);
+      expect(input).not.toHaveBeenCalled();
+      expect(reserveProviderUsage).not.toHaveBeenCalled();
+    },
+  );
+
   it("uploads an original 21 MiB video in bounded binary parts and completes exactly once", async () => {
     const upload = await prepare();
     expect(upload.uploadUrl).toBe(`${origin}/api/mcp-media-upload`);

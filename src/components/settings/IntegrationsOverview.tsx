@@ -348,11 +348,7 @@ export function IntegrationPanel({
   children: ReactNode;
 }) {
   return (
-    <section
-      id={id}
-      data-integration-panel
-      className="scroll-mt-24 border-b border-black/[0.08] px-1 py-7 sm:py-8"
-    >
+    <section id={id} data-integration-panel className="bento-integration-panel scroll-mt-24">
       <div className="mb-5 flex items-start justify-between gap-4 px-1">
         <div>
           <h3 className="text-base font-semibold text-[#17213a]">{title}</h3>

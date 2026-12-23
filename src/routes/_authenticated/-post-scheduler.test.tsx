@@ -48,6 +48,19 @@ vi.mock("@tanstack/react-router", () => ({
   ),
 }));
 
+vi.mock("@/lib/youtube.functions", () => ({
+  getYouTubeOptions: vi.fn(async () => ({
+    languages: [],
+    regions: [],
+    categories: [],
+    playlists: [],
+    nextPageToken: null,
+    channelKeywords: "",
+    canManage: true,
+  })),
+  saveYouTubeChannelKeywords: vi.fn(),
+}));
+
 vi.mock("@/lib/social-scheduler.functions", () => ({
   cancelSocialPost: vi.fn(),
   deleteSocialPost: vi.fn(),
@@ -98,6 +111,85 @@ import {
 } from "./post-scheduler";
 
 const SchedulerPage = (Route as unknown as { component: ComponentType }).component;
+
+describe("complete carousel uploads", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  const destinations = [
+    ["instagram", 20],
+    ["threads", 20],
+    ["tiktok", 35],
+    ["linkedin", 20],
+    ["twitter", 20],
+    ["facebook", 10],
+  ] as const;
+
+  async function openPhotoComposer(provider: (typeof destinations)[number][0]) {
+    renderScheduler({
+      ...schedulerData,
+      connections: [{ ...missingAvatar, provider, avatarUrl: "https://bento.surf/avatar.png" }],
+    });
+    const create = await screen.findByRole("button", { name: "Create new post" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    const compose = await screen.findByRole("dialog", { name: "Create a post" });
+    fireEvent.click(within(compose).getByRole("button", { name: /Bizibeast/ }));
+    return compose;
+  }
+
+  it.each(destinations)(
+    "rejects a %s batch above %i without uploading a subset",
+    async (provider, limit) => {
+      vi.mocked(uploadFileResult).mockReset();
+      const compose = await openPhotoComposer(provider);
+      fireEvent.change(compose.querySelector('input[type="file"][accept*="image"]')!, {
+        target: {
+          files: Array.from(
+            { length: limit + 1 },
+            (_, i) => new File(["photo"], `${i}.jpg`, { type: "image/jpeg" }),
+          ),
+        },
+      });
+      expect(await within(compose).findByText(/No files added/)).toBeVisible();
+      expect(uploadFileResult).not.toHaveBeenCalled();
+      expect(
+        within(compose).queryByRole("button", { name: "Remove 0.jpg" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(destinations)(
+    "preserves existing %s attachments when a new batch fails (limit %i)",
+    async (provider) => {
+      vi.mocked(uploadFileResult)
+        .mockReset()
+        .mockImplementation(async (file) => {
+          if (file.name === "failed.jpg") throw new Error("Image upload failed");
+          return {
+            key: `uploads/${file.name}`,
+            publicUrl: `https://bento.surf/uploads/${file.name}`,
+            name: file.name,
+            mimeType: file.type,
+            size: file.size,
+          };
+        });
+      const compose = await openPhotoComposer(provider);
+      const input = compose.querySelector('input[type="file"][accept*="image"]')!;
+      const photo = (name: string) => new File(["photo"], name, { type: "image/jpeg" });
+      fireEvent.change(input, { target: { files: [photo("kept.jpg")] } });
+      await within(compose).findByRole("button", { name: "Remove kept.jpg" });
+      fireEvent.change(input, { target: { files: [photo("partial.jpg"), photo("failed.jpg")] } });
+      expect(await within(compose).findByText(/No files added.*Image upload failed/)).toBeVisible();
+      expect(within(compose).getByRole("button", { name: "Remove kept.jpg" })).toBeVisible();
+      expect(
+        within(compose).queryByRole("button", { name: "Remove partial.jpg" }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(compose).queryByRole("button", { name: "Remove failed.jpg" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+});
 
 const missingAvatar: SchedulerConnection = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -1179,7 +1271,11 @@ describe("scheduler compose close protection", () => {
     fireEvent.change(within(compose).getByRole("textbox", { name: /Post text/i }), {
       target: { value: "Working with @Acm" },
     });
-    const found = await within(compose).findByRole("option", { name: /Acme Studio/ });
+    const found = await within(compose).findByRole(
+      "option",
+      { name: /Acme Studio/ },
+      { timeout: 4_000 },
+    );
     fireEvent.click(found);
     expect(within(compose).getByRole("textbox", { name: /Post text/i })).toHaveValue(
       "Working with @Acme Studio",
@@ -1190,17 +1286,24 @@ describe("scheduler compose close protection", () => {
     );
     fireEvent.click(within(compose).getByRole("button", { name: "Edit X: X account" }));
     expect(within(compose).getByRole("textbox")).toHaveValue("Working with @Acm");
-    await waitFor(() => expect(saveSocialPost).toHaveBeenCalled(), { timeout: 4_000 });
-    const saved = vi.mocked(saveSocialPost).mock.calls.at(-1)?.[0] as {
-      data: {
-        providerSettings: Record<string, Record<string, unknown>>;
-        connectionOverrides: Record<string, Record<string, unknown>>;
-      };
-    };
-    expect(saved.data.connectionOverrides.facebook.mentions).toMatchObject([
-      { id: "12345", name: "Acme Studio", text: "@Acme Studio", provider: "facebook" },
-    ]);
-    expect(saved.data.connectionOverrides.twitter.bodyOverride).toBe("Working with @Acm");
+    // The first autosave can precede mention selection; wait for the edited revision.
+    await waitFor(
+      () => {
+        const saved = vi.mocked(saveSocialPost).mock.calls.at(-1)?.[0] as
+          | {
+              data: {
+                providerSettings: Record<string, Record<string, unknown>>;
+                connectionOverrides: Record<string, Record<string, unknown>>;
+              };
+            }
+          | undefined;
+        expect(saved?.data.connectionOverrides.facebook?.mentions).toMatchObject([
+          { id: "12345", name: "Acme Studio", text: "@Acme Studio", provider: "facebook" },
+        ]);
+        expect(saved?.data.connectionOverrides.twitter?.bodyOverride).toBe("Working with @Acm");
+      },
+      { timeout: 4_000 },
+    );
   });
 
   it("shows X account suggestions after three letters, including when the platform is selected later", async () => {
@@ -1368,9 +1471,11 @@ describe("scheduler compose close protection", () => {
     expect(
       within(compose).getByText(/Reading this video|Custom thumbnail and visibility/),
     ).toBeVisible();
-    expect(within(compose).queryByText(/Choose Trial Reel delivery/)).not.toBeInTheDocument();
+    expect(
+      within(compose).queryByText(/Set the AI info label and publishing options/),
+    ).not.toBeInTheDocument();
     fireEvent.click(within(compose).getByRole("button", { name: "Edit Instagram: Bizibeast" }));
-    expect(within(compose).getByText(/Choose Trial Reel delivery/)).toBeVisible();
+    expect(within(compose).getByText(/Set the AI info label and publishing options/)).toBeVisible();
     expect(
       within(compose).queryByText(/Reading this video|Custom thumbnail and visibility/),
     ).not.toBeInTheDocument();
@@ -1382,6 +1487,48 @@ describe("scheduler compose close protection", () => {
     expect(within(editor).getByRole("button", { name: "Apply to Reel" })).toBeDisabled();
     fireEvent.change(originalVolume, { target: { value: 30 } });
     expect(within(editor).getByRole("button", { name: "Apply to Reel" })).toBeEnabled();
+  });
+
+  it("keeps unsaved YouTube channel keywords when the first autosave assigns a draft ID", async () => {
+    const data = {
+      ...schedulerData,
+      connections: [
+        {
+          ...missingAvatar,
+          id: "youtube",
+          provider: "youtube" as const,
+          avatarUrl: "https://bento.surf/avatar.png",
+        },
+      ],
+    };
+    renderScheduler(data);
+    let finishSave!: (value: never) => void;
+    vi.mocked(saveSocialPost).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+    const create = await screen.findByRole("button", { name: "Create new post" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    const compose = await screen.findByRole("dialog", { name: "Create a post" });
+    fireEvent.click(within(compose).getByRole("button", { name: "YouTube: Bizibeast" }));
+    fireEvent.change(within(compose).getByRole("textbox", { name: /YouTube title/i }), {
+      target: { value: "New video" },
+    });
+    await waitFor(() => expect(saveSocialPost).toHaveBeenCalled(), { timeout: 4000 });
+    const keywords = within(compose).getByLabelText("YouTube channel keywords");
+    fireEvent.change(keywords, { target: { value: 'creator "keep this unsaved phrase"' } });
+    finishSave({
+      ...data,
+      savedPostId: "11111111-1111-4111-8111-111111111111",
+      queuedPostId: null,
+    } as never);
+    await waitFor(() => expect(within(compose).getByText("Saved", { exact: true })).toBeVisible());
+    expect(within(compose).getByLabelText("YouTube channel keywords")).toHaveValue(
+      'creator "keep this unsaved phrase"',
+    );
   });
 
   it("syncs Instagram caption into the YouTube title and keeps one separate description", async () => {
@@ -1872,7 +2019,7 @@ describe("scheduler compose close protection", () => {
     expect(within(compose).getByLabelText("Opening message")).toHaveValue(
       autoDmDefaults.openingMessage,
     );
-    expect(within(compose).getByLabelText("DM after they tap Send it")).toHaveValue(
+    expect(within(compose).getByLabelText("DM after they confirm")).toHaveValue(
       autoDmDefaults.replyMessage,
     );
     fireEvent.change(within(compose).getByRole("textbox", { name: "Keyword" }), {
@@ -1881,7 +2028,7 @@ describe("scheduler compose close protection", () => {
     fireEvent.change(within(compose).getByRole("textbox", { name: "Opening message" }), {
       target: { value: "Tap Send it" },
     });
-    fireEvent.change(within(compose).getByRole("textbox", { name: "DM after they tap Send it" }), {
+    fireEvent.change(within(compose).getByRole("textbox", { name: "DM after they confirm" }), {
       target: { value: "Here is the guide" },
     });
     fireEvent.click(
@@ -1925,7 +2072,7 @@ describe("scheduler compose close protection", () => {
               keyword: "GUIDE",
               openingMessage: "Tap Send it",
               replyMessage: "Here is the guide",
-              confirmationButtonLabel: "Send it",
+              confirmationButtonLabel: autoDmDefaults.confirmationButtonLabel,
               publicReplyEnabled: true,
               publicReplyMessages: ["Check your DMs", "Sent the guide", "On its way"],
               emailCaptureEnabled: true,
@@ -1960,6 +2107,9 @@ describe("scheduler compose close protection", () => {
       name: "Publish as a Trial Reel",
     });
     fireEvent.click(trialReel);
+    fireEvent.click(
+      within(compose).getByRole("checkbox", { name: "Mark as AI-generated content" }),
+    );
     expect(within(compose).getByRole("combobox", { name: "Graduation strategy" })).toHaveValue(
       "MANUAL",
     );
@@ -1972,6 +2122,7 @@ describe("scheduler compose close protection", () => {
           instagram: expect.objectContaining({
             trialReel: true,
             graduationStrategy: "MANUAL",
+            isAiGenerated: true,
           }),
         }),
       }),
@@ -2823,7 +2974,7 @@ it("preserves saved Instagram replies and custom messages instead of replacing t
   const compose = await openFeedbackDraft();
   expect(within(compose).getByLabelText("Keyword")).toHaveValue("custom");
   expect(within(compose).getByLabelText("Opening message")).toHaveValue("Your custom opening");
-  expect(within(compose).getByLabelText("DM after they tap Send it")).toHaveValue(
+  expect(within(compose).getByLabelText("DM after they confirm")).toHaveValue(
     "Your custom delivery",
   );
   expect(within(compose).getByLabelText("Public reply 1")).toHaveValue("Thanks, check your inbox!");

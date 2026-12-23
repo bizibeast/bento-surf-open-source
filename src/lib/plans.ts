@@ -257,6 +257,7 @@ export const PLAN_CONFIG: Record<PlanId, PlanDefinition> = {
       "Everything in Store",
       "50 GB file storage",
       "Benny with your own API keys and model choice",
+      "ChatGPT or Claude drafting from your Brain and analytics",
       "MCP access for your external AI agent",
       "Discover and research in your niche",
       "Carousels and reels with connected providers",
@@ -264,7 +265,7 @@ export const PLAN_CONFIG: Record<PlanId, PlanDefinition> = {
       "Post scheduler",
       "In-depth social media analytics",
       "Advanced Auto DMs with follow and email capture",
-      "MCP access for posting and Auto DMs",
+      "Creative studio, planner, and your own Claude via MCP",
       `Newsletter: ${BASE_MARKETING_CONTACTS} contacts, unlimited sends`,
     ],
   },
@@ -312,6 +313,16 @@ export const PLAN_CONFIG: Record<PlanId, PlanDefinition> = {
 
 export const PLAN_ORDER: readonly PlanId[] = ["free", "store", "creator", "creator_plus"];
 export const PAID_PLAN_IDS: readonly PaidPlanId[] = ["store", "creator", "creator_plus"];
+/** New sales only. Historical plan IDs remain valid for billing reconciliation. */
+export const OFFERED_PLAN_IDS: readonly PaidPlanId[] = ["store", "creator"];
+export const MANAGED_PLAN_RETIRED_MESSAGE =
+  "Creator+ is retired. Choose Creator and use ChatGPT or Claude, or connect your own API key.";
+export function isOfferedPlan(plan: PaidPlanId): boolean {
+  return OFFERED_PLAN_IDS.includes(plan);
+}
+export function requireOfferedPlan(plan: PaidPlanId): void {
+  if (!isOfferedPlan(plan)) throw new Error(MANAGED_PLAN_RETIRED_MESSAGE);
+}
 
 export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
   free: PLAN_CONFIG.free.limits,
@@ -326,7 +337,12 @@ export const PLAN_PRICING: Record<PaidPlanId, Record<BillingPeriod, PlanPrice>> 
   creator_plus: PLAN_CONFIG.creator_plus.pricing!,
 };
 
-const FULLY_MANAGED_PRICE: PlanPrice = { amount: 99, label: "$99", cadence: "/month" };
+const FULLY_MANAGED_PRICE: PlanPrice = {
+  amount: 99,
+  label: "$99",
+  cadence: "/month",
+  available: false,
+};
 const FULLY_MANAGED_HIGHLIGHTS = [
   "Everything in Creator",
   "Bento-managed AI: no model API key required",
@@ -427,7 +443,7 @@ export const ENTITLEMENT_LABELS: Record<EntitlementKey, string> = {
   bennyByok: "Benny with your own AI",
   contentRoutines: "Routines",
   weeklyStrategyReview: "Weekly strategy reviews",
-  mcpSocialAutomation: "MCP posting and Auto DMs",
+  mcpSocialAutomation: "Creative studio and MCP automation",
 };
 
 export const PLAN_FEATURES: Array<Record<PlanId, string> & { label: string }> = (
@@ -467,7 +483,7 @@ export const PLAN_FEATURES: Array<Record<PlanId, string> & { label: string }> = 
   .concat([
     { label: "Discover", free: "-", store: "-", creator: "Included", creator_plus: "Included" },
     {
-      label: "MCP posting and Auto DMs",
+      label: "Creative studio, planner and your own Claude",
       free: "-",
       store: "-",
       creator: "Included",
@@ -574,6 +590,7 @@ export function planName(
 
 export function entitlementUpgradeMessage(entitlement: EntitlementKey): string {
   const required = minimumPlanForEntitlement(entitlement);
+  if (required === "creator_plus") return MANAGED_PLAN_RETIRED_MESSAGE;
   return `${ENTITLEMENT_LABELS[entitlement]} is included with the ${planName(required)} plan. Upgrade to continue.`;
 }
 

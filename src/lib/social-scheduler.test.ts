@@ -159,6 +159,23 @@ describe("social scheduler validation", () => {
     ).toMatch(/Thread post 2 allows 280/);
   });
 
+  it("preserves an explicit Instagram AI disclosure and rejects ambiguous values", () => {
+    const input = {
+      body: "Caption",
+      scheduledAt: null,
+      connectionIds: [],
+      asDraft: true,
+      providerSettings: { instagram: { isAiGenerated: true } },
+    };
+    expect(socialPostInputSchema.parse(input).providerSettings.instagram.isAiGenerated).toBe(true);
+    expect(
+      socialPostInputSchema.safeParse({
+        ...input,
+        providerSettings: { instagram: { isAiGenerated: "false" } },
+      }).success,
+    ).toBe(false);
+  });
+
   it("keeps unfinished text as a draft before a destination is selected", () => {
     const input = {
       body: "An idea in progress",
@@ -616,8 +633,12 @@ describe("social scheduler validation", () => {
       "cannot mix",
     );
     expect(
-      validatePostForProviders("hello", [image, image, image, image, image], ["twitter"]).twitter,
-    ).toContain("up to 4");
+      validatePostForProviders(
+        "hello",
+        Array.from({ length: 21 }, () => image),
+        ["twitter"],
+      ).twitter,
+    ).toContain("up to 20");
   });
 
   it("does not silently discard media on text-only adapters", () => {
@@ -791,12 +812,12 @@ describe("social scheduler validation", () => {
   it("derives the strict shared media contract for selected destinations", () => {
     expect(schedulerMediaCompatibility([])).toMatchObject({
       allowedKinds: ["image", "video", "file"],
-      maxMedia: 10,
+      maxMedia: 35,
       disabled: false,
     });
     expect(schedulerMediaCompatibility(["instagram", "linkedin"])).toMatchObject({
       allowedKinds: ["image", "video"],
-      maxMedia: 10,
+      maxMedia: 20,
       disabled: false,
     });
     expect(schedulerMediaCompatibility(["linkedin"])).toMatchObject({
@@ -811,12 +832,12 @@ describe("social scheduler validation", () => {
     });
     expect(schedulerMediaCompatibility(["tiktok"])).toMatchObject({
       allowedKinds: ["image", "video"],
-      maxMedia: 10,
+      maxMedia: 35,
       disabled: false,
     });
     expect(schedulerMediaCompatibility(["instagram", "twitter"])).toMatchObject({
       allowedKinds: ["image", "video"],
-      maxMedia: 4,
+      maxMedia: 20,
       disabled: false,
     });
   });
@@ -1004,8 +1025,8 @@ describe("social post drafts", () => {
     ).toThrow();
   });
 
-  it("allows Instagram carousel media counts up to ten", () => {
-    const media = Array.from({ length: 3 }, (_, index) => ({
+  it("allows Instagram carousel media counts up to twenty", () => {
+    const media = Array.from({ length: 20 }, (_, index) => ({
       ...image,
       key: `users/user/image/${index}.jpg`,
       url: `https://bento.surf/cdn/users/user/image/${index}.jpg`,

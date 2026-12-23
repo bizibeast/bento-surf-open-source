@@ -57,7 +57,7 @@ describe("AppSidebar", () => {
     expect(
       APP_NAV_GROUPS.map(({ label, items }) => [label, items.map((item) => item.label)]),
     ).toEqual([
-      ["Create", ["Benny", "Discover", "MCP"]],
+      ["Create", ["Studio", "Content Planner", "Benny", "Discover", "MCP"]],
       ["Grow", ["Post Scheduler", "Auto DMs", "Social Insights"]],
       [
         "Monetize",
@@ -117,12 +117,14 @@ describe("AppSidebar", () => {
     const grow = within(sidebar).getByRole("button", { name: "Grow" });
 
     expect(monetize).toHaveAttribute("aria-expanded", "true");
-    expect(create).toHaveAttribute("aria-expanded", "false");
+    expect(create).toHaveAttribute("aria-expanded", "true");
     expect(within(sidebar).getByRole("link", { name: "Link" })).toHaveAttribute(
       "aria-current",
       "page",
     );
 
+    fireEvent.click(create);
+    expect(create).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(create);
     expect(create).toHaveAttribute("aria-expanded", "true");
     expect(monetize).toHaveAttribute("aria-expanded", "true");
@@ -130,9 +132,17 @@ describe("AppSidebar", () => {
       "href",
       "/content?tab=agent",
     );
-    for (const label of ["Brain", "Studio", "Routine"]) {
+    for (const label of ["Brain", "Routine"]) {
       expect(within(sidebar).queryByRole("link", { name: label })).not.toBeInTheDocument();
     }
+    expect(within(sidebar).getByRole("link", { name: "Studio" })).toHaveAttribute(
+      "href",
+      "/content?tab=studio",
+    );
+    expect(within(sidebar).getByRole("link", { name: "Content Planner" })).toHaveAttribute(
+      "href",
+      "/content?tab=planner",
+    );
     expect(within(sidebar).getByRole("link", { name: "MCP" })).toHaveAttribute("href", "/mcp");
     expect(within(sidebar).getByRole("link", { name: "Discover" })).toHaveAttribute(
       "href",
@@ -245,7 +255,8 @@ describe("AppSidebar", () => {
   it.each([
     ["Benny", { tab: "agent" }],
     ["Benny", { tab: "brain" }],
-    ["Benny", { tab: "studio" }],
+    ["Studio", { tab: "studio" }],
+    ["Content Planner", { tab: "planner" }],
     ["Benny", { tab: "agent", routines: true }],
     ["Discover", { tab: "discover" }],
   ])("marks %s active for its Content view", (label, search) => {
@@ -254,6 +265,11 @@ describe("AppSidebar", () => {
     renderSidebar();
     expect(screen.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("button", { name: "Create" })).toHaveAttribute("aria-expanded", "true");
+    if (label !== "Benny")
+      expect(screen.getByRole("link", { name: "Benny" })).not.toHaveAttribute(
+        "aria-current",
+        "page",
+      );
   });
 
   it("opens mobile navigation with Earn pinned outside the scroll area", async () => {
@@ -269,7 +285,10 @@ describe("AppSidebar", () => {
     expect(navigation).toHaveClass("min-h-0", "overflow-y-auto", "overscroll-contain");
     expect(within(navigation).queryByRole("link", { name: "Earn" })).not.toBeInTheDocument();
     expect(within(dialog).getByRole("link", { name: "Earn" })).toHaveAttribute("href", "/earn");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(within(dialog).getByRole("button", { name: "Create" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     expect(within(dialog).getByRole("link", { name: "MCP" })).toHaveAttribute("href", "/mcp");
     expect(
       within(navigation)
@@ -277,6 +296,8 @@ describe("AppSidebar", () => {
         .map((link) => link.textContent),
     ).toEqual([
       "Home",
+      "Studio",
+      "Content Planner",
       "Benny",
       "Discover",
       "MCP",

@@ -49,6 +49,7 @@ import type {
   TwitterDmAutomation,
   TwitterDmMatchType,
   TwitterDmTriggerType,
+  TwitterTriggerReadiness,
 } from "@/lib/twitter-auto-dm";
 import { testTwitterAutomation, TWITTER_KEYWORDLESS_TRIGGER_TYPES } from "@/lib/twitter-auto-dm";
 import {
@@ -227,9 +228,20 @@ function TwitterAutoDmPage() {
   );
 
   function openNew() {
+    const template = getTwitterAutoDmStarterTemplate(
+      connections.some((connection) => connection.triggerReadiness.mention_keyword.ready)
+        ? "mention-link"
+        : "dm-keyword",
+    );
     updateDraft({
       ...EMPTY_DRAFT,
-      connectionId: readyConnections[0]?.id || connections[0]?.id || "",
+      ...template.draft,
+      connectionId:
+        connections.find(
+          (connection) => connection.triggerReadiness[template.draft.triggerType].ready,
+        )?.id ||
+        connections[0]?.id ||
+        "",
     });
     setEditorOpen(true);
   }
@@ -239,7 +251,12 @@ function TwitterAutoDmPage() {
     updateDraft({
       ...EMPTY_DRAFT,
       ...template.draft,
-      connectionId: readyConnections[0]?.id || connections[0]?.id || "",
+      connectionId:
+        connections.find(
+          (connection) => connection.triggerReadiness[template.draft.triggerType].ready,
+        )?.id ||
+        connections[0]?.id ||
+        "",
     });
     setEditorOpen(true);
   }
@@ -369,10 +386,13 @@ function TwitterAutoDmPage() {
             <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600">
               <CheckCircle2 className="size-7" />
             </div>
-            <h2 className="mt-5 font-ui-display text-3xl">Your first X Auto-DM is live</h2>
+            <h2 className="mt-5 font-ui-display text-3xl">
+              {draft.enabled ? "Your first X Auto-DM is live" : "Your X Auto-DM is saved paused"}
+            </h2>
             <p className={`mx-auto mt-2 max-w-lg ${micro.muted}`}>
-              Bento will reply through X’s official API when the rule matches. Use Test rule before
-              a live reply, like, repost, or DM from another account.
+              {draft.enabled
+                ? "Bento will reply through X’s official API when the rule matches. Use Test rule before a live reply, like, repost, or DM from another account."
+                : "Complete the account setup for this trigger, then enable the automation when you are ready."}
             </p>
             <button
               type="button"
@@ -543,7 +563,17 @@ function TwitterAutoDmPage() {
                               <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                                 {connection.ready ? (
                                   <>
-                                    <CheckCircle2 className="size-3.5 text-emerald-500" /> Ready
+                                    <CheckCircle2 className="size-3.5 text-emerald-500" />
+                                    Ready for{" "}
+                                    {[
+                                      connection.triggerReadiness.dm_keyword.ready && "DMs",
+                                      connection.triggerReadiness.mention_keyword.ready &&
+                                        "replies",
+                                      connection.triggerReadiness.any_like.ready && "likes",
+                                      connection.triggerReadiness.any_retweet.ready && "reposts",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(", ")}
                                   </>
                                 ) : connection.needsReconnect ? (
                                   <>Reconnect required</>
@@ -608,6 +638,7 @@ type TwitterOnboardingConnection = {
   handle: string;
   ready: boolean;
   needsReconnect: boolean;
+  triggerReadiness: TwitterTriggerReadiness;
 };
 
 function TwitterAutoDmOnboarding({
@@ -696,6 +727,13 @@ function TwitterAutoDmOnboarding({
                 </p>
                 <h3 className="mt-1 font-semibold">{template.name}</h3>
                 <p className={`mt-1 ${micro.mutedXs}`}>{template.description}</p>
+                {!connections.some(
+                  (connection) => connection.triggerReadiness[template.draft.triggerType].ready,
+                ) && (
+                  <p className="mt-2 text-xs text-amber-800">
+                    Account setup needed. You can save this rule paused.
+                  </p>
+                )}
               </button>
             ))}
             <button type="button" onClick={onSkip} className="text-xs text-[#17213a]/45">
@@ -730,7 +768,12 @@ function AutomationEditor({
 }: {
   draft: Draft;
   setDraft: (draft: Draft) => void;
-  connections: Array<{ id: string; handle: string; ready: boolean }>;
+  connections: Array<{
+    id: string;
+    handle: string;
+    ready: boolean;
+    triggerReadiness: TwitterTriggerReadiness;
+  }>;
   saving: boolean;
   onCancel: () => void;
   onSave: () => void;
@@ -739,11 +782,14 @@ function AutomationEditor({
   const needsKeywords = !(TWITTER_KEYWORDLESS_TRIGGER_TYPES as readonly string[]).includes(
     draft.triggerType,
   );
+  const selectedConnection = connections.find((connection) => connection.id === draft.connectionId);
+  const triggerReadiness = selectedConnection?.triggerReadiness[draft.triggerType];
   const canSave =
     draft.connectionId &&
     draft.name.trim() &&
     draft.replyMessage.trim() &&
-    (!needsKeywords || splitList(draft.keywords).length > 0);
+    (!needsKeywords || splitList(draft.keywords).length > 0) &&
+    (!draft.enabled || triggerReadiness?.ready);
 
   function selectFamily(nextFamily: TriggerFamily) {
     setDraft({
@@ -833,6 +879,20 @@ function AutomationEditor({
             )}
           </div>
         </div>
+        {selectedConnection && !triggerReadiness?.ready && (
+          <p
+            role="status"
+            className="rounded-2xl bg-amber-500/10 p-4 text-sm leading-6 text-amber-800"
+          >
+            {triggerReadiness?.message || "Recheck this X connection before enabling the rule."} You
+            can save this rule paused.
+          </p>
+        )}
+        {family === "dm" && (
+          <p className="text-sm leading-6 text-[#17213a]/65">
+            Works with unencrypted X Direct Messages. Encrypted X Chat messages are not supported.
+          </p>
+        )}
         {family === "like" || family === "retweet" ? (
           <p className="text-sm leading-6 text-[#17213a]/65">
             This sends a DM to each person who {family === "like" ? "likes" : "reposts"} your post.
@@ -902,6 +962,13 @@ function AutomationEditor({
             className={`${micro.input} min-h-28`}
           />
         </Field>
+        <label className="flex items-center justify-between gap-3 rounded-2xl bg-white px-4 py-3">
+          <span className="text-sm font-medium">Enable automation</span>
+          <Switch
+            checked={draft.enabled}
+            onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
+          />
+        </label>
       </div>
       <div className="mt-5 flex justify-end gap-2">
         <button type="button" onClick={onCancel} className={micro.btnOutline}>

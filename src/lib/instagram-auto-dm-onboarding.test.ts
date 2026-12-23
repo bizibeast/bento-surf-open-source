@@ -41,6 +41,6 @@ describe("Instagram Auto-DM onboarding", () => {
     const template = getInstagramAutoDmStarterTemplate("comment-link");
     expect(template.draft.triggerType).toBe("comment_keyword");
     expect(template.draft.publicReplyMessages.split("\n")).toHaveLength(3);
-    expect(template.draft.confirmationButtonLabel).toBe("Send it");
+    expect(template.draft.confirmationButtonLabel).toBe("YES");
   });
 });

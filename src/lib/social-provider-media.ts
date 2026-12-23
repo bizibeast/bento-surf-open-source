@@ -1,8 +1,15 @@
+// Publishing API limits, audited in docs/social-carousel-limits.md.
+export const INSTAGRAM_CAROUSEL_MAX_ITEMS = 20;
+export const THREADS_CAROUSEL_MAX_ITEMS = 20;
+export const TIKTOK_IMAGE_MAX_COUNT = 35;
+export const LINKEDIN_IMAGE_MAX_COUNT = 20;
 export const LINKEDIN_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 export const LINKEDIN_VIDEO_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 export const LINKEDIN_DOCUMENT_MAX_BYTES = 100 * 1024 * 1024;
 export const LINKEDIN_VIDEO_PART_BYTES = 4_194_304;
 
+// https://docs.x.com/x-api/posts/create-post: ordered media_ids accepts up to 20 photos.
+export const X_IMAGE_MAX_COUNT = 20;
 export const X_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const X_GIF_MAX_BYTES = 15 * 1024 * 1024;
 // Post videos use the authenticated user's limit, not the smaller DM limit.
@@ -128,7 +135,10 @@ export async function downloadProviderMedia(
   return { bytes, mimeType: responseMimeType };
 }
 
-async function readProviderMediaBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+export async function readProviderMediaBytes(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
   const declared = Number(response.headers.get("content-length"));
   if (declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
@@ -192,13 +202,14 @@ async function readProviderMediaBytes(response: Response, maxBytes: number): Pro
   return bytes;
 }
 
-async function optimizeProviderImage(
+export async function optimizeProviderImage(
   source: Uint8Array,
   mimeType: string,
   maxBytes: number,
   allowedMimeTypes: readonly string[],
   images?: ImagesBinding,
   beforeTransform?: () => Promise<void>,
+  bounds?: { width: number; height: number },
 ) {
   if (source.byteLength > SOCIAL_IMAGE_OPTIMIZATION_MAX_BYTES) {
     throw new ProviderMediaDownloadError(
@@ -225,19 +236,22 @@ async function optimizeProviderImage(
       false,
     );
   }
-  const attempts = png
-    ? [{}, ...[4096, 2560, 2048, 1600, 1280].map((dimension) => ({ dimension }))]
-    : [
-        { quality: 95 },
-        { quality: 92 },
-        { quality: 90 },
-        ...[2560, 2048, 1600, 1280].map((dimension) => ({ dimension, quality: 92 })),
-      ];
+  const attempts = bounds
+    ? [{ quality: 95 }]
+    : png
+      ? [{}, ...[4096, 2560, 2048, 1600, 1280].map((dimension) => ({ dimension }))]
+      : [
+          { quality: 95 },
+          { quality: 92 },
+          { quality: 90 },
+          ...[2560, 2048, 1600, 1280].map((dimension) => ({ dimension, quality: 92 })),
+        ];
   for (const attempt of attempts as { dimension?: number; quality?: number }[]) {
     await beforeTransform?.();
     try {
       let transformer = images.input(new Response(source as BodyInit).body!);
-      if (attempt.dimension)
+      if (bounds) transformer = transformer.transform({ ...bounds, fit: "scale-down" });
+      else if (attempt.dimension)
         transformer = transformer.transform({
           width: attempt.dimension,
           height: attempt.dimension,

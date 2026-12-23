@@ -30,6 +30,22 @@ create table public.content_agent_messages(id uuid primary key,thread_id uuid,pa
 create table public.creator_content_media(user_id uuid,lease_expires_at timestamptz);
 ''')
     sql((root / 'supabase/migrations/20261015210000_provider_cost_guardrails.sql').read_text())
+    sql((root / 'supabase/migrations/20261207143000_x_analytics_read_budget.sql').read_text())
+    sql('''begin;
+do $$begin
+ if public.reserve_provider_usage('x_analytics_read_units',1,null) then raise exception 'X analytics enabled without approval'; end if;
+end $$;
+update public.provider_budget_policies set enabled=true where resource='x_analytics_read_units';
+do $$begin
+ if not public.reserve_provider_usage('x_analytics_read_units',1,'11111111-1111-4111-8111-111111111111') then raise exception 'X profile denied'; end if;
+ for page in 1..4 loop
+   if not public.reserve_provider_usage('x_analytics_read_units',125,'11111111-1111-4111-8111-111111111111') then raise exception 'bounded X initial import denied'; end if;
+ end loop;
+ if public.reserve_provider_usage('x_analytics_read_units',125,'11111111-1111-4111-8111-111111111111') then raise exception 'X workspace overrun'; end if;
+ if public.reserve_provider_usage('x_read_units',1,null) then raise exception 'X general reads accidentally enabled'; end if;
+end $$;
+rollback;
+''')
     sql('''begin;
 update public.provider_budget_policies set daily_limit=10,monthly_limit=12,workspace_daily_limit=4,workspace_monthly_limit=5 where resource='apimart_images';
 do $$begin
@@ -59,6 +75,18 @@ update public.provider_budget_policies set daily_limit=10,monthly_limit=10,works
     with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
         results = list(pool.map(lambda _: sql("select public.reserve_provider_usage('apimart_images',1,null)").strip(), range(50)))
     assert results.count('t') == 10 and results.count('f') == 40, results
+    sql("update public.provider_budget_policies set enabled=true,daily_limit=10,monthly_limit=10,workspace_daily_limit=10,workspace_monthly_limit=10 where resource='x_analytics_read_units'")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+        results = list(pool.map(lambda _: sql("select public.reserve_provider_usage('x_analytics_read_units',1,'11111111-1111-4111-8111-111111111111')").strip(), range(50)))
+    assert results.count('t') == 10 and results.count('f') == 40, results
+    print('PASS: X analytics opt-in, bounded initial import, workspace cap, isolated general reads, and 50 concurrent analytics reservations (10 accepted, 40 blocked).')
+    sql((root / 'supabase/migrations/20261201091500_discover_free_search_budget.sql').read_text())
+    def reserve_search(workspace):
+        return sql(f"select public.reserve_provider_usage('discover_search_credits',1,'{workspace}')").strip()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        same_workspace = list(pool.map(reserve_search, [uuid.uuid4()] * 12))
+        other_workspaces = list(pool.map(reserve_search, [uuid.uuid4() for _ in range(35)]))
+    assert same_workspace.count('t') == 5 and other_workspaces.count('t') == 25
     print('PASS: fail-closed policies, workspace/global boundaries, access grants, chat revisions, cleanup, and 50 concurrent reservations (10 accepted, 40 blocked).')
 
     sql("""create schema auth;
@@ -86,6 +114,9 @@ create table public.payments(
 create table public.refunds(payment_id text, amount int, status text, currency text);
 """)
     sql((root / 'supabase/migrations/20261022025448_reconcile_ai_provider_usage.sql').read_text())
+    sql((root / 'supabase/migrations/20261207150000_mcp_publishing_permissions.sql').read_text())
+    sql((root / 'supabase/tests/mcp_publishing_permissions.sql').read_text())
+    print('PASS: MCP publishing consent defaults to ask, validates mode, is private to service_role, and follows workspace deletion.')
     sql((root / 'supabase/migrations/20261007152000_retention_checkout_hold.sql').read_text())
     sql((root / 'supabase/migrations/20261115071441_bento_v2_managed_billing.sql').read_text())
     owner = 'a1000000-0000-4000-8000-000000000001'

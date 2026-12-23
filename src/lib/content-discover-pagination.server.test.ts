@@ -105,7 +105,7 @@ describe("Discover page coordination", () => {
       userId: input.userId,
       directionKey: input.directionKey,
       platform: input.platform,
-      requestKey: createHash("sha256").update("first:2026-10-11").digest("hex"),
+      requestKey: createHash("sha256").update("first:v8:2026-10-11").digest("hex"),
     });
   });
 
@@ -242,6 +242,8 @@ describe("Discover page coordination", () => {
     );
     expect(deps.fetch.mock.calls.map(([request]) => request.platform)).toEqual([
       ...DISCOVER_PAGE_PLATFORMS,
+      "YouTube",
+      "Instagram",
     ]);
     expect(third.state.offset).toBe(9);
     expect(third.hasMore).toBe(true);
@@ -254,9 +256,9 @@ describe("Discover page coordination", () => {
     const preferredPlatforms = ["Reddit", "Reddit", "unsupported", "Instagram"];
     await loadDiscoverSourcePage({ ...input, platform: "all", preferredPlatforms }, deps);
     expect(deps.fetch.mock.calls.map(([request]) => request.platform)).toEqual([
-      "Reddit",
       "Instagram",
       "YouTube",
+      "TikTok",
     ]);
     deps.fetch.mockClear();
     deps.fetch.mockResolvedValue(sourcePage([], "more-instagram"));
@@ -363,6 +365,52 @@ describe("Discover page coordination", () => {
     expect(page.hasMore).toBe(false);
   });
 
+  it("continues a sparse Instagram search until 20 relevant enriched posts are available", async () => {
+    const deps = dependencies();
+    const candidates = Array.from({ length: 21 }, (_, index) => post(String(index), "Instagram"));
+    deps.fetch
+      .mockResolvedValueOnce(sourcePage(candidates.slice(0, 10), "next"))
+      .mockResolvedValueOnce(sourcePage(candidates.slice(8), "remaining"));
+    deps.enrich.mockImplementation(async (items) =>
+      items.map((item) => ({
+        ...item,
+        stats: { followers: 1000, likes: 200 },
+      })),
+    );
+    const matches = (item: ContentSourceItem) => item.canonicalUrl !== candidates[0].canonicalUrl;
+    const page = await loadDiscoverSourcePage({ ...input, platform: "Instagram", matches }, deps);
+    expect(deps.fetch).toHaveBeenCalledTimes(2);
+    expect(deps.enrich.mock.calls.flatMap(([items]) => items)).toHaveLength(21);
+    expect(page.items.filter(matches)).toHaveLength(20);
+    expect(page.hasMore).toBe(true);
+  });
+
+  it("keeps recent verified brief matches and a retry cursor when provider access fails", async () => {
+    const deps = dependencies();
+    deps.fetch.mockRejectedValue(new Error("budget reached"));
+    const match = post("match", "Instagram", true);
+    const cachedItems = [
+      match,
+      post("unknown", "Instagram"),
+      post("other", "X", true),
+      { ...match, canonicalUrl: match.canonicalUrl + "-old", retrievedAt: "2026-10-08T00:00:00Z" },
+      post("irrelevant", "Instagram", true),
+    ];
+    const page = await loadDiscoverSourcePage(
+      {
+        ...input,
+        platform: "Instagram",
+        cachedItems,
+        matches: (item) => !item.title.includes("irrelevant"),
+      },
+      deps,
+    );
+    expect(page.items).toEqual([match]);
+    expect(page.warnings).toEqual(["Instagram: budget reached"]);
+    expect(page.hasMore).toBe(true);
+    expect(page.state.platforms.Instagram).toBeNull();
+  });
+
   it("bounds a source request to three provider pages and one 150-item enrichment batch", async () => {
     const deps = dependencies();
     let next = 0;
@@ -388,7 +436,7 @@ describe("Discover page coordination", () => {
     const deps = dependencies();
     deps.fetch.mockResolvedValue(
       sourcePage(
-        Array.from({ length: 18 }, (_, index) => post(`qualified-${index}`, "YouTube", true)),
+        Array.from({ length: 20 }, (_, index) => post(`qualified-${index}`, "YouTube", true)),
         "more",
       ),
     );
@@ -409,10 +457,28 @@ describe("Discover page coordination", () => {
     expect(deps.save).not.toHaveBeenCalled();
     expect(Object.keys(initialDiscoverPagination())).toEqual(["all", ...DISCOVER_PAGE_PLATFORMS]);
     expect(Object.values(initialDiscoverPagination(false))).toEqual(
-      Array.from({ length: 10 }, () => ({ cursor: null, hasMore: false })),
+      Array.from({ length: 8 }, () => ({ cursor: null, hasMore: false })),
     );
     await expect(
       loadDiscoverSourcePage({ ...input, platform: "unsupported" }, deps),
     ).rejects.toThrow("supported Discover platform");
   });
+});
+
+it("continues through distinct free creator batches, caches retries, and falls through to search when exhausted", async () => {
+  const deps = dependencies();
+  const publisherPage = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [post("one", "YouTube", true)], nextCursor: "1:8" })
+    .mockResolvedValueOnce({ items: [post("two", "YouTube", true)], nextCursor: "1:16" })
+    .mockResolvedValueOnce({ items: [], nextCursor: null });
+  const request = { ...input, automatic: true, publisherPage };
+  const one = await loadDiscoverSourcePage(request, deps);
+  expect((await loadDiscoverSourcePage(request, deps)).id).toBe(one.id);
+  const two = await loadDiscoverSourcePage({ ...request, cursor: one.id }, deps);
+  expect(two.items[0].title).toContain("two");
+  expect(publisherPage.mock.calls[1][0]).toBe("1:8");
+  expect(deps.fetch).not.toHaveBeenCalled();
+  await loadDiscoverSourcePage({ ...request, cursor: two.id }, deps);
+  expect(deps.fetch).toHaveBeenCalledWith(expect.objectContaining({ automatic: true }));
 });

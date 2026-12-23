@@ -451,7 +451,7 @@ function ProductsPage() {
             </button>
           </div>
         )}
-        <section className="relative overflow-hidden rounded-[34px] bg-[#17213a] p-6 text-white shadow-[0_30px_80px_-45px_rgba(23,33,58,0.8)] sm:p-8">
+        <section className="application-store-hero relative overflow-hidden p-6 sm:p-8">
           <div className="pointer-events-none absolute -right-16 -top-20 size-64 rounded-full bg-[#3478f6]/35 blur-2xl" />
           <div className="pointer-events-none absolute bottom-[-6rem] left-[40%] size-48 rounded-full bg-[#ffc928]/18 blur-2xl" />
           <div className="relative grid gap-7 lg:grid-cols-[1.2fr_1fr] lg:items-end">
@@ -460,7 +460,7 @@ function ProductsPage() {
                 <Sparkles className="size-3.5" /> Your creator business, inside this application
               </div>
               <h2 className="mt-4 max-w-xl font-ui-display text-4xl leading-[1.02] sm:text-5xl">
-                Turn beautiful blocks into things people can buy.
+                A little shop. A world of possibility.
               </h2>
               <p className="mt-4 max-w-xl text-sm leading-6 text-white/55">
                 this application hosts the product page, checkout hand-off, secure delivery,
@@ -707,7 +707,7 @@ function ProductsPage() {
 
 function HeroMetric({ label, value }: { label: string; value: string | number }) {
   return (
-    <div className="rounded-[22px] border border-white/10 bg-white/[0.07] p-4 backdrop-blur-xl">
+    <div className="application-store-metric rounded-[22px] p-4">
       <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/40">
         {label}
       </div>

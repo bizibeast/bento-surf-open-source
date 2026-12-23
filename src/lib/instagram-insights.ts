@@ -40,15 +40,15 @@ export function buildInstagramInsightsUrl({
   apiVersion,
   rangeDays,
   now = new Date(),
+  host = "graph.instagram.com",
 }: {
   accountId: string;
   apiVersion: string;
   rangeDays: 7 | 30;
   now?: Date;
+  host?: "graph.instagram.com" | "graph.facebook.com";
 }) {
-  const url = new URL(
-    `https://graph.instagram.com/${apiVersion}/${encodeURIComponent(accountId)}/insights`,
-  );
+  const url = new URL(`https://${host}/${apiVersion}/${encodeURIComponent(accountId)}/insights`);
   const until = Math.floor(now.getTime() / 1_000);
   url.searchParams.set("metric", INSTAGRAM_ACCOUNT_INSIGHT_METRICS.join(","));
   url.searchParams.set("period", "day");

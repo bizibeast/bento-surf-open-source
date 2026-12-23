@@ -1,3 +1,4 @@
+import { DiscoverTranscript } from "./DiscoverTranscript";
 import { useEffect, useRef, useState } from "react";
 import {
   Bookmark,
@@ -26,6 +27,7 @@ import {
   SiX,
   SiYoutube,
 } from "react-icons/si";
+import { instagramReelAudienceRatio } from "@/lib/content-discover-quality";
 import { DiscoverMedia } from "./DiscoverMedia";
 import {
   publicSourceUrl,
@@ -53,6 +55,7 @@ import {
 } from "./discover-utils";
 
 export type DiscoverActions = {
+  tikTokRestricted?: boolean;
   onLike: (id: string) => void;
   onSave: (id: string) => void;
   onUnsave?: (id: string) => void;
@@ -167,7 +170,7 @@ export function CreatorIdentity({
             onError={() => setFailedAvatar(avatar)}
           />
         ) : (
-          creatorName(displayItem).replace(/^@/, "").slice(0, 2).toUpperCase()
+          <PlatformIcon item={displayItem} />
         )}
       </span>
       <span className="discover-identity-text">
@@ -220,10 +223,36 @@ const statIcons = {
 function Stats({ item, detail = false }: { item: DiscoverRecommendation; detail?: boolean }) {
   const stats = visibleStats(item);
   const hasBaseline = Boolean(item.performanceBaseline);
+  const ratio = instagramReelAudienceRatio(item);
+  const showOutlier = ratio !== null && (ratio > 1 || detail);
   return (
     <div className={detail ? "discover-detail-stats" : "discover-stats"}>
+      {item.threadsProfile && (
+        <span className="discover-stat">Public profile · @{item.threadsProfile}</span>
+      )}
+      {item.instagramTopHashtag && (
+        <span className="discover-stat" title="Ranked by Instagram for this hashtag">
+          Top for #{item.instagramTopHashtag}
+        </span>
+      )}
+      {!item.instagramTopHashtag && item.instagramRecentHashtag && (
+        <span className="discover-stat">Recent for #{item.instagramRecentHashtag}</span>
+      )}
+      {item.threadsTopTopic && (
+        <span className="discover-stat">Top for {item.threadsTopTopic} on Threads</span>
+      )}
+      {showOutlier && (
+        <span
+          className={detail ? "discover-stat-tile discover-outlier" : "discover-outlier"}
+          title="Reported Reel views divided by creator followers"
+        >
+          {ratio > 1 ? "Outlier · " : ""}
+          {ratio > 1 && ratio < 1.01 ? ">1" : Number(ratio.toFixed(2))}×
+          {detail && <small>views / followers</small>}
+        </span>
+      )}
       {detail && hasBaseline && <Outlier item={item} detail />}
-      {(detail ? stats : stats.slice(0, 2)).map(([label, value]) => {
+      {stats.map(([label, value]) => {
         const Icon = statIcons[label];
         return (
           <span
@@ -233,14 +262,16 @@ function Stats({ item, detail = false }: { item: DiscoverRecommendation; detail?
           >
             <span>
               <Icon aria-hidden="true" />
-              {formatStat(value, label === "Engagement rate")}
+              {detail && label !== "Engagement rate"
+                ? value.toLocaleString()
+                : formatStat(value, label === "Engagement rate")}
             </span>
             {detail && <small>{label.toLowerCase()}</small>}
           </span>
         );
       })}
       {!detail && hasBaseline && <Outlier item={item} />}
-      {!stats.length && !hasBaseline && (
+      {!stats.length && !hasBaseline && !showOutlier && (
         <span className="discover-metrics-unavailable">Metrics unavailable</span>
       )}
     </div>
@@ -259,7 +290,7 @@ function Outlier({ item, detail = false }: { item: DiscoverRecommendation; detai
     >
       <span>
         <Zap aria-hidden="true" />
-        {ratio}×
+        {ratio}×{!detail && item.platform === "Instagram" ? " median" : ""}
       </span>
       {detail && (
         <small>
@@ -292,7 +323,9 @@ export function DiscoverPostCard({
     hasMedia &&
     (item.mediaType === "video" ||
       ["youtube", "tiktok", "instagram"].includes(platformName(item).toLowerCase()));
-  const image = hasMedia ? <DiscoverMedia item={item} /> : null;
+  const image = hasMedia ? (
+    <DiscoverMedia tikTokRestricted={actions.tikTokRestricted} item={item} />
+  ) : null;
   const sourceUrl = publicSourceUrl(item.sourceUrl);
   const summaryBody = item.summary.startsWith(item.title)
     ? item.summary.slice(item.title.length).trim()
@@ -454,7 +487,7 @@ export function DiscoverPostDialog({
             </div>
             <div className="discover-dialog-body">
               <div className="discover-detail-preview">
-                <DiscoverMedia item={item} detail />
+                <DiscoverMedia tikTokRestricted={actions.tikTokRestricted} item={item} detail />
                 <CreatorIdentity
                   item={item}
                   now={now}
@@ -508,6 +541,12 @@ export function DiscoverPostDialog({
                 </p>
               )}
               <Stats item={item} detail />
+              {sourceUrl &&
+                !(actions.tikTokRestricted && item.platform === "TikTok") &&
+                (["Video", "Reel"].includes(discoverMediaLabel(item)) ||
+                  item.media?.some((asset) => asset.type === "video")) && (
+                  <DiscoverTranscript url={sourceUrl} platform={platformName(item)} />
+                )}
               <section className="discover-text-panel" aria-label="Post text">
                 <div className="discover-panel-heading">
                   <h3>Post text</h3>

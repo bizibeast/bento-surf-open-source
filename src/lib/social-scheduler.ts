@@ -1,3 +1,4 @@
+import { youtubeSettingsError, youtubeUploadSettingsSchema } from "./youtube-settings";
 import {
   xThreadRepliesSchema,
   linkedInFirstCommentSchema,
@@ -8,7 +9,14 @@ import { scheduledPostAutoDmSchemas } from "./scheduled-post-auto-dm";
 import { z } from "zod";
 import { socialMediaSizeError } from "./social-media-limits";
 import { normalizeDashes } from "./text/dashes";
-import { SOCIAL_IMAGE_OPTIMIZATION_MAX_BYTES } from "./social-provider-media";
+import {
+  SOCIAL_IMAGE_OPTIMIZATION_MAX_BYTES,
+  INSTAGRAM_CAROUSEL_MAX_ITEMS,
+  THREADS_CAROUSEL_MAX_ITEMS,
+  TIKTOK_IMAGE_MAX_COUNT,
+  LINKEDIN_IMAGE_MAX_COUNT,
+  X_IMAGE_MAX_COUNT,
+} from "./social-provider-media";
 import { isoToZonedDateTimeInput, zonedDateTimeInputToIso } from "./local-datetime";
 import { isValidTimeZone } from "./timezones";
 import { validSocialMentions } from "./social-mentions";
@@ -35,6 +43,9 @@ export const SOCIAL_PROVIDERS = [
 ] as const;
 
 export type SocialProvider = (typeof SOCIAL_PROVIDERS)[number];
+
+// Request ceiling; each selected destination still applies its own media limits.
+export const SCHEDULER_MAX_MEDIA = TIKTOK_IMAGE_MAX_COUNT;
 
 /** Providers kept in code but not offered in Connect UI until external access is approved. */
 export const HIDDEN_SOCIAL_PROVIDERS = ["reddit"] as const satisfies readonly SocialProvider[];
@@ -524,9 +535,9 @@ export function schedulerMediaCompatibility(
         ...SCHEDULER_INPUT_DOCUMENT_MIME_TYPES,
       ],
       accept: ["image/*", "video/*", ".pdf"].join(","),
-      maxMedia: 10,
+      maxMedia: SCHEDULER_MAX_MEDIA,
       disabled: false,
-      summary: "Select destinations to see their shared media rules.",
+      summary: `Up to ${SCHEDULER_MAX_MEDIA} files per draft. Select destinations to see their shared media rules.`,
     };
   }
 
@@ -580,14 +591,18 @@ export function schedulerMediaCompatibility(
     accept: acceptParts.join(","),
     maxMedia,
     disabled: false,
-    summary: `${maxMedia} ${format}${maxMedia === 1 ? "" : " files"} per post for the selected destinations. Images are saved as JPEG for network compatibility.`,
+    summary:
+      maxMedia > 1 &&
+      selectedProviders.some((provider) => provider === "facebook" || provider === "threads")
+        ? `Up to ${maxMedia} images or one video per post. Images are saved as JPEG for network compatibility.`
+        : `${maxMedia} ${format}${maxMedia === 1 ? "" : " files"} per post for the selected destinations. Images are saved as JPEG for network compatibility.`,
   };
 }
 
 export function prepareSchedulerMediaFiles<T extends { type: string; name?: string }>(
   files: readonly T[],
   currentCount: number,
-  maxMedia = 10,
+  maxMedia = SCHEDULER_MAX_MEDIA,
   allowedKinds: readonly SchedulerMediaKind[] = ["image", "video", "file"],
   allowedMimeTypes: readonly string[] = [],
 ) {
@@ -969,7 +984,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     // Meta Content Publishing accepts JPEG images only; videos are MP4/MOV.
     imageMimeTypes: ["image/jpeg"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 10,
+    maxMedia: INSTAGRAM_CAROUSEL_MAX_ITEMS,
     videoCover: "image",
     setupNote: "Professional Instagram accounts can publish after Meta app review.",
   },
@@ -982,7 +997,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/png"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 1,
+    maxMedia: 10,
     setupNote: "Connect a Facebook Page you manage; personal timelines are not supported.",
   },
   threads: {
@@ -994,7 +1009,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/png"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 1,
+    maxMedia: THREADS_CAROUSEL_MAX_ITEMS,
     setupNote: "Publishing uses Meta's official Threads API.",
   },
   tiktok: {
@@ -1006,7 +1021,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/webp"],
     videoMimeTypes: ["video/mp4", "video/quicktime", "video/webm"],
-    maxMedia: 10,
+    maxMedia: TIKTOK_IMAGE_MAX_COUNT,
     videoCover: "timestamp",
     setupNote:
       "TikTok Login Kit and Content Posting are live; public Direct Posts still require TikTok's separate audit.",
@@ -1022,7 +1037,7 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     imageMimeTypes: ["image/jpeg", "image/png", "image/gif"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
     documentMimeTypes: [...SCHEDULER_INPUT_DOCUMENT_MIME_TYPES],
-    maxMedia: 20,
+    maxMedia: LINKEDIN_IMAGE_MAX_COUNT,
     setupNote: "Supports text, multi-image, video, and PDF/document posts for members.",
   },
   twitter: {
@@ -1034,9 +1049,8 @@ export const SOCIAL_PROVIDER_DEFINITIONS: Record<SocialProvider, SocialProviderD
     supportsVideo: true,
     imageMimeTypes: ["image/jpeg", "image/png", "image/gif", "image/webp"],
     videoMimeTypes: ["video/mp4", "video/quicktime"],
-    maxMedia: 4,
-    setupNote:
-      "Supports text, up to 4 images, one GIF, or one video. Reconnect X after enabling media.write if uploads fail.",
+    maxMedia: X_IMAGE_MAX_COUNT,
+    setupNote: `Supports text, up to ${X_IMAGE_MAX_COUNT} images, one GIF, or one video. Reconnect X after enabling media.write if uploads fail.`,
   },
   youtube: {
     name: "YouTube",
@@ -1147,7 +1161,7 @@ export const socialPostInputSchema = z
     scheduledAt: z.string().datetime({ offset: true }).nullable(),
     timezone: z.string().min(1).max(100).default("UTC"),
     connectionIds: z.array(z.string().uuid()).max(20),
-    media: z.array(schedulerMediaSchema).max(10).default([]),
+    media: z.array(schedulerMediaSchema).max(SCHEDULER_MAX_MEDIA).default([]),
     providerSettings: z.record(z.string(), z.record(z.string(), z.unknown())).default({}),
     connectionOverrides: z
       .record(
@@ -1241,6 +1255,34 @@ export const socialPostInputSchema = z
     }
     const reddit = value.providerSettings.reddit || {};
     const instagram = value.providerSettings.instagram || {};
+    if (instagram.isAiGenerated !== undefined && typeof instagram.isAiGenerated !== "boolean") {
+      context.addIssue({
+        code: "custom",
+        message: "Choose whether this Instagram post contains AI-generated content.",
+        path: ["providerSettings", "instagram", "isAiGenerated"],
+      });
+    }
+    const youtubeSettings = value.providerSettings.youtube;
+    if (youtubeSettings) {
+      const parsed = youtubeUploadSettingsSchema.safeParse(youtubeSettings);
+      if (!parsed.success)
+        for (const issue of parsed.error.issues)
+          context.addIssue({ ...issue, path: ["providerSettings", "youtube", ...issue.path] });
+      if (!value.asDraft && youtubeSettings.publishAt) {
+        const publishAt = Date.parse(String(youtubeSettings.publishAt));
+        if (
+          youtubeSettings.youtubePrivacy !== "private" ||
+          publishAt <= Date.now() ||
+          (value.scheduledAt && publishAt <= Date.parse(value.scheduledAt))
+        )
+          context.addIssue({
+            code: "custom",
+            path: ["providerSettings", "youtube", "publishAt"],
+            message:
+              "YouTube publish time must be in the future, after Bento uploads the video, with Private visibility.",
+          });
+      }
+    }
     const twitter = value.providerSettings.twitter || {};
     if (twitter.xCommunity != null) {
       const shape = xCommunityDraftSchema.safeParse(twitter.xCommunity);
@@ -1439,6 +1481,16 @@ function hasInvalidPublishingText(text: string) {
   return false;
 }
 
+export function metaPhotoBatchError(provider: "facebook" | "threads", media: SchedulerMedia[]) {
+  const { name, maxMedia } = SOCIAL_PROVIDER_DEFINITIONS[provider];
+  if (
+    media.length > maxMedia ||
+    (media.length > 1 && media.some((item) => !item.mimeType.startsWith("image/")))
+  )
+    return `${name} supports up to ${maxMedia} images or one video per post.`;
+  return null;
+}
+
 export function validatePostForProviders(
   body: string,
   media: SchedulerMedia[],
@@ -1494,6 +1546,13 @@ export function validatePostForProviders(
       const communityError = xCommunityError(settings);
       if (communityError) {
         errors.twitter = communityError;
+        continue;
+      }
+    }
+    if (provider === "facebook" || provider === "threads") {
+      const error = metaPhotoBatchError(provider, media);
+      if (error) {
+        errors[provider] = error;
         continue;
       }
     }
@@ -1570,6 +1629,11 @@ export function validatePostForProviders(
         ? normalizeDashes(youtubeDescriptionFrom(providerBody, settings))
         : providerBody;
     if (provider === "youtube") {
+      const settingsError = youtubeSettingsError(settings);
+      if (settingsError) {
+        errors.youtube = settingsError;
+        continue;
+      }
       if (youtubeDescriptionBytes(textForLimit) > 5_000) {
         errors.youtube =
           "YouTube descriptions allow 5,000 UTF-8 bytes. Shorten the description before publishing.";
@@ -1704,8 +1768,8 @@ export function validatePostForProviders(
         errors.twitter = "X accepts one GIF per post.";
         continue;
       }
-      if (stills.length > 4) {
-        errors.twitter = "X accepts up to 4 images per post.";
+      if (stills.length > X_IMAGE_MAX_COUNT) {
+        errors.twitter = `X accepts up to ${X_IMAGE_MAX_COUNT} images per post.`;
         continue;
       }
     }

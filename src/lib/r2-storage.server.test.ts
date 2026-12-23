@@ -224,6 +224,36 @@ describe("R2 media storage paths", () => {
     expect(input).not.toHaveBeenCalled();
   });
 
+  it("delivers the original JPEG to Instagram without reading the cached WebP preview", async () => {
+    const { bucket } = mockBucket();
+    const key = "users/user-123/social-variants/carousel.jpg";
+    const bytes = new Uint8Array(400 * 1024);
+    bytes.set([0xff, 0xd8, 0xff]);
+    bucket.get = vi.fn(async () => ({
+      ...storedObject(key, bytes.length),
+      body: new Response(bytes).body,
+      writeHttpMetadata(headers: Headers) {
+        headers.set("content-type", "image/jpeg");
+      },
+    })) as unknown as R2Bucket["get"];
+    const input = vi.fn();
+    const open = vi.fn();
+    vi.stubGlobal("caches", { open });
+    try {
+      const response = await handleR2StorageRequest(
+        new Request(`https://bento.surf/cdn/${key}?original=1&w=640`),
+        { MEDIA_BUCKET: bucket, IMAGES: { input } as unknown as ImagesBinding },
+        { waitUntil: vi.fn() },
+      );
+      expect(response?.headers.get("content-type")).toBe("image/jpeg");
+      expect(new Uint8Array(await response!.arrayBuffer())).toEqual(bytes);
+      expect(input).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("resizes a large avatar when no width is requested", async () => {
     const { bucket } = mockBucket();
     const key = "avatars/user-123/avatar.png";

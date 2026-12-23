@@ -136,7 +136,7 @@ it("pins PWYW checkout amounts while concurrent buyers reuse the minimum-price c
   const checkout = (amount: number) =>
     createDodoCommerceCheckout({
       product: { ...payWhatYouWantProduct, price_amount: amount },
-      email: "buyer@example.com",
+      email: `buyer-${amount}@example.com`,
       growth: {} as never,
     });
   await checkout(3500);
@@ -147,15 +147,18 @@ it("pins PWYW checkout amounts while concurrent buyers reuse the minimum-price c
     price: 1900,
     pay_what_you_want: true,
   });
-  expect(mocks.createCheckout.mock.calls.map(([body]) => body.product_cart)).toEqual([
-    [{ product_id: "remote-product", quantity: 1, amount: 3500 }],
-    [{ product_id: "remote-product", quantity: 1, amount: 4200 }],
-    [{ product_id: "remote-product", quantity: 1, amount: 4900 }],
-  ]);
-  for (const [body] of mocks.createCheckout.mock.calls) {
+  const requests = mocks.createCheckout.mock.calls.map(([body]) => body);
+  expect(requests).toHaveLength(3);
+  expect(sessions).toHaveLength(3);
+  for (const amount of [3500, 4200, 4900]) {
+    const email = `buyer-${amount}@example.com`;
+    const body = requests.find((request) => request.customer.email === email);
+    expect(sessions).toContainEqual(
+      expect.objectContaining({ buyer_email: email, gross_amount: amount }),
+    );
+    expect(body.product_cart).toEqual([{ product_id: "remote-product", quantity: 1, amount }]);
     expect(body.feature_flags.allow_discount_code).toBe(false);
   }
-  expect(sessions.map((row) => row.gross_amount)).toEqual([3500, 4200, 4900]);
   for (const row of sessions) {
     expect(row.metadata).toMatchObject({ provider_product_id: "remote-product" });
   }

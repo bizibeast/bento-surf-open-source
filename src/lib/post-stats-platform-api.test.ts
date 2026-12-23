@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   readOwnedInstagramPost,
+  readFacebookPagePost,
   readInstagramBusinessDiscoveryPost,
   readOwnedLinkedInPost,
   type PostStatsConnection,
@@ -270,4 +271,23 @@ describe("LinkedIn owner identity and metric semantics", () => {
         ?.counts.views,
     ).toBeUndefined();
   });
+});
+
+it.each([
+  { is_published: false },
+  { from: { id: "2" } },
+  { id: "123_999" },
+  { permalink_url: "https://www.facebook.com/other/posts/999" },
+])("rejects mismatched or unpublished direct Page data %o", async (override) => {
+  const link = "https://www.facebook.com/123/posts/456";
+  const fetcher = vi.fn().mockResolvedValue(
+    Response.json({
+      id: "123_456",
+      from: { id: "123" },
+      is_published: true,
+      permalink_url: link,
+      ...override,
+    }),
+  );
+  expect(await readFacebookPagePost(link, "123", "456", "operator", { fetcher })).toBeNull();
 });

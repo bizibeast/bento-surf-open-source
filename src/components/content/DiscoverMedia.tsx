@@ -1,3 +1,5 @@
+import { MetaVisual } from "./MetaVisual";
+import { MetaPostPreview } from "./MetaPostPreview";
 import { discoverMediaLabel } from "./discover-utils";
 import { useState } from "react";
 import { useTheme } from "next-themes";
@@ -14,25 +16,53 @@ import {
 export function DiscoverMedia({
   item,
   detail = false,
+  tikTokRestricted = false,
 }: {
   item: DiscoverRecommendation;
   detail?: boolean;
+  tikTokRestricted?: boolean;
 }) {
   const { resolvedTheme } = useTheme();
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const [failedVideo, setFailedVideo] = useState(false);
   const [index, setIndex] = useState(0);
   const [embedReady, setEmbedReady] = useState(false);
-  const embed = sourcePostEmbed(item.sourceUrl, resolvedTheme === "dark");
+  const restricted = tikTokRestricted && item.platform === "TikTok";
+  const embed = restricted ? null : sourcePostEmbed(item.sourceUrl, resolvedTheme === "dark");
   const media = sourcePresentation(item).media || [];
   const asset = media[Math.min(index, Math.max(0, media.length - 1))];
   const poster = sourceThumbnail(item);
   const image = asset?.type === "image" ? asset.url : poster;
-  const video = detail && asset?.type === "video" && !failedVideo ? asset.url : null;
+  const video = !restricted && detail && asset?.type === "video" && !failedVideo ? asset.url : null;
   const useEmbed =
     embed && (detail ? !video && asset?.type !== "image" : !image || failedImage === image);
+  const officialPreview = Boolean(
+    detail && useEmbed && ["Facebook", "Instagram"].includes(item.platform || ""),
+  );
   const isVideo = item.mediaType === "video" || embed?.label === "Video" || embed?.label === "Reel";
   const vertical = embed?.vertical && (detail || isVideo);
+  if (
+    !detail &&
+    item.sourceUrl &&
+    media.length &&
+    (item.platform === "Instagram" || item.platform === "Threads")
+  ) {
+    return (
+      <MetaVisual
+        key={item.sourceUrl}
+        label={item.title}
+        url={item.sourceUrl}
+        assets={media}
+        poster={asset?.thumbnailUrl || item.thumbnailUrl}
+        platform={item.platform}
+        kind={item.mediaType}
+      />
+    );
+  }
+  if (restricted && (detail || failedImage === image || !image))
+    return detail ? (
+      <p className="my-3 text-sm text-muted-foreground">TikTok playback is unavailable in India.</p>
+    ) : null;
   if (!image && !video && !embed) return null;
   return (
     <div
@@ -48,6 +78,12 @@ export function DiscoverMedia({
           preload="metadata"
           aria-label={`Play ${item.title}`}
           onError={() => setFailedVideo(true)}
+        />
+      ) : officialPreview && item.sourceUrl ? (
+        <MetaPostPreview
+          key={item.sourceUrl}
+          url={item.sourceUrl}
+          title={`Original post: ${item.title}`}
         />
       ) : useEmbed ? (
         <iframe
@@ -87,14 +123,14 @@ export function DiscoverMedia({
             {discoverMediaLabel(item)}
             {media.length > 1 && ` · ${media.length}`}
           </span>
-          {isVideo && image && (
+          {!restricted && isVideo && image && (
             <span className="discover-play" aria-hidden="true">
               <Play fill="currentColor" />
             </span>
           )}
         </>
       )}
-      {detail && useEmbed && !embedReady && (
+      {detail && useEmbed && !officialPreview && !embedReady && (
         <div className="discover-embed-loading" aria-label="Loading original post">
           {poster && <DecodedImage src={poster} alt="" />}
           <span role="status">Loading original post…</span>

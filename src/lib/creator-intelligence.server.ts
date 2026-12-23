@@ -56,6 +56,7 @@ function isSocialRequest(query: string) {
 }
 
 type BrainContextRow = Parameters<typeof isTrustedBrainItem>[0] & {
+  id: string;
   kind: string;
   title: string;
   content: string;
@@ -63,6 +64,8 @@ type BrainContextRow = Parameters<typeof isTrustedBrainItem>[0] & {
 };
 
 type SocialContextRow = {
+  id: string;
+  connection_id: string;
   provider: string;
   content_type: string;
   published_at: string;
@@ -81,6 +84,8 @@ function socialPerformance(row: SocialContextRow) {
   if (!isPublicSocialProvider(row.provider)) return [];
   return [
     {
+      id: row.id,
+      connectionId: row.connection_id,
       platform: row.provider,
       format: row.content_type,
       publishedAt: row.published_at,
@@ -113,7 +118,7 @@ export async function getCreatorIntelligence(input: { userId: string; query?: st
     db()
       .from("creator_brain_items")
       .select(
-        "kind,title,content,provenance,source_url,source_ref,status,locked,tags,evidence_verification",
+        "id,kind,title,content,provenance,source_url,source_ref,status,locked,tags,evidence_verification",
       )
       .eq("user_id", workspaceId)
       .eq("status", "confirmed")
@@ -130,7 +135,7 @@ export async function getCreatorIntelligence(input: { userId: string; query?: st
       ? db()
           .from("social_content_insights")
           .select(
-            "provider,content_type,published_at,fetched_at,views,impressions,reach,engagements",
+            "id,connection_id,provider,content_type,published_at,fetched_at,views,impressions,reach,engagements",
           )
           .eq("user_id", workspaceId)
           .in("provider", platforms)
@@ -160,6 +165,11 @@ export async function getCreatorIntelligence(input: { userId: string; query?: st
 
   return {
     preferences,
+    dataAccess: {
+      brain: "read_brain_documents",
+      performance: "list_social_performance",
+      note: "Compact context is a bounded sample. Read full documents and paginated captions/metrics before drawing performance conclusions.",
+    },
     profile: profile.data
       ? {
           goal: profile.data.goal === "reach_growth" ? "reach_growth" : "consistent_publishing",
@@ -173,6 +183,10 @@ export async function getCreatorIntelligence(input: { userId: string; query?: st
       : null,
     brain: {
       hasConfirmedProfile,
+      writingVoiceDocumentId: voice?.id ?? null,
+      writingVoiceTruncated:
+        !preferences.voice &&
+        Boolean(voice && brainDocumentBody(voice.content, voice.title).length > 600),
       creativePreferences: confirmed
         .filter(
           (item) => item.provenance === "creator" && item.tags?.includes("creative-preference"),
@@ -200,6 +214,11 @@ export async function getCreatorIntelligence(input: { userId: string; query?: st
     social: includeSocial
       ? {
           since,
+          coverage: {
+            limit: RECENT_SOCIAL_LIMIT,
+            selection: "most_recent" as const,
+            mayHaveMore: (insights.data?.length ?? 0) >= RECENT_SOCIAL_LIMIT,
+          },
           posts: ((insights.data ?? []) as SocialContextRow[]).flatMap(socialPerformance),
         }
       : null,

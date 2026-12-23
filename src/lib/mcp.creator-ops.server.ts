@@ -1820,7 +1820,7 @@ export async function updateCreatorProfile(context: CreatorMcpContext, input: un
 
 export async function getAnalyticsWorkspace(
   context: CreatorMcpContext,
-  input: { range: "today" | "3d" | "7d" | "30d" | "90d" | "all" },
+  input: { range: "today" | "3d" | "7d" | "30d" | "90d" | "all"; includeSite?: boolean },
 ) {
   const { timeZone, start, startTimestamp, historyDays } = await mcpAnalyticsWindow(
     context,
@@ -1833,10 +1833,12 @@ export async function getAnalyticsWorkspace(
     .eq("user_id", context.userId);
   if (startTimestamp) contentQuery = contentQuery.gte("published_at", startTimestamp);
   const [analytics, social, content] = await Promise.all([
-    (context.supabase as any).rpc("get_creator_analytics", {
-      p_start_date: start,
-      p_timezone: timeZone,
-    }),
+    input.includeSite === false
+      ? Promise.resolve({ data: null, error: null })
+      : (context.supabase as any).rpc("get_creator_analytics", {
+          p_start_date: start,
+          p_timezone: timeZone,
+        }),
     admin
       .from("social_analytics_snapshots")
       .select(SOCIAL_ACCOUNT_FIELDS)
@@ -1854,12 +1856,18 @@ export async function getAnalyticsWorkspace(
     effectiveStart: start,
     historyDays,
     dataAccess: {
-      tool: "read_workspace_data",
+      tool: "list_social_performance",
       collections: ["social_accounts", "social_posts", "social_history"],
       recentPostLimit: 100,
       note: "Snapshots are the latest stored values; use social_history for time-series rows. No provider refresh is performed.",
     },
-    site: analytics.data || {},
+    site: input.includeSite === false ? null : analytics.data || {},
+    ...(input.includeSite === false
+      ? {
+          siteNote:
+            "Site rollups are available from this workspace in Bento. Social metrics below use the selected workspace.",
+        }
+      : {}),
     socialSnapshots: social.data || [],
     socialContent: content.data || [],
   };

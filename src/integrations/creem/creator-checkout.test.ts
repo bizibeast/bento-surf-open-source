@@ -128,7 +128,7 @@ it("pins PWYW checkout amounts while concurrent buyers reuse the minimum-price c
   const checkout = (amount: number) =>
     createCreemCommerceCheckout({
       product: { ...payWhatYouWantProduct, price_amount: amount },
-      email: "buyer@example.com",
+      email: `buyer-${amount}@example.com`,
       growth: {} as never,
     });
   await checkout(3500);
@@ -137,12 +137,18 @@ it("pins PWYW checkout amounts while concurrent buyers reuse the minimum-price c
   const checkoutCalls = mocks.request.mock.calls.filter((call) => call[2] === "/v1/checkouts");
   expect(productCalls).toHaveLength(1);
   expect(productCalls[0][3].body).toMatchObject({ price: 1900, billing_type: "onetime" });
-  expect(checkoutCalls.map((call) => call[3].body.custom_price)).toEqual([3500, 4200, 4900]);
-  for (const call of checkoutCalls) {
-    expect(call[3].body).toMatchObject({ product_id: "remote-product", units: 1 });
-    expect(call[3].body).not.toHaveProperty("discount_code");
+  const requests = checkoutCalls.map((call) => call[3].body);
+  expect(requests).toHaveLength(3);
+  expect(sessions).toHaveLength(3);
+  for (const amount of [3500, 4200, 4900]) {
+    const email = `buyer-${amount}@example.com`;
+    const body = requests.find((request) => request.customer.email === email);
+    expect(sessions).toContainEqual(
+      expect.objectContaining({ buyer_email: email, gross_amount: amount }),
+    );
+    expect(body).toMatchObject({ product_id: "remote-product", units: 1, custom_price: amount });
+    expect(body).not.toHaveProperty("discount_code");
   }
-  expect(sessions.map((row) => row.gross_amount)).toEqual([3500, 4200, 4900]);
   for (const row of sessions) {
     expect(row.metadata).toMatchObject({
       provider_product_id: "remote-product",

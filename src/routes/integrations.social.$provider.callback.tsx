@@ -78,6 +78,14 @@ function SocialCallback() {
           `${connected} ${definition.name} account${connected === 1 ? "" : "s"} connected.`,
         );
         window.setTimeout(() => {
+          if (result.manageMeta) {
+            void navigate({ to: "/post-scheduler", search: { view: "published" }, replace: true });
+            return;
+          }
+          if (result.discover) {
+            void navigate({ to: "/content", search: { tab: "discover" }, replace: true });
+            return;
+          }
           if (window.sessionStorage.getItem("bentoOnboardingSocialReturn")) {
             window.sessionStorage.removeItem("bentoOnboardingSocialReturn");
             void navigate({ to: "/onboarding", replace: true });

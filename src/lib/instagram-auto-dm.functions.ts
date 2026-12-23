@@ -1,3 +1,9 @@
+import {
+  instagramDmLimitInputSchema,
+  DEFAULT_INSTAGRAM_DM_HOURLY_LIMIT,
+} from "./instagram-dm-limits";
+import { validAutoDmDestination } from "./auto-dm-links.server";
+import { writeInstagramDmHourlyLimit } from "./instagram-dm-limit-settings.server";
 import { loadAutoDmMetrics } from "./auto-dm-metrics.server";
 import { metaDmSafetyReason } from "./meta-auto-dm-safety";
 /* eslint-disable @typescript-eslint/no-explicit-any -- New service-role tables are typed after the migration is deployed. */
@@ -104,7 +110,7 @@ async function dashboard(userId: string, plan?: PlanId) {
           .select("*, automation:instagram_dm_automations(name)")
           .in("connection_id", connectionIds)
           .or(
-            "status.neq.ignored,error_code.in.(recipient_preference_updated,recipient_opted_out,recipient_cooldown,account_budget,account_paused,recipient_missing)",
+            "status.neq.ignored,error_code.in.(recipient_preference_updated,recipient_opted_out,recipient_cooldown,account_budget,account_paused,recipient_missing,delivery_window_expired)",
           )
           .order("created_at", { ascending: false })
           .limit(50)
@@ -124,7 +130,20 @@ async function dashboard(userId: string, plan?: PlanId) {
     throw new Error("Unable to load Instagram automations.");
   }
 
-  const metrics = await loadAutoDmMetrics(userId, "instagram");
+  const [metrics, limits, linkMetrics] = await Promise.all([
+    loadAutoDmMetrics(userId, "instagram"),
+    (supabaseAdmin as any).rpc("instagram_dm_delivery_status", { p_user_id: userId }),
+    (supabaseAdmin as any).rpc("instagram_dm_link_metrics", { p_user_id: userId }),
+  ]);
+  if (limits.error || linkMetrics.error)
+    throw new Error("Unable to load Instagram delivery settings.");
+  const deliveryByConnection = new Map<string, any>(
+    (limits.data || []).map((row: any) => [row.connection_id, row]),
+  );
+  for (const row of linkMetrics.data || []) {
+    const metric = metrics.get(row.automation_id);
+    if (metric) metric.clicks = Number(row.clicks);
+  }
   const byId = new Map(connections.map((connection) => [connection.id, connection]));
   return {
     locked: false,
@@ -140,7 +159,14 @@ async function dashboard(userId: string, plan?: PlanId) {
     ),
     connections: connections.map((connection) => {
       const readiness = getInstagramConnectionReadiness(connection);
+      const delivery = deliveryByConnection.get(connection.id);
       return {
+        deliveryStatus: {
+          hourlyLimit: delivery?.hourly_limit ?? DEFAULT_INSTAGRAM_DM_HOURLY_LIMIT,
+          usedThisHour: Number(delivery?.used_this_hour || 0),
+          queued: Number(delivery?.queued || 0),
+          nextAttemptAt: delivery?.next_attempt_at || null,
+        },
         ready: readiness.ready,
         needsReconnect: readiness.needsReconnect,
         readinessIssues: readiness.issues,
@@ -231,7 +257,8 @@ async function dashboard(userId: string, plan?: PlanId) {
       id: row.id,
       automationName: row.automation?.name || null,
       senderLabel: row.sender_username ? `@${row.sender_username}` : "Instagram user",
-      status: row.status,
+      status:
+        row.status === "failed" && row.error_code === "account_budget_wait" ? "queued" : row.status,
       emailCaptured: Boolean(row.captured_email),
       marketingConsent: Boolean(
         row.captured_email && row.automation?.email_marketing_consent_enabled,
@@ -275,6 +302,11 @@ export const saveInstagramAutoDmAutomation = createServerFn({ method: "POST" })
         connection.reauth_required
           ? "Reconnect Instagram to approve comments and messages before enabling this."
           : "Repair and verify this Instagram connection before enabling the automation.",
+      );
+    }
+    if (data.replyButtonUrl && !validAutoDmDestination(data.replyButtonUrl)) {
+      throw new Error(
+        "Use a public HTTPS destination without credentials or a redirect back to this site.",
       );
     }
     const row = {
@@ -643,3 +675,8 @@ export const getInstagramAutoDmMedia = createServerFn({ method: "GET" })
       );
     }
   });
+
+export const setInstagramDmHourlyLimit = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: unknown) => instagramDmLimitInputSchema.parse(input))
+  .handler(async ({ data, context }) => writeInstagramDmHourlyLimit(context.userId, data));
