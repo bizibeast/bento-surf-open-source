@@ -184,3 +184,18 @@ it("deduplicates a post discovered through multiple tracked creators", async () 
     ),
   ).toEqual([source("1")]);
 });
+
+it("returns matching Meta creator posts before starting other retrieval", async () => {
+  const post = { ...source("1"), platform: "Instagram", stats: { followers: 2000, views: 20_000 } };
+  const deps = {
+    metaPosts: vi.fn().mockResolvedValue([post]),
+    publicPosts: vi.fn(),
+    enrich: vi.fn(),
+    search: vi.fn(),
+    reddit: vi.fn(),
+  };
+  expect(await fetchTrackedCreatorPosts(creator("1"), locale, deps, { now })).toEqual([post]);
+  expect(deps.publicPosts).not.toHaveBeenCalled();
+  expect(deps.enrich).not.toHaveBeenCalled();
+  expect(deps.search).not.toHaveBeenCalled();
+});

@@ -57,11 +57,15 @@ import {
   downloadProviderMedia,
   openProviderMedia,
   providerMediaChunks,
+  INSTAGRAM_CAROUSEL_MAX_ITEMS,
+  TIKTOK_IMAGE_MAX_COUNT,
+  LINKEDIN_IMAGE_MAX_COUNT,
   LINKEDIN_DOCUMENT_MAX_BYTES,
   LINKEDIN_IMAGE_MAX_BYTES,
   LINKEDIN_VIDEO_MAX_BYTES,
   ProviderMediaDownloadError,
   X_GIF_MAX_BYTES,
+  X_IMAGE_MAX_COUNT,
   X_IMAGE_MAX_BYTES,
   X_MEDIA_CHUNK_BYTES,
   LINKEDIN_VIDEO_PART_BYTES,
@@ -407,6 +411,12 @@ export async function publishInstagram(
 ) {
   if (!media.length)
     throw new ProviderError("Instagram needs an image or video.", "media_required", false);
+  if (media.length > INSTAGRAM_CAROUSEL_MAX_ITEMS)
+    throw new ProviderError(
+      `Instagram accepts up to ${INSTAGRAM_CAROUSEL_MAX_ITEMS} images or videos per carousel.`,
+      "media_limit",
+      false,
+    );
 
   for (const item of media) {
     if (item.mimeType.startsWith("image/") && item.mimeType !== "image/jpeg") {
@@ -708,8 +718,12 @@ export async function publishLinkedIn(
   if (documents.length > 1) {
     throw new ProviderError("LinkedIn accepts one document per post.", "media_limit", false);
   }
-  if (images.length > 20) {
-    throw new ProviderError("LinkedIn accepts up to 20 images per post.", "media_limit", false);
+  if (images.length > LINKEDIN_IMAGE_MAX_COUNT) {
+    throw new ProviderError(
+      `LinkedIn accepts up to ${LINKEDIN_IMAGE_MAX_COUNT} images per post.`,
+      "media_limit",
+      false,
+    );
   }
 
   let content: Record<string, unknown> | undefined;
@@ -1484,8 +1498,12 @@ export async function publishX(
   if (gifs.length > 1) {
     throw new ProviderError("X accepts one GIF per post.", "media_limit", false);
   }
-  if (stills.length > 4) {
-    throw new ProviderError("X accepts up to 4 images per post.", "media_limit", false);
+  if (stills.length > X_IMAGE_MAX_COUNT) {
+    throw new ProviderError(
+      `X accepts up to ${X_IMAGE_MAX_COUNT} images per post.`,
+      "media_limit",
+      false,
+    );
   }
 
   const mediaIds: string[] = [];
@@ -2043,6 +2061,12 @@ export async function publishTikTok(
   const video = media.find((item) => item.mimeType.startsWith("video/"));
   if (!media.length)
     throw new ProviderError("TikTok needs an image or video.", "media_required", false);
+  if (media.length > TIKTOK_IMAGE_MAX_COUNT)
+    throw new ProviderError(
+      `TikTok accepts up to ${TIKTOK_IMAGE_MAX_COUNT} photos per post.`,
+      "media_limit",
+      false,
+    );
   if (video && media.length !== 1)
     throw new ProviderError(
       "TikTok cannot mix images and video in one post.",

@@ -54,6 +54,7 @@ export async function withWorkspaceManagedProviderBudget<T>(
 export type PaidResource =
   | "ai_microusd"
   | "public_ai_microusd"
+  | "discover_search_credits"
   | "bright_data_requests"
   | "brave_search_requests"
   | "x_read_units"

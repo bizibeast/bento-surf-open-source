@@ -4,6 +4,8 @@ import type { InstagramWebhookEvent } from "./instagram-auto-dm";
 
 const mocks = vi.hoisted(() => ({
   shouldProcess: true,
+  deferInstagramDmEvent: vi.fn(),
+  createAutoDmDeliveryLink: vi.fn(),
   connections: [] as Array<Record<string, unknown>>,
   automations: [] as Array<Record<string, unknown>>,
   runs: [] as Array<Record<string, unknown>>,
@@ -87,6 +89,13 @@ vi.mock("./meta-auto-dm-safety.server", () => ({
   claimMetaDmSend: mocks.claimMetaDmSend,
   handleMetaDmRecipientPreference: mocks.handleMetaDmRecipientPreference,
   noteMetaDmProviderRejection: mocks.noteMetaDmProviderRejection,
+}));
+
+vi.mock("./instagram-dm-deferred.server", () => ({
+  deferInstagramDmEvent: mocks.deferInstagramDmEvent,
+}));
+vi.mock("./auto-dm-links.server", () => ({
+  createAutoDmDeliveryLink: mocks.createAutoDmDeliveryLink,
 }));
 
 import {
@@ -175,6 +184,11 @@ async function testSenderHash(senderId: string) {
 describe("Instagram Auto-DM queue worker", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fetch.mockReset();
+    mocks.deferInstagramDmEvent.mockReset().mockResolvedValue(true);
+    mocks.createAutoDmDeliveryLink
+      .mockReset()
+      .mockResolvedValue("https://go.bento.surf/r?act=campaign&d=delivery&h=signed");
     vi.unstubAllEnvs();
     mocks.shouldProcess = true;
     mocks.connections.length = 0;
@@ -420,7 +434,40 @@ describe("Instagram Auto-DM queue worker", () => {
     );
   });
 
-  it("sends the single Send it action in the initial comment private reply", async () => {
+  it.each(["account_hourly_budget", "account_budget", "account_paused"])(
+    "persists %s waits without sending or marking them skipped",
+    async (reason) => {
+      mocks.connections.push(connection());
+      mocks.automations.push(automation("automation-b"));
+      mocks.claimMetaDmSend.mockResolvedValueOnce(reason);
+      await expect(
+        processInstagramDmQueueMessage({ kind: "instagram_dm_event", event: event() }),
+      ).resolves.toEqual({ queued: true });
+      expect(mocks.deferInstagramDmEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reason,
+          eventId: "event-1",
+          connectionId: "connection-b",
+          automationId: "automation-b",
+        }),
+      );
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      expect(mocks.updates.some((row) => row.values.status === "ignored")).toBe(false);
+    },
+  );
+
+  it("retries if saving a deferred message fails", async () => {
+    mocks.connections.push(connection());
+    mocks.automations.push(automation("automation-b"));
+    mocks.claimMetaDmSend.mockResolvedValueOnce("account_hourly_budget");
+    mocks.deferInstagramDmEvent.mockRejectedValueOnce(new Error("Database unavailable"));
+    await expect(
+      processInstagramDmQueueMessage({ kind: "instagram_dm_event", event: event() }),
+    ).rejects.toThrow("Database unavailable");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends a text-only confirmation request in the initial comment private reply", async () => {
     vi.stubEnv("APP_ENV", "production");
     mocks.connections.push(connection());
     mocks.automations.push(
@@ -456,14 +503,7 @@ describe("Instagram Auto-DM queue worker", () => {
     expect(payload).toEqual({
       recipient: { comment_id: "comment-b" },
       message: {
-        text: "I have the guide ready.\n\nTap Send it below, or reply Send it.",
-        quick_replies: [
-          {
-            content_type: "text",
-            title: "Send it",
-            payload: expect.stringMatching(/^bento:run:confirm:run-1:/),
-          },
-        ],
+        text: "I have the guide ready.\n\nReply YES.",
       },
     });
     expect(mocks.updates).toEqual(
@@ -545,7 +585,13 @@ describe("Instagram Auto-DM queue worker", () => {
           payload: {
             template_type: "button",
             text: "Here is the guide.",
-            buttons: [{ type: "web_url", url: "https://example.com/guide", title: "Get guide" }],
+            buttons: [
+              {
+                type: "web_url",
+                url: "https://go.bento.surf/r?act=campaign&d=delivery&h=signed",
+                title: "Get guide",
+              },
+            ],
           },
         },
       },

@@ -80,6 +80,13 @@ update public.provider_budget_policies set daily_limit=10,monthly_limit=10,works
         results = list(pool.map(lambda _: sql("select public.reserve_provider_usage('x_analytics_read_units',1,'11111111-1111-4111-8111-111111111111')").strip(), range(50)))
     assert results.count('t') == 10 and results.count('f') == 40, results
     print('PASS: X analytics opt-in, bounded initial import, workspace cap, isolated general reads, and 50 concurrent analytics reservations (10 accepted, 40 blocked).')
+    sql((root / 'supabase/migrations/20261201091500_discover_free_search_budget.sql').read_text())
+    def reserve_search(workspace):
+        return sql(f"select public.reserve_provider_usage('discover_search_credits',1,'{workspace}')").strip()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        same_workspace = list(pool.map(reserve_search, [uuid.uuid4()] * 12))
+        other_workspaces = list(pool.map(reserve_search, [uuid.uuid4() for _ in range(35)]))
+    assert same_workspace.count('t') == 5 and other_workspaces.count('t') == 25
     print('PASS: fail-closed policies, workspace/global boundaries, access grants, chat revisions, cleanup, and 50 concurrent reservations (10 accepted, 40 blocked).')
 
     sql("""create schema auth;

@@ -25,6 +25,8 @@ import { SchedulerRewrite } from "@/components/scheduler/SchedulerRewrite";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -196,7 +198,8 @@ function youtubeOptionsFrom(settings: Record<string, unknown>): Partial<YouTubeU
 }
 
 export const Route = createFileRoute("/_authenticated/post-scheduler")({
-  validateSearch: (search: Record<string, unknown>): { postId?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { postId?: string; view?: "published" } => ({
+    ...(search.view === "published" ? { view: "published" as const } : {}),
     postId:
       typeof search.postId === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -653,6 +656,7 @@ export function createAvatarRepairHandler(input: {
   };
 }
 
+const PublishedMetaPosts = lazy(() => import("@/components/scheduler/MetaManagement"));
 function SchedulerPage() {
   const queryClient = useQueryClient();
   const activity = usePageActivity();
@@ -820,7 +824,10 @@ function SchedulerPage() {
     maxHeight: number;
   } | null>(null);
   const [postingSettingsOpen, setPostingSettingsOpen] = useState(false);
-  const [postListView, setPostListView] = useState<"drafts" | "published">("drafts");
+  const { postId: requestedPostId, view: requestedView } = Route.useSearch();
+  const [postListView, setPostListView] = useState<"drafts" | "published">(
+    requestedView ?? "drafts",
+  );
   const [publishingPostId, setPublishingPostId] = useState<string | null>(null);
   const [viewingPostId, setViewingPostId] = useState<string | null>(null);
   const [postPendingDelete, setPostPendingDelete] = useState<SchedulerPost | null>(null);
@@ -1257,7 +1264,6 @@ function SchedulerPage() {
     setComposeOpen(true);
   };
 
-  const { postId: requestedPostId } = Route.useSearch();
   const deepLinkedPost = useQuery({
     queryKey: ["social-scheduler-post", requestedPostId],
     queryFn: () => getSocialDraftById({ data: { postId: requestedPostId! } }),
@@ -2451,10 +2457,7 @@ function SchedulerPage() {
       mediaCompatibility.allowedKinds,
       mediaCompatibility.allowedMimeTypes,
     );
-    const requireFullBatch = connectedProviders.some(
-      (provider) => provider === "facebook" || provider === "threads",
-    );
-    if (requireFullBatch && (selection.overflowCount || selection.rejectedCount)) {
+    if (selection.overflowCount || selection.rejectedCount) {
       const message = `No files added. ${mediaCompatibility.summary}`;
       setUploadError(message);
       toast.error(message);
@@ -2504,7 +2507,7 @@ function SchedulerPage() {
     mediaUploadController.current = controller;
     try {
       // Prepare one file at a time so a carousel cannot run several encoders
-      // simultaneously on a phone. Keep successful files when another fails.
+      // simultaneously on a phone. Attach the batch only when every file succeeds.
       const results: PromiseSettledResult<Awaited<ReturnType<typeof uploadFileResult>>>[] = [];
       for (const file of selection.accepted) {
         controller.signal.throwIfAborted();
@@ -2589,7 +2592,7 @@ function SchedulerPage() {
           : [],
       );
       const failedCount = failures.length + (results.length - uploaded.length - failures.length);
-      if (requireFullBatch && failedCount) {
+      if (failedCount) {
         throw new Error(
           `No files added. ${failures[0] || "Upload failed. Please retry the batch."}`,
         );
@@ -2598,14 +2601,7 @@ function SchedulerPage() {
         ...current,
         ...uploaded.map((item) => ({ ...item, url: item.publicUrl || "" })),
       ]);
-      if (failedCount || selection.rejectedCount || selection.overflowCount) {
-        const skipped = failedCount + selection.rejectedCount + selection.overflowCount;
-        const message =
-          failures[0] ||
-          `${uploaded.length} file${uploaded.length === 1 ? "" : "s"} uploaded. ${skipped} could not be added.`;
-        setUploadError(message);
-        toast.error(message);
-      } else if (uploaded.length) {
+      if (uploaded.length) {
         setUploadError(null);
         toast.success(
           `${uploaded.length} file${uploaded.length === 1 ? "" : "s"} added to this post.`,
@@ -3076,6 +3072,11 @@ function SchedulerPage() {
 
               {postListView === "published" && (
                 <div role="region" aria-label="Published posts">
+                  {!data?.locked && (
+                    <Suspense fallback={null}>
+                      <PublishedMetaPosts />
+                    </Suspense>
+                  )}
                   <MicroAppPanel>
                     <div className="flex min-w-0 items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -4126,7 +4127,7 @@ function SchedulerPage() {
                                     hint={
                                       primaryVideo
                                         ? "TikTok does not accept a custom thumbnail image. Pick a frame from this video."
-                                        : "Post up to 10 images as a TikTok photo carousel. The first image is the cover."
+                                        : `Post up to ${SOCIAL_PROVIDER_DEFINITIONS.tiktok.maxMedia} images as a TikTok photo carousel. The first image is the cover.`
                                     }
                                   >
                                     {tiktokCreatorInfo.isPending && (
@@ -4421,17 +4422,17 @@ function SchedulerPage() {
                                       onChange={(event) => setAutoDmOpening(event.target.value)}
                                       maxLength={1000}
                                       rows={2}
-                                      placeholder="Thanks for commenting! Tap Send it to get the details."
+                                      placeholder={autoDmDefaults.openingMessage}
                                       className={`mt-1 ${micro.input}`}
                                     />
                                   </label>
                                   <label className="block text-xs font-semibold text-muted-foreground">
-                                    Opening reply button
+                                    Confirmation reply
                                     <input
                                       value={autoDmButton}
                                       onChange={(event) => setAutoDmButton(event.target.value)}
                                       maxLength={20}
-                                      placeholder="Send it"
+                                      placeholder={autoDmDefaults.confirmationButtonLabel}
                                       className={`mt-1 ${micro.input}`}
                                     />
                                   </label>
@@ -4540,7 +4541,7 @@ function SchedulerPage() {
                                     </label>
                                   )}
                                   <label className="block text-xs font-semibold text-muted-foreground">
-                                    DM after they tap Send it
+                                    DM after they confirm
                                     <textarea
                                       value={autoDmReply}
                                       onChange={(event) => setAutoDmReply(event.target.value)}
@@ -4936,7 +4937,10 @@ function SchedulerPage() {
                   <AlertDialogHeader>
                     <AlertDialogTitle>Delete this post?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      Are you sure you want to delete this post? This action cannot be undone.
+                      {postPendingDelete?.status === "published" ||
+                      postPendingDelete?.status === "partially_failed"
+                        ? "This removes the record from Bento only. Published posts stay on their social networks."
+                        : "Are you sure you want to delete this post? This action cannot be undone."}
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>

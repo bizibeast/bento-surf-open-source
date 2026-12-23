@@ -22,8 +22,6 @@ export const DISCOVER_PLATFORMS = [
   "X",
   "Threads",
   "Facebook",
-  "Reddit",
-  "Hacker News",
 ];
 
 type Cursor = { cursor: string | null; hasMore: boolean };
@@ -140,7 +138,7 @@ export function useDiscoverPagination(
   );
 
   const loadMore = useCallback(
-    (platform: string, retry = false): Promise<void> => {
+    (platform: string, retry = false, automatic = false): Promise<void> => {
       const running = active.current.get(platform);
       if (running) return running.promise;
       const current = client.getQueryData<ContentDiscoverData>(["content-discover"]);
@@ -180,6 +178,7 @@ export function useDiscoverPagination(
                       platform,
                       ...(request.cursor ? { cursor: request.cursor } : {}),
                       directionKey: direction,
+                      ...(automatic ? { automatic: true } : {}),
                     },
                     signal: requestSignal,
                   }),

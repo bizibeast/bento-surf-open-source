@@ -147,15 +147,15 @@ describe("ContentDiscover", () => {
     expect(await screen.findByRole("button", { name: "Unsave" })).toBeVisible();
   });
 
-  it("adds a Reddit favorite and opens its matching posts and ideas with the same cards", async () => {
+  it("adds a TikTok favorite and opens its matching posts and ideas with the same cards", async () => {
     const user = userEvent.setup();
     const onTrackCreator = vi.fn().mockResolvedValue(undefined);
     const onUntrackCreator = vi.fn().mockResolvedValue(undefined);
-    const reddit = {
+    const tiktok = {
       ...trend,
-      platform: "Reddit",
-      sourceUrl: "https://www.reddit.com/r/startups/comments/abc/story",
-      authorUrl: "https://www.reddit.com/user/alice",
+      platform: "TikTok",
+      sourceUrl: "https://www.tiktok.com/@startups/video/7381212555567892026",
+      authorUrl: "https://www.tiktok.com/@startups",
     };
     const props = {
       now: fixedNow,
@@ -169,31 +169,28 @@ describe("ContentDiscover", () => {
     };
     const feed = {
       ...data,
-      trends: [reddit],
+      trends: [tiktok],
       ideas: [
-        { ...reddit, id: idea.id, kind: "idea" as const, title: idea.title, angles: idea.angles },
+        { ...tiktok, id: idea.id, kind: "idea" as const, title: idea.title, angles: idea.angles },
       ],
     };
     const { rerender } = render(<ContentDiscover {...props} data={feed} />);
     await user.click(screen.getByRole("button", { name: "Creators" }));
     await user.click(screen.getByRole("button", { name: "Add creator" }));
-    await user.type(
-      screen.getByLabelText("Profile or community URL"),
-      "https://reddit.com/r/startups/",
-    );
+    await user.type(screen.getByLabelText("Profile URL"), "https://tiktok.com/@startups/");
     await user.type(screen.getByLabelText(/What interests you/), "Founder stories");
     await user.click(screen.getByRole("button", { name: "Track creator" }));
     expect(onTrackCreator).toHaveBeenCalledWith({
-      profileUrl: "https://www.reddit.com/r/startups",
+      profileUrl: "https://www.tiktok.com/@startups",
       name: "startups",
       topics: "Founder stories",
     });
     const creators = [
       {
         id: "tracked",
-        profileUrl: "https://www.reddit.com/r/startups",
+        profileUrl: "https://www.tiktok.com/@startups",
         name: "startups",
-        platform: "Reddit",
+        platform: "TikTok",
         topics: "Founder stories",
         avatarUrl: null,
         lastCheckedAt: "2026-10-07",
@@ -236,7 +233,7 @@ describe("ContentDiscover", () => {
       "w-[calc(100vw-1.5rem)]",
       "max-h-[90dvh]",
     );
-    expect(screen.getByRole("dialog", { name: trend.title })).toHaveTextContent("125K");
+    expect(screen.getByRole("dialog", { name: trend.title })).toHaveTextContent("125,000");
     expect(screen.getByRole("link", { name: "Open original post" })).toHaveAttribute(
       "href",
       trend.sourceUrl,
@@ -497,6 +494,11 @@ it("shows fetched creator photos and opens the original reel with its real sourc
     mediaType: "video" as const,
   };
   const { user } = setup({ data: { ...data, trends: [reel], ideas: [] } });
+  const fetchPreview = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({
+      html: '<blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.com/reel/Abcdef123/"></blockquote>',
+    }),
+  );
   const article = screen.getByRole("article", { name: trend.title });
   expect(
     article.querySelector('img[src="https://scontent.cdninstagram.com/avatar.jpg"]'),
@@ -511,7 +513,7 @@ it("shows fetched creator photos and opens the original reel with its real sourc
   expect(within(article).getByText("Reel")).toBeVisible();
   await user.click(within(article).getByRole("button", { name: `View details for ${reel.title}` }));
   const dialog = screen.getByRole("dialog", { name: reel.title });
-  expect(within(dialog).getByTitle(`Original post: ${reel.title}`)).toHaveAttribute(
+  expect(await within(dialog).findByTitle(`Original post: ${reel.title}`)).toHaveAttribute(
     "src",
     "https://www.instagram.com/reel/Abcdef123/embed/",
   );
@@ -519,6 +521,7 @@ it("shows fetched creator photos and opens the original reel with its real sourc
     "href",
     reel.authorUrl,
   );
+  fetchPreview.mockRestore();
 });
 
 it("plays supplied videos and navigates every image in a carousel", async () => {
@@ -611,12 +614,13 @@ it("separates real posts from actionable ideas and requires recent performance e
   expect(screen.getAllByRole("article")).toHaveLength(1);
 });
 
-it("refreshes, dismisses the tip, and opens creator posts from the directory", async () => {
+it("refreshes and opens creator posts without overview tiles", async () => {
   const onRefresh = vi.fn();
   const { user } = setup({ onRefresh });
   await user.click(screen.getByRole("button", { name: "Refresh feed" }));
   expect(onRefresh).toHaveBeenCalledTimes(1);
-  await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByText("Posts to explore")).toBeNull();
+  expect(screen.queryByText("Creative starting points")).toBeNull();
   expect(screen.queryByText("Save 3 posts you wish you’d made")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Creators" }));
   await user.click(screen.getByRole("button", { name: /View posts/ }));
@@ -983,9 +987,9 @@ it("reveals every cached eligible post before requesting another source page", a
     onLoadMore,
     pagination: { all: { cursor: "next-page", hasMore: true, loading: false, error: null } },
   });
-  expect(screen.getAllByRole("article")).toHaveLength(18);
+  expect(screen.getAllByRole("article")).toHaveLength(20);
   await user.click(screen.getByRole("button", { name: "Show more posts" }));
-  expect(screen.getAllByRole("article")).toHaveLength(36);
+  expect(screen.getAllByRole("article")).toHaveLength(40);
   await user.click(screen.getByRole("button", { name: "Show more posts" }));
   expect(screen.getAllByRole("article")).toHaveLength(41);
   expect(onLoadMore).not.toHaveBeenCalled();
@@ -1083,7 +1087,7 @@ it("loads an empty selected platform independently of another platform's pending
   expect(onLoadMore).toHaveBeenCalledWith("Instagram", false);
 });
 
-it("does not automatically spend provider quota near the end and keeps explicit load/retry", async () => {
+it("starts one free continuation on scroll and keeps explicit retry", async () => {
   const observers: Array<{
     callback: IntersectionObserverCallback;
     node?: Element;
@@ -1139,14 +1143,36 @@ it("does not automatically spend provider quota near the end and keeps explicit 
       );
     }
     expect(onLoadMore).not.toHaveBeenCalled();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Load more posts" }));
+    fireEvent.scroll(window);
+    fireEvent.scroll(window);
+    expect(onLoadMore).toHaveBeenCalledWith("all", false, true);
     expect(onLoadMore).toHaveBeenCalledTimes(1);
+    for (const cursor of ["page-3", "page-4", "page-5"]) {
+      rerender(
+        <ContentDiscover
+          {...props}
+          pagination={{ all: { cursor, hasMore: true, loading: false, error: null } }}
+        />,
+      );
+      const next = observers.find(
+        (e) => !e.disconnected && e.node?.classList.contains("discover-pagination"),
+      )!;
+      act(() =>
+        next.callback(
+          [{ isIntersecting: true, target: next.node } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        ),
+      );
+    }
+    expect(onLoadMore).toHaveBeenCalledTimes(3);
+    fireEvent.scroll(document);
+    expect(onLoadMore).toHaveBeenCalledTimes(4);
     rerender(
       <ContentDiscover
         {...props}
         pagination={{
           all: {
-            cursor: "page-2",
+            cursor: "page-5",
             hasMore: true,
             loading: false,
             error: "This page could not be loaded.",
@@ -1199,7 +1225,7 @@ it("shows reported audience size and filters only on observed performance", asyn
 
 it("expands existing ideas without requesting provider pages that only return posts", async () => {
   const onLoadMore = vi.fn();
-  const ideas = Array.from({ length: 20 }, (_, index) => ({
+  const ideas = Array.from({ length: 22 }, (_, index) => ({
     ...idea,
     id: `idea-${index}`,
     title: `Original angle ${index}`,
@@ -1211,10 +1237,77 @@ it("expands existing ideas without requesting provider pages that only return po
     pagination: { all: { cursor: "posts-page-2", hasMore: true, loading: false, error: null } },
   });
   await user.click(screen.getByRole("button", { name: /^Ideas$/ }));
-  expect(screen.getAllByRole("article")).toHaveLength(18);
-  await user.click(screen.getByRole("button", { name: "Show more ideas" }));
   expect(screen.getAllByRole("article")).toHaveLength(20);
+  await user.click(screen.getByRole("button", { name: "Show more ideas" }));
+  expect(screen.getAllByRole("article")).toHaveLength(22);
   expect(screen.queryByRole("button", { name: "Load more posts" })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("More Discover inspiration")).not.toBeInTheDocument();
   expect(onLoadMore).not.toHaveBeenCalled();
+});
+
+it("shows 20 cached platform posts immediately without a provider request", async () => {
+  const trends = Array.from({ length: 20 }, (_, index) => ({
+    ...trend,
+    id: `cached-${index}`,
+    title: `Cached video ${index}`,
+    sourceUrl: `https://www.youtube.com/watch?v=video${index.toString().padStart(6, "0")}`,
+  }));
+  const onLoadMore = vi.fn();
+  const { user } = setup({
+    data: { ...data, trends, ideas: [] },
+    pagination: { YouTube: { cursor: null, hasMore: true, loading: false, error: null } },
+    onLoadMore,
+  });
+  await user.click(screen.getByRole("button", { name: "YouTube" }));
+  expect(screen.getAllByRole("article")).toHaveLength(20);
+  expect(onLoadMore).not.toHaveBeenCalled();
+});
+
+it("requests a first page for both empty and partially populated platform filters", async () => {
+  const onLoadMore = vi.fn();
+  const { user } = setup({
+    availablePlatforms: ["YouTube", "Instagram"],
+    pagination: Object.fromEntries(
+      ["YouTube", "Instagram"].map((platform) => [
+        platform,
+        { cursor: null, hasMore: true, loading: false, error: null },
+      ]),
+    ),
+    onLoadMore,
+  });
+  await user.click(screen.getByRole("button", { name: "Instagram" }));
+  expect(onLoadMore).toHaveBeenCalledExactlyOnceWith("Instagram", false);
+  await user.click(screen.getByRole("button", { name: "YouTube" }));
+  expect(screen.getByRole("article", { name: trend.title })).toBeVisible();
+  expect(onLoadMore).toHaveBeenCalledTimes(2);
+  expect(onLoadMore).toHaveBeenLastCalledWith("YouTube", false);
+});
+
+it("distinguishes Meta's hashtag rank from measured Reel outliers when filtering", async () => {
+  const ranked = {
+    ...trend,
+    platform: "Instagram",
+    sourceUrl: "https://instagram.com/reel/a",
+    instagramTopHashtag: "software",
+    stats: { likes: 18 },
+  };
+  const measured = {
+    ...trend,
+    id: "second",
+    platform: "Instagram",
+    sourceUrl: "https://instagram.com/reel/b",
+    title: "Measured Reel",
+    stats: { views: 5000, followers: 2500 },
+  };
+  const { user } = setup({ data: { ...data, trends: [ranked, measured], ideas: [] } });
+  expect(screen.getByText("Top for #software")).toBeVisible();
+  expect(screen.getByText("Outlier · 2×")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Open feed filters" }));
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "Instagram Reel outlier score" }),
+    "2",
+  );
+  await user.keyboard("{Escape}");
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+  expect(screen.getByRole("article", { name: "Measured Reel" })).toBeVisible();
 });

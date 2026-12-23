@@ -120,13 +120,13 @@ it("persists a normalized favorite under the authenticated workspace and soft-un
 it("enforces workspace access and the favorite limit before writing", async () => {
   mocks.workspace.mockRejectedValueOnce(new Error("Access denied"));
   await expect(
-    trackDiscoverCreator({ data: { profileUrl: "https://reddit.com/r/startups" } }),
+    trackDiscoverCreator({ data: { profileUrl: "https://www.tiktok.com/@startups" } }),
   ).rejects.toThrow("Access denied");
   mocks.follows.mockResolvedValueOnce(
     Array.from({ length: 25 }, (_, n) => ({ profileUrl: `https://reddit.com/r/${n}` })),
   );
   await expect(
-    trackDiscoverCreator({ data: { profileUrl: "https://reddit.com/r/startups" } }),
+    trackDiscoverCreator({ data: { profileUrl: "https://www.tiktok.com/@startups" } }),
   ).rejects.toThrow("25 creators");
   expect(mocks.upsert).not.toHaveBeenCalled();
 });

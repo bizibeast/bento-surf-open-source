@@ -45,7 +45,10 @@ export function socialProfileSearchResults(payload: unknown): DiscoverProfileSea
 
 // A platform gets its own quota; LinkedIn must not consume X's search results.
 export const socialSearchPlatforms = [
-  { platform: "Instagram", group: "site:instagram.com/p/ OR site:instagram.com/reel/" },
+  {
+    platform: "Instagram",
+    group: "site:instagram.com/p/ OR site:instagram.com/reel/ OR site:instagram.com/*/reel/",
+  },
   {
     platform: "YouTube",
     group: "site:youtube.com/watch OR site:youtube.com/shorts/ OR site:youtu.be/",
@@ -53,8 +56,11 @@ export const socialSearchPlatforms = [
   { platform: "TikTok", group: "site:tiktok.com/@" },
   { platform: "LinkedIn", group: "site:linkedin.com/posts/ OR site:linkedin.com/feed/update/" },
   { platform: "X", group: "site:x.com/*/status/ OR site:twitter.com/*/status/" },
-  { platform: "Threads", group: "site:threads.net/@ OR site:threads.com/@" },
-  { platform: "Facebook", group: "site:facebook.com/*/posts/ OR site:facebook.com/reel/" },
+  { platform: "Threads", group: "site:threads.net/@ OR site:threads.com/@ OR site:threads.com/t/" },
+  {
+    platform: "Facebook",
+    group: "site:facebook.com/*/posts/ OR site:facebook.com/reel/ OR site:facebook.com/*/videos/",
+  },
   { platform: "Reddit", group: "site:reddit.com/r/" },
 ];
 export const socialSearchGroups = socialSearchPlatforms.map(({ group }) => group);
@@ -67,7 +73,7 @@ export function socialPostPublicationDate(url: URL, now: number): string | null 
     : host === "linkedin.com"
       ? url.pathname.match(/(?:activity[-:]|ugcPost[-:])(\d{15,20})/)
       : host === "tiktok.com"
-        ? url.pathname.match(/\/video\/(\d{15,20})/)
+        ? url.pathname.match(/\/(?:video|photo)\/(\d{15,20})/)
         : null;
   if (!match) return null;
   try {
@@ -94,19 +100,35 @@ function publicationDate(row: Record<string, unknown>, url: URL, retrievedAt: st
   return socialPostPublicationDate(url, now);
 }
 
+// Normalize alternate public permalinks before deduplication, evidence lookup and embedding.
+function socialPostUrl(link: string) {
+  const url = new URL(canonicalizeContentSourceUrl(link));
+  if (["m.facebook.com", "m.tiktok.com", "mobile.twitter.com"].includes(url.hostname))
+    url.hostname = url.hostname.replace(/^(?:m|mobile)\./, "www.");
+  if (["www.instagram.com", "instagram.com"].includes(url.hostname))
+    url.pathname = url.pathname.replace(
+      /^\/(?:[\w.]+\/)?(reels?|p)\/([\w-]+)\/?$/,
+      (_, kind, id) => `/${kind === "reels" ? "reel" : kind}/${id}`,
+    );
+  return url;
+}
+
 function socialPlatform(url: URL) {
   const host = url.hostname.replace(/^www\./, "");
   if (["x.com", "twitter.com"].includes(host) && /\/status\/\d+/.test(url.pathname)) return "X";
   if (host === "linkedin.com" && /\/(posts|feed\/update)\//.test(url.pathname)) return "LinkedIn";
   if (host === "instagram.com" && /^\/(p|reel)\//.test(url.pathname)) return "Instagram";
-  if (["threads.net", "threads.com"].includes(host) && /\/post\//.test(url.pathname))
+  if (
+    ["threads.net", "threads.com"].includes(host) &&
+    /^\/(?:@[\w.]+\/post|t)\/[\w-]+\/?$/.test(url.pathname)
+  )
     return "Threads";
   if (
     (host === "youtube.com" && (url.searchParams.has("v") || /^\/shorts\//.test(url.pathname))) ||
     host === "youtu.be"
   )
     return "YouTube";
-  if (host === "tiktok.com" && /\/video\/\d+/.test(url.pathname)) return "TikTok";
+  if (host === "tiktok.com" && /\/(?:video|photo)\/\d+/.test(url.pathname)) return "TikTok";
   if (host === "reddit.com" && /\/comments\//.test(url.pathname)) return "Reddit";
   if (
     host === "facebook.com" &&
@@ -123,8 +145,9 @@ export function socialSearchItems(payload: unknown, retrievedAt: string): Conten
   return organic.slice(0, 40).flatMap((row): ContentSourceItem[] => {
     if (!row || typeof row.link !== "string" || typeof row.title !== "string") return [];
     try {
-      const canonicalUrl = canonicalizeContentSourceUrl(row.link);
-      const platform = socialPlatform(new URL(canonicalUrl));
+      const url = socialPostUrl(row.link);
+      const canonicalUrl = url.toString();
+      const platform = socialPlatform(url);
       const creator = sourceCreator(canonicalUrl);
       if (!platform || !row.title.trim()) return [];
       return [
@@ -148,7 +171,7 @@ export function socialSearchItems(payload: unknown, retrievedAt: string): Conten
           kind: "social_search",
           retrievedAt,
           // Only explicit publication metadata or the platform post ID establishes age.
-          publishedAt: publicationDate(row, new URL(canonicalUrl), retrievedAt),
+          publishedAt: publicationDate(row, url, retrievedAt),
           stats: {},
         },
       ];
@@ -156,6 +179,15 @@ export function socialSearchItems(payload: unknown, retrievedAt: string): Conten
       return [];
     }
   });
+}
+
+export function discoverPaidSearchEnabled(
+  env: BrightDataSeoEnv & { CONTENT_DISCOVER_BRIGHT_DATA_FALLBACK?: string } = process.env,
+) {
+  return (
+    Boolean(env.BRIGHT_DATA_API_KEY?.trim()) &&
+    env.CONTENT_DISCOVER_BRIGHT_DATA_FALLBACK?.trim().toLowerCase() !== "off"
+  );
 }
 
 async function fetchSocialSearchPayload(
@@ -179,11 +211,13 @@ async function fetchSocialSearchPayload(
   } = {},
 ) {
   const env = options.env || process.env;
-  if (!env.BRIGHT_DATA_API_KEY) throw new Error("Social discovery search is not configured.");
+  if (!discoverPaidSearchEnabled(env))
+    throw new Error("Social discovery search is not configured.");
   const reserve =
     options.reserve ||
     (() => reserveBrightDataSeoRequest(env, new Date().toISOString().slice(0, 7)));
   const target = new URL("https://www.google.com/search");
+  target.searchParams.set("brd_json", "1");
   target.searchParams.set("q", `(${input.group}) (${input.query})`);
   target.searchParams.set("num", String(Math.max(1, Math.min(40, input.limit || 20))));
   if (input.start !== undefined) {
@@ -224,7 +258,6 @@ async function fetchSocialSearchPayload(
           zone: env.BRIGHT_DATA_SERP_ZONE || "serp_api1",
           url: target.toString(),
           format: "json",
-          data_format: "parsed",
         }),
         signal,
       });

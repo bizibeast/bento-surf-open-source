@@ -115,7 +115,7 @@ describe("Discover admission quality", () => {
     expect(result.ideas).toEqual([]);
   });
 
-  it("accepts observed social and community thresholds without inventing missing counts", () => {
+  it("excludes retired community sources even above the engagement threshold", () => {
     const sources = [
       cachedPost("view-threshold"),
       cachedPost("like-threshold", { stats: { followers: 1_000, views: 0, likes: 100 } }),
@@ -123,12 +123,10 @@ describe("Discover admission quality", () => {
       cachedPost("hn-threshold", { platform: "Hacker News", stats: { likes: 50, comments: 10 } }),
     ];
     const result = storedDiscoverData(sources, null, discoveryNow);
-    expect(result.trends.map((item) => item.id).sort()).toEqual(
-      sources.map((item) => item.id).sort(),
-    );
-    expect(
-      result.trends.find((item) => item.id === "reddit-threshold")?.stats?.followers,
-    ).toBeUndefined();
+    expect(result.trends.map((item) => item.id).sort()).toEqual([
+      "like-threshold",
+      "view-threshold",
+    ]);
   });
 
   it("retains saved low-quality or unverified posts and ideas only in the saved library", () => {
@@ -1100,4 +1098,57 @@ it("ranks a niche match by its measured cached creator baseline", async () => {
     outlierScore: 10,
     performanceBaseline: { metric: "views", median: 3_000, sampleSize: 5, observed: 30_000 },
   });
+});
+
+it("shows niche-matched account posts and ideas when shared search fails, including on reload", async () => {
+  const context = {
+    profile: { ...profile, nicheKeywords: ["ai building", "distribution"] },
+    feedbackSeeds: [],
+    brainItems: [],
+    insights: [],
+  };
+  const live = {
+    canonicalUrl: "https://www.instagram.com/p/aiToolsExample/",
+    title: "Building with AI tools",
+    summary: "How to build an AI workflow",
+    platform: "Instagram",
+    sourceName: "Instagram",
+    instagramTopHashtag: "aitools",
+    publishedAt: "2026-10-09T13:00:00Z",
+    retrievedAt: discoveryNow.toISOString(),
+    kind: "social_search" as const,
+  };
+  const shared = { id: "brief", items: [], warnings: ["Instagram: upstream unavailable (429)."] };
+  const result = await buildCreatorDiscover(
+    "owner",
+    {
+      loadCreatorContext: async () => context,
+      getTrendBrief: async (input) => ({
+        ...input,
+        ...shared,
+        nicheKey: normalizeNicheKey(input.nicheKeywords, input.creatorNames),
+      }),
+      getAccountSources: async () => [
+        live,
+        {
+          ...live,
+          title: "Beach photo",
+          summary: "",
+          canonicalUrl: "https://www.instagram.com/p/no/",
+        },
+        {
+          ...live,
+          publishedAt: "2026-04-02T12:00:00Z",
+          canonicalUrl: "https://www.instagram.com/p/old/",
+        },
+      ],
+      saveRecommendations: async (_, rows) =>
+        rows.map((row) => ({ ...row, id: row.fingerprint, feedback: "pending" as const })),
+    },
+    discoveryNow,
+  );
+  expect(shared.items).toEqual([]);
+  expect(result.trends.map((x) => x.sourceUrl)).toEqual([live.canonicalUrl]);
+  expect(result.ideas.length).toBeGreaterThan(0);
+  expect(storedDiscoverData(result.trends, null, discoveryNow, context).trends).toHaveLength(1);
 });

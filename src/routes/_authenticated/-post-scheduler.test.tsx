@@ -112,6 +112,85 @@ import {
 
 const SchedulerPage = (Route as unknown as { component: ComponentType }).component;
 
+describe("complete carousel uploads", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  const destinations = [
+    ["instagram", 20],
+    ["threads", 20],
+    ["tiktok", 35],
+    ["linkedin", 20],
+    ["twitter", 20],
+    ["facebook", 10],
+  ] as const;
+
+  async function openPhotoComposer(provider: (typeof destinations)[number][0]) {
+    renderScheduler({
+      ...schedulerData,
+      connections: [{ ...missingAvatar, provider, avatarUrl: "https://bento.surf/avatar.png" }],
+    });
+    const create = await screen.findByRole("button", { name: "Create new post" });
+    await waitFor(() => expect(create).toBeEnabled());
+    fireEvent.click(create);
+    const compose = await screen.findByRole("dialog", { name: "Create a post" });
+    fireEvent.click(within(compose).getByRole("button", { name: /Bizibeast/ }));
+    return compose;
+  }
+
+  it.each(destinations)(
+    "rejects a %s batch above %i without uploading a subset",
+    async (provider, limit) => {
+      vi.mocked(uploadFileResult).mockReset();
+      const compose = await openPhotoComposer(provider);
+      fireEvent.change(compose.querySelector('input[type="file"][accept*="image"]')!, {
+        target: {
+          files: Array.from(
+            { length: limit + 1 },
+            (_, i) => new File(["photo"], `${i}.jpg`, { type: "image/jpeg" }),
+          ),
+        },
+      });
+      expect(await within(compose).findByText(/No files added/)).toBeVisible();
+      expect(uploadFileResult).not.toHaveBeenCalled();
+      expect(
+        within(compose).queryByRole("button", { name: "Remove 0.jpg" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(destinations)(
+    "preserves existing %s attachments when a new batch fails (limit %i)",
+    async (provider) => {
+      vi.mocked(uploadFileResult)
+        .mockReset()
+        .mockImplementation(async (file) => {
+          if (file.name === "failed.jpg") throw new Error("Image upload failed");
+          return {
+            key: `uploads/${file.name}`,
+            publicUrl: `https://bento.surf/uploads/${file.name}`,
+            name: file.name,
+            mimeType: file.type,
+            size: file.size,
+          };
+        });
+      const compose = await openPhotoComposer(provider);
+      const input = compose.querySelector('input[type="file"][accept*="image"]')!;
+      const photo = (name: string) => new File(["photo"], name, { type: "image/jpeg" });
+      fireEvent.change(input, { target: { files: [photo("kept.jpg")] } });
+      await within(compose).findByRole("button", { name: "Remove kept.jpg" });
+      fireEvent.change(input, { target: { files: [photo("partial.jpg"), photo("failed.jpg")] } });
+      expect(await within(compose).findByText(/No files added.*Image upload failed/)).toBeVisible();
+      expect(within(compose).getByRole("button", { name: "Remove kept.jpg" })).toBeVisible();
+      expect(
+        within(compose).queryByRole("button", { name: "Remove partial.jpg" }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(compose).queryByRole("button", { name: "Remove failed.jpg" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+});
+
 const missingAvatar: SchedulerConnection = {
   id: "11111111-1111-4111-8111-111111111111",
   provider: "instagram",
@@ -1940,7 +2019,7 @@ describe("scheduler compose close protection", () => {
     expect(within(compose).getByLabelText("Opening message")).toHaveValue(
       autoDmDefaults.openingMessage,
     );
-    expect(within(compose).getByLabelText("DM after they tap Send it")).toHaveValue(
+    expect(within(compose).getByLabelText("DM after they confirm")).toHaveValue(
       autoDmDefaults.replyMessage,
     );
     fireEvent.change(within(compose).getByRole("textbox", { name: "Keyword" }), {
@@ -1949,7 +2028,7 @@ describe("scheduler compose close protection", () => {
     fireEvent.change(within(compose).getByRole("textbox", { name: "Opening message" }), {
       target: { value: "Tap Send it" },
     });
-    fireEvent.change(within(compose).getByRole("textbox", { name: "DM after they tap Send it" }), {
+    fireEvent.change(within(compose).getByRole("textbox", { name: "DM after they confirm" }), {
       target: { value: "Here is the guide" },
     });
     fireEvent.click(
@@ -1993,7 +2072,7 @@ describe("scheduler compose close protection", () => {
               keyword: "GUIDE",
               openingMessage: "Tap Send it",
               replyMessage: "Here is the guide",
-              confirmationButtonLabel: "Send it",
+              confirmationButtonLabel: autoDmDefaults.confirmationButtonLabel,
               publicReplyEnabled: true,
               publicReplyMessages: ["Check your DMs", "Sent the guide", "On its way"],
               emailCaptureEnabled: true,
@@ -2895,7 +2974,7 @@ it("preserves saved Instagram replies and custom messages instead of replacing t
   const compose = await openFeedbackDraft();
   expect(within(compose).getByLabelText("Keyword")).toHaveValue("custom");
   expect(within(compose).getByLabelText("Opening message")).toHaveValue("Your custom opening");
-  expect(within(compose).getByLabelText("DM after they tap Send it")).toHaveValue(
+  expect(within(compose).getByLabelText("DM after they confirm")).toHaveValue(
     "Your custom delivery",
   );
   expect(within(compose).getByLabelText("Public reply 1")).toHaveValue("Thanks, check your inbox!");

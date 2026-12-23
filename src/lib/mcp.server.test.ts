@@ -515,6 +515,13 @@ const bentoMcpToolAnnotations = {
     idempotentHint: false,
   },
   list_auto_dm_automations: readOnlyAnnotations,
+  get_instagram_dm_hourly_limit: readOnlyAnnotations,
+  set_instagram_dm_hourly_limit: {
+    readOnlyHint: false,
+    openWorldHint: true,
+    destructiveHint: true,
+    idempotentHint: true,
+  },
   get_auto_dm_delay: readOnlyAnnotations,
   set_auto_dm_delay: {
     readOnlyHint: false,

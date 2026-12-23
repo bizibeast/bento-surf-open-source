@@ -1,5 +1,6 @@
 """Verify atomic MCP drafts in disposable PostgreSQL; no hosted data or provider calls."""
 import concurrent.futures
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -16,9 +17,9 @@ evidence = '44444444-4444-4444-8444-444444444444'
 def sql(query):
     return subprocess.check_output(['docker', 'exec', '-i', name, 'psql', '-h', '127.0.0.1', '-U', 'postgres', '-At', '-v', 'ON_ERROR_STOP=1'], input=query, text=True, stderr=subprocess.PIPE).strip()
 
-def save(key='retry', user=owner, digest='a', connections='{}', refs=None):
+def save(key='retry', user=owner, digest='a', connections='{}', refs=None, media=None):
     refs = refs or '{"brainDocumentIds":[],"brainSourceIds":[],"analyticsPostIds":[]}'
-    return f"select * from public.save_mcp_draft_atomic('{user}','{key}','{digest * 64}','Script','Title','[]','UTC','{connections}','{{}}','{{}}','script','{refs}');"
+    return f"select * from public.save_mcp_draft_atomic('{user}','{key}','{digest * 64}','Script','Title','{json.dumps(media or [])}','UTC','{connections}','{{}}','{{}}','script','{refs}');"
 
 def rejected(query, message):
     try:
@@ -49,6 +50,7 @@ create table social_content_insights(id uuid primary key, user_id uuid, fetched_
 grant all on all tables in schema public to service_role;
 ''')
     sql((root / 'supabase/migrations/20261214090000_mcp_creator_drafts.sql').read_text())
+    sql((root / 'supabase/migrations/20261217070000_mcp_draft_media_limit.sql').read_text())
     sql(f"insert into profiles values ('{owner}'),('{other}'); insert into social_connections values ('{connection}','{owner}','instagram','expired'); insert into creator_brain_items(id,user_id) values ('{evidence}','{owner}');")
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         results = list(pool.map(lambda _: sql('set role service_role; ' + save()).splitlines()[-1], range(24)))
@@ -72,11 +74,21 @@ grant all on all tables in schema public to service_role;
     assert sql("select evidence->'brainDocuments'->0->>'updatedAt' is not null from mcp_draft_requests where request_id='script-with-evidence'") == 't'
     sql(f"delete from social_posts where id='{post}'")
     rejected(save(), 'Original draft deleted')
+    photos = [{"key": f"users/{owner}/image/{i}.jpg", "name": f"{i}.jpg"} for i in range(35)]
+    for count in [10, 20, 35]:
+        result = sql('set role service_role; ' + save(key=f'carousel-{count}', media=photos[:count])).splitlines()[-1]
+        carousel = result.split('|')[0]
+        assert result.endswith('|draft|f')
+        stored = json.loads(sql(f"select media from social_posts where id='{carousel}'"))
+        assert stored == photos[:count], stored
+        assert sql(save(key=f'carousel-{count}', media=photos[:count])).endswith('|draft|t')
+    rejected(save(key='too-many-photos', media=photos + [photos[0]]), 'Invalid draft input')
+    assert sql("select count(*) from mcp_draft_requests where request_id='too-many-photos'") == '0'
     signature = 'public.save_mcp_draft_atomic(uuid,text,text,text,text,jsonb,text,uuid[],jsonb,jsonb,text,jsonb)'
     for role in ['anon', 'authenticated']:
         assert sql(f"select has_function_privilege('{role}','{signature}','execute') or has_table_privilege('{role}','public.mcp_draft_requests','select')") == 'f'
     assert sql(f"select has_function_privilege('service_role','{signature}','execute')") == 't'
-    print('PASS: 24 concurrent retries create one draft; conflict, edited/deleted replay, workspace isolation, atomic rollback, evidence timestamps, expired-account scripts, no scheduled targets, service-only access.')
+    print('PASS: 24 concurrent retries create one draft; conflict, edited/deleted replay, workspace isolation, atomic rollback, evidence timestamps, expired-account scripts, no scheduled targets, service-only access, ordered 10/20/35-photo drafts and 36-photo rejection.')
 except subprocess.CalledProcessError as error:
     if error.stderr:
         print(error.stderr, file=sys.stderr)

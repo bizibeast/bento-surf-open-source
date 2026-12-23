@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSession } from "@/lib/workspace-session.server";
 
 const events: string[] = [];
@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   clear: vi.fn(() => events.push("clear")),
   cancelQueries: vi.fn(async () => undefined),
   invalidateQueries: vi.fn(async () => undefined),
-  routerInvalidate: vi.fn(async () => events.push("invalidate")),
+  reload: vi.fn(() => events.push("reload")),
   setTheme: vi.fn(),
   switchWorkspace: vi.fn(),
   updateAccountPreference: vi.fn(),
@@ -36,7 +36,6 @@ vi.mock("@tanstack/react-router", () => ({
       {children}
     </a>
   ),
-  useRouter: () => ({ invalidate: mocks.routerInvalidate }),
 }));
 vi.mock("next-themes", () => ({ useTheme: () => ({ setTheme: mocks.setTheme }) }));
 vi.mock("@/lib/workspace.functions", () => ({
@@ -91,10 +90,15 @@ const session: WorkspaceSession = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal("location", { reload: mocks.reload });
   events.length = 0;
   mocks.switchWorkspace.mockResolvedValue({ ...session, workspaceId: session.workspaces[1].id });
   mocks.updateAccountPreference.mockResolvedValue({ appTheme: "dark" });
   mocks.signOut.mockResolvedValue({ error: null });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("WorkspaceMenu", () => {
@@ -116,17 +120,31 @@ describe("WorkspaceMenu", () => {
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
   });
 
-  it("clears cached workspace data before invalidating after a switch", async () => {
+  it("clears cached workspace data before reloading after a switch", async () => {
     const user = userEvent.setup();
     render(<WorkspaceMenu session={session} collapsed={false} />);
     await user.click(screen.getByRole("button", { name: "Open workspace menu" }));
     await user.click(await screen.findByRole("menuitem", { name: /Second Studio/ }));
 
-    await waitFor(() => expect(mocks.routerInvalidate).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.reload).toHaveBeenCalled());
     expect(mocks.switchWorkspace).toHaveBeenCalledWith({
       data: { workspaceId: session.workspaces[1].id },
     });
-    expect(events).toEqual(["clear", "invalidate"]);
+    expect(events).toEqual(["clear", "reload"]);
+  });
+
+  it("keeps the current profile usable if the server rejects the switch", async () => {
+    mocks.switchWorkspace.mockRejectedValueOnce(new Error("Unavailable"));
+    const user = userEvent.setup();
+    render(<WorkspaceMenu session={session} collapsed={false} />);
+    const trigger = screen.getByRole("button", { name: "Open workspace menu" });
+    await user.click(trigger);
+    await user.click(await screen.findByRole("menuitem", { name: /Second Studio/ }));
+
+    await waitFor(() => expect(trigger).toBeEnabled());
+    expect(mocks.switchWorkspace).toHaveBeenCalledOnce();
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.reload).not.toHaveBeenCalled();
   });
 
   it("stores the universal theme preference before applying it", async () => {

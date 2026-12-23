@@ -1,3 +1,8 @@
+import { handleAutoDmLinkRequest, autoDmLinkOrigin } from "./lib/auto-dm-links.server";
+import {
+  enqueueDeferredInstagramDms,
+  cleanupInstagramDmLinks,
+} from "./lib/instagram-dm-deferred.server";
 import { handlePublicPostStatsRequest } from "./lib/public-post-stats.server";
 import { PUBLIC_POST_STATS_PATH } from "./lib/public-post-stats";
 import { deferAutoDmDelivery } from "./lib/auto-dm-delay.server";
@@ -392,7 +397,8 @@ export function withDeploymentHeaders(response: Response, env: unknown, request?
     headers.set(name, value);
   }
   headers.set("x-content-type-options", "nosniff");
-  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  if (headers.get("referrer-policy") !== "no-referrer")
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
   headers.set("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=()");
   headers.set("cross-origin-opener-policy", "same-origin-allow-popups");
 
@@ -403,7 +409,7 @@ export function withDeploymentHeaders(response: Response, env: unknown, request?
     "style-src 'self' 'unsafe-inline' https:",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data: https:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.google-analytics.com https://region1.google-analytics.com https://www.googletagmanager.com https://us.i.posthog.com https://cloudflareinsights.com https://*.featurebase.app wss://ws.featurebase.app https://api.razorpay.com https://maps.googleapis.com https://maps.gstatic.com",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.google-analytics.com https://region1.google-analytics.com https://www.googletagmanager.com https://us.i.posthog.com https://cloudflareinsights.com https://*.featurebase.app wss://ws.featurebase.app https://api.razorpay.com https://maps.googleapis.com https://maps.gstatic.com https://graph.facebook.com",
     "media-src 'self' blob: https:",
     "frame-src 'self' https:",
     "worker-src 'self' blob:",
@@ -922,6 +928,11 @@ export default {
     const env = hydrateRuntimeEnv(request.runtime?.cloudflare?.env ?? globalThis.__env__);
     const ctx = request.runtime?.cloudflare?.context;
 
+    // Guide redirect links are served on the instance's own public origin at /r.
+    const guideLinkUrl = new URL(request.url);
+    if (guideLinkUrl.pathname === "/r" && guideLinkUrl.origin === autoDmLinkOrigin()) {
+      return withDeploymentHeaders(await handleAutoDmLinkRequest(request), env, request);
+    }
     const leakedTemplate = leakedRouteTemplateResponse(request);
     if (leakedTemplate) return withDeploymentHeaders(leakedTemplate, env, request);
 
@@ -1347,6 +1358,7 @@ export default {
       (message): message is Message<InstagramDmQueueMessage> =>
         "kind" in message.body &&
         (message.body.kind === "instagram_dm_event" ||
+          message.body.kind === "instagram_dm_deferred" ||
           message.body.kind === "instagram_comment_reconcile"),
     );
     const twitterDmMessages = batch.messages.filter(
@@ -1648,6 +1660,12 @@ export default {
         controller.cron === "* * * * *" ||
         getDeploymentEnvironment(env as unknown as Record<string, unknown>) === "staging"
       ) {
+        try {
+          await enqueueDeferredInstagramDms(env.INSTAGRAM_DM_QUEUE);
+          await cleanupInstagramDmLinks();
+        } catch (error) {
+          console.error("[instagram-auto-dm] deferred delivery scheduling failed", error);
+        }
         const audienceCampaignResult = await enqueueDueAudienceCampaigns(env.EMAIL_QUEUE);
         if (env.EMAIL_QUEUE && (await hasDeliverableEmailOutbox())) {
           await env.EMAIL_QUEUE.send({ kind: "email_outbox_kick" });

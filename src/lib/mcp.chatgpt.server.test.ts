@@ -64,6 +64,7 @@ const READ_OPS = new Set([
   "listMcpUploadedMedia",
   "getAnalyticsWorkspace",
   "listAutoDmAutomations",
+  "readInstagramDmHourlyLimit",
 ]);
 const WRITE_OPS = new Set([
   "runMcpFreeAiTool",
@@ -78,6 +79,7 @@ const WRITE_OPS = new Set([
   "uploadMedia",
   "beginMcpMediaUpload",
   "saveAutoDmAutomation",
+  "writeInstagramDmHourlyLimit",
   "setAutoDmEnabled",
   "deleteAutoDmAutomation",
 ]);
@@ -346,6 +348,17 @@ function fakeOperations() {
       dataAccess: { tool: "read_workspace_data" },
     }),
     listAutoDmAutomations: record("listAutoDmAutomations", []),
+    readInstagramDmHourlyLimit: record("readInstagramDmHourlyLimit", {
+      connectionId: CONN,
+      hourlyLimit: 20,
+      usedThisHour: 5,
+      queued: 0,
+      nextAttemptAt: null,
+    }),
+    writeInstagramDmHourlyLimit: record("writeInstagramDmHourlyLimit", {
+      connectionId: CONN,
+      hourlyLimit: 30,
+    }),
     saveAutoDmAutomation: record("saveAutoDmAutomation", { id: AUTO }),
     setAutoDmEnabled: record("setAutoDmEnabled", { id: AUTO, enabled: false }),
     deleteAutoDmAutomation: record("deleteAutoDmAutomation", { id: AUTO, deleted: true }),
@@ -416,6 +429,8 @@ const samples: Record<string, Record<string, unknown>> = {
   list_uploaded_media: {},
   get_analytics: {},
   list_auto_dm_automations: {},
+  get_instagram_dm_hourly_limit: { connectionId: CONN },
+  set_instagram_dm_hourly_limit: { connectionId: CONN, hourlyLimit: 30 },
   create_auto_dm_automation: {
     platform: "instagram",
     connectionId: CONN,

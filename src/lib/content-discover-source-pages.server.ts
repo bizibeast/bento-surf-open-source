@@ -7,7 +7,11 @@ const decodeBase64Cursor = createServerOnlyFn((value: string) =>
 const encodeBase64Cursor = createServerOnlyFn((value: string) =>
   Buffer.from(value).toString("base64url"),
 );
-import { discoverSearchQuery } from "./content-briefs.server";
+import {
+  isAiBuildingTopic,
+  discoverSearchQuery,
+  sourceMatchesDiscoverNiche,
+} from "./content-briefs.server";
 import { discoverPostKey } from "./content-discover-identity";
 import { sourceFreshnessTier } from "./content-source-recency";
 import { ContentRetrievalError } from "./content-retrieval.server";
@@ -15,11 +19,14 @@ import {
   dedupeSourceItems,
   fetchHackerNewsStoryPage,
   fetchYouTubeStoryPage,
+  fetchRedditStoryPage,
   type ContentSourceItem,
 } from "./content-sources.server";
-import { fetchSocialSearchPage, socialSearchPlatforms } from "./content-social-search.server";
+import { freeFirstDiscoverPage, publicSearchLeads } from "./content-discover-free-search.server";
+import { type fetchSocialSearchPage, socialSearchPlatforms } from "./content-social-search.server";
 
 export type DiscoverSourcePageInput = {
+  automatic?: boolean;
   nicheKeywords: string[];
   creatorNames?: string[];
   language: string;
@@ -38,6 +45,7 @@ export type DiscoverSourcePage = {
 
 type SourcePageDependencies = {
   youtube: typeof fetchYouTubeStoryPage;
+  reddit: typeof fetchRedditStoryPage;
   hackerNews: typeof fetchHackerNewsStoryPage;
   search: typeof fetchSocialSearchPage;
   now: () => Date;
@@ -52,7 +60,7 @@ type BatchState = {
 type SourceCursor = {
   version: 1;
   direction: string;
-  provider: "youtube" | "search" | "hackernews";
+  provider: "youtube" | "search" | "hackernews" | "reddit";
   anchor: string;
   nextBatch: number;
   batches: BatchState[];
@@ -93,7 +101,7 @@ function decodeCursor(
     if (
       state.version !== 1 ||
       state.direction !== direction ||
-      !["youtube", "search", "hackernews"].includes(state.provider) ||
+      !["youtube", "search", "hackernews", "reddit"].includes(state.provider) ||
       typeof state.anchor !== "string" ||
       !Number.isFinite(Date.parse(state.anchor)) ||
       Date.parse(state.anchor) > now + 300_000 ||
@@ -110,9 +118,12 @@ function decodeCursor(
           (batch.lastPage !== undefined &&
             (typeof batch.lastPage !== "string" || !/^[a-f0-9]{64}$/.test(batch.lastPage))) ||
           (batch.continuation !== null &&
-            (state.provider === "youtube"
-              ? typeof batch.continuation !== "string" || batch.continuation.length > 1024
-              : !Number.isSafeInteger(batch.continuation) || Number(batch.continuation) < 0)),
+            (state.provider === "reddit"
+              ? typeof batch.continuation !== "string" ||
+                !/^t3_[a-z0-9]{1,16}$/i.test(batch.continuation)
+              : state.provider === "youtube"
+                ? typeof batch.continuation !== "string" || batch.continuation.length > 1024
+                : !Number.isSafeInteger(batch.continuation) || Number(batch.continuation) < 0)),
       )
     )
       throw new Error();
@@ -133,7 +144,25 @@ export async function fetchDiscoverSourcePage(
   const dependencies: SourcePageDependencies = {
     youtube: fetchYouTubeStoryPage,
     hackerNews: fetchHackerNewsStoryPage,
-    search: fetchSocialSearchPage,
+    reddit: fetchRedditStoryPage,
+    search: (query, options) =>
+      freeFirstDiscoverPage(
+        query,
+        {
+          ...options,
+          freeOnly: input.automatic,
+          matches: (item) => sourceMatchesDiscoverNiche(item, input.nicheKeywords),
+        },
+        !query.start && input.creatorNames?.length
+          ? publicSearchLeads(
+              query.query,
+              input.creatorNames[0],
+              input.language,
+              options || {},
+              input.platform,
+            )
+          : undefined,
+      ),
     now: () => new Date(),
     ...overrides,
   };
@@ -158,9 +187,11 @@ export async function fetchDiscoverSourcePage(
         provider:
           platform.platform === "YouTube"
             ? "youtube"
-            : platform.platform === "Hacker News"
-              ? "hackernews"
-              : "search",
+            : platform.platform === "Reddit"
+              ? "reddit"
+              : platform.platform === "Hacker News"
+                ? "hackernews"
+                : "search",
         anchor: now.toISOString(),
         nextBatch: 0,
         batches: batches.map(() => ({ continuation: null, exhausted: false })),
@@ -192,42 +223,80 @@ export async function fetchDiscoverSourcePage(
   if (state.provider === "youtube") {
     // YouTube's q supports | for alternatives. Every topic in this batch participates.
     const topics = batch.topics.flatMap((topic) =>
-      topic === "startup journey" ? ["startup founder", "founder story"] : [topic],
+      isAiBuildingTopic(topic)
+        ? ["building with AI", "AI tools", "AI agents"]
+        : topic === "startup journey"
+          ? ["startup founder", "founder story"]
+          : [topic],
     );
     const query = [
       ...topics.map((topic) => `"${topic.replace(/["()|]/g, " ")}"`),
       ...quotedCreators,
     ].join(" | ");
-    const page = await dependencies.youtube(query, {
-      limit: 50,
-      windowDays: 30,
-      now,
-      language: input.language,
-      region: input.region,
-      publishedAfter,
-      publishedBefore,
-      pageToken: typeof progress.continuation === "string" ? progress.continuation : undefined,
-      signal,
-    });
+    const page = await dependencies
+      .youtube(query, {
+        limit: 50,
+        windowDays: 30,
+        now,
+        language: input.language,
+        region: input.region,
+        publishedAfter,
+        publishedBefore,
+        pageToken: typeof progress.continuation === "string" ? progress.continuation : undefined,
+        signal,
+      })
+      .catch((error) => {
+        if (input.cursor || signal.aborted) throw error;
+        return { configured: false, items: [], nextPageToken: null };
+      });
     signal.throwIfAborted();
     items = page.items;
     continuation = page.nextPageToken;
-    if (!page.configured) {
+    if (!page.configured || (!input.cursor && !items.length && !continuation)) {
       // No official API key: use the same topic batches through real SERP pagination.
       state.provider = "search";
       state.batches = state.batches.map(() => ({ continuation: null, exhausted: false }));
     }
   } else items = [];
+  if (state.provider === "reddit") {
+    if (platform.platform !== "Reddit")
+      throw new ContentRetrievalError("Invalid Reddit continuation.", false);
+    const query = [
+      ...batch.topics.map((topic) => `"${topic.replace(/["()]/g, " ")}"`),
+      ...quotedCreators,
+    ].join(" OR ");
+    try {
+      const page = await dependencies.reddit(query, {
+        limit: 50,
+        now: new Date(state.anchor),
+        after: typeof progress.continuation === "string" ? progress.continuation : undefined,
+        windowDays: 30,
+        signal,
+      });
+      signal.throwIfAborted();
+      items = page.items;
+      continuation = page.nextAfter;
+      if (!input.cursor && !items.length && !continuation) state.provider = "search";
+    } catch (error) {
+      // A failed continuation keeps its native token for retry. Only the initial
+      // request may switch to the existing budgeted search provider.
+      if (input.cursor || signal.aborted) throw error;
+      state.provider = "search";
+    }
+  }
   if (state.provider === "hackernews") {
-    const page = await dependencies.hackerNews(batch.topics[0] || "", {
-      limit: 30,
-      now,
-      windowDays: 30,
-      publishedAfter,
-      publishedBefore,
-      page: typeof progress.continuation === "number" ? progress.continuation : 0,
-      signal,
-    });
+    const page = await dependencies.hackerNews(
+      isAiBuildingTopic(batch.topics[0] || "") ? "AI" : batch.topics[0] || "",
+      {
+        limit: 30,
+        now,
+        windowDays: 30,
+        publishedAfter,
+        publishedBefore,
+        page: typeof progress.continuation === "number" ? progress.continuation : 0,
+        signal,
+      },
+    );
     signal.throwIfAborted();
     items = page.items;
     continuation = page.nextPage;
@@ -262,7 +331,7 @@ export async function fetchDiscoverSourcePage(
   const repeated = Boolean(active.lastPage && active.lastPage === pageFingerprint);
   active.lastPage = pageFingerprint;
   active.continuation = continuation;
-  active.exhausted = continuation === null || repeated || continuation === previousContinuation;
+  active.exhausted = repeated || continuation === null || continuation === previousContinuation;
   state.nextBatch = (batchIndex + 1) % batches.length;
   const hasMore = state.batches.some((entry) => !entry.exhausted);
   const relevant = repeated

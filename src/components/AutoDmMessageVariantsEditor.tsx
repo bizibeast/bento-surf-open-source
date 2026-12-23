@@ -71,7 +71,9 @@ export function AutoDmMessageVariantsEditor({
           ? "The message above is option 1. Add two relevant alternatives or review AI drafts before saving."
           : "Write up to three relevant versions. Suggestions are drafts only."}{" "}
         Use {"{{name}}"} for the recipient's first name or handle; when Meta doesn't provide one, it
-        becomes "there". Retries use the same version.
+        becomes "there". Retries use the same version. Combine approved phrases with{" "}
+        {"[[Hi|Hello]] {{name}}"}. Each phrase group is selected separately, with no AI call when
+        sending. Combinations can repeat.
       </p>
       {alternativesOnly && (
         <AutoDmCopySuggestButton

@@ -1,4 +1,5 @@
 import { youtubeUploadSettingsShape } from "./youtube-settings";
+import { SCHEDULER_MAX_MEDIA } from "./social-scheduler";
 import { z } from "zod";
 import { mcpProductMutationSchema } from "./mcp-product-contract";
 import {
@@ -511,18 +512,7 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
         }),
         force: boolean("Force a refresh."),
         platform: string("Discover platform.", {
-          enum: [
-            "all",
-            "YouTube",
-            "Instagram",
-            "TikTok",
-            "LinkedIn",
-            "X",
-            "Threads",
-            "Facebook",
-            "Reddit",
-            "Hacker News",
-          ],
+          enum: ["all", "YouTube", "Instagram", "TikTok", "LinkedIn", "X", "Threads", "Facebook"],
         }),
         cursor: id("Optional Discover page cursor."),
         directionKey: string("Direction key from the previous Discover response."),
@@ -767,7 +757,7 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
     writeTool(
       "create_social_post",
       "Save social post",
-      "Creates or edits ONE post for all selected accounts as a draft, schedule, or immediate publish. Pass uploaded media objects, not file IDs. TikTok accepts one video or up to 10 ordered JPEG or WebP images; set providerSettings.tiktok.privacyLevel before scheduling or publishing. For YouTube Shorts set providerSettings.youtube.youtubeFormat to short; Bento applies Shorts thumbnails after processing. YouTube settings include tags, category, audience, languages, disclosures, license, embedding, notifications, native scheduling, translations, brand partners, playlists, and captions. Use connectionOverrides[connectionId].bodyOverride for each platform's caption; providerSettings.youtube holds title and description. Pass id to edit the same post, not duplicate it.",
+      "Creates or edits ONE post for all selected accounts as a draft, schedule, or immediate publish. Pass uploaded media objects, not file IDs. X accepts up to 20 ordered photos, one GIF, or one video. TikTok accepts one video or up to 35 ordered JPEG or WebP images; set providerSettings.tiktok.privacyLevel before scheduling or publishing. For YouTube Shorts set providerSettings.youtube.youtubeFormat to short; Bento applies Shorts thumbnails after processing. YouTube settings include tags, category, audience, languages, disclosures, license, embedding, notifications, native scheduling, translations, brand partners, playlists, and captions. Use connectionOverrides[connectionId].bodyOverride for each platform's caption; providerSettings.youtube holds title and description. Pass id to edit the same post, not duplicate it.",
       "create_social_post",
       {
         id: id("Existing post ID when updating."),
@@ -782,7 +772,7 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
         },
         media: {
           ...array(
-            "Previously uploaded Bento media items, in order. For a TikTok photo carousel use 1-10 JPEG or WebP images; the first is the cover. Do not mix video and images for TikTok.",
+            "Previously uploaded Bento media items, in order. For a TikTok photo carousel use 1-35 JPEG or WebP images; the first is the cover. Do not mix video and images for TikTok.",
             objectSchema(
               {
                 key: string("Bento media storage key.", { minLength: 1, maxLength: 500 }),
@@ -798,7 +788,7 @@ export function createAuthenticatedWebMcpTools(refresh: () => Promise<void>): We
               ["key", "url", "name", "mimeType", "size"],
             ),
           ),
-          maxItems: 10,
+          maxItems: SCHEDULER_MAX_MEDIA,
         },
         providerSettings: {
           type: "object",

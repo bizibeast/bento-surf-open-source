@@ -22,18 +22,26 @@ import {
 } from "./mcp-publishing-permissions.server";
 import { readCreatorIntelligenceForMcp } from "./creator-intelligence-mcp.server";
 import { creatorIntelligenceEnabled } from "./creator-intelligence.server";
-import { postingScheduleSchema, instagramCatalogAudioSchema } from "./social-scheduler";
+import {
+  postingScheduleSchema,
+  instagramCatalogAudioSchema,
+  SCHEDULER_MAX_MEDIA,
+} from "./social-scheduler";
 import {
   instagramAudioCatalogInputSchema,
   INSTAGRAM_AUDIO_TOOL_DESCRIPTION,
 } from "./instagram-audio";
 import type { getInstagramAudioCatalogForMcp } from "./instagram-audio.server";
+import {
+  registerInstagramDmLimitTools,
+  type InstagramDmLimitOperations,
+} from "./mcp-instagram-dm-limits.server";
 
 export const CHATGPT_MCP_PATH = "/chatgpt/mcp";
 export const CHATGPT_MCP_INSTRUCTIONS =
   "For social posts across brands, call list_workspaces, then pass each active workspaceId to account, media, scheduling, and verification tools. Create and verify a separate post in each workspace; connection IDs and media keys cannot cross workspaces. Omission uses the original workspace. " +
   "Use list tools to read IDs before creating or updating. Counts are summaries, not proof of individual posts; paginate list_social_posts and retain publication and metric timestamps. Page tools edit the creator's public link-in-bio. Social tools save a draft or a scheduled post in Bento. Create Auto-DM starts paused unless enabled is true. This server has no store, product, discount, checkout, payment, booking, or referral tools. " +
-  "For one workspace, create one post with all selected connectionIds and complete media objects from upload_media or upload completion. For separate workspaces create separate posts. For local videos over 8 MB use begin_media_upload and do not compress merely to fit MCP. Stock photos are not proof of the creator’s own product, face, customer, or event. Never refresh providers merely to read. For TikTok scheduling select an allowed privacy level and provide one video or up to 10 ordered JPEG or WebP images. For YouTube Shorts set the format to short; custom thumbnails are applied after processing. Confirm ownership or permission for downloaded media. Delete or send only when explicitly requested by the user. " +
+  "For one workspace, create one post with all selected connectionIds and complete media objects from upload_media or upload completion. For separate workspaces create separate posts. For local videos over 8 MB use begin_media_upload and do not compress merely to fit MCP. Stock photos are not proof of the creator’s own product, face, customer, or event. Never refresh providers merely to read. For TikTok scheduling select an allowed privacy level and provide one video or up to 35 ordered JPEG or WebP images. For YouTube Shorts set the format to short; custom thumbnails are applied after processing. Confirm ownership or permission for downloaded media. Delete or send only when explicitly requested by the user. " +
   MCP_PUBLISHING_INSTRUCTIONS +
   " " +
   CREATOR_DRAFT_INSTRUCTIONS;
@@ -168,55 +176,56 @@ const READ: ChatGptAnnotations = {
   openWorldHint: false,
 };
 
-export type ChatGptToolOperations = McpFreeToolOperations & {
-  readWorkspaceData?: typeof readWorkspaceData;
-  getMcpPublishingPermissions?: typeof getMcpPublishingPermissions;
-  listMcpWorkspaces: (authUserId: string) => Promise<any>;
-  resolveMcpWorkspaceId: (authUserId: string, requestedId?: string) => Promise<string>;
-  getBentoOverview: (userId: string, origin: string) => Promise<any>;
-  getProfileWorkspace: (context: CreatorMcpContext) => Promise<any>;
-  listPages: (userId: string) => Promise<{ pages: any[]; blocks: any[] }>;
-  mutatePage: (context: CreatorMcpContext, input: any) => Promise<any>;
-  mutateBlock: (context: CreatorMcpContext, input: any) => Promise<any>;
-  reorderPages: (context: CreatorMcpContext, pageIds: string[]) => Promise<{ ok: true }>;
-  listSocialAccounts: (userId: string, provider?: string) => Promise<any>;
-  getInstagramAudioCatalogForMcp: typeof getInstagramAudioCatalogForMcp;
-  listSocialPosts: typeof listSchedulerPosts;
-  saveSocialPostForUser: (userId: string, input: any) => Promise<any>;
-  getSchedulerWorkspace: (userId: string) => Promise<any>;
-  manageScheduler: (userId: string, input: any) => Promise<any>;
-  getMcpContentBrain: (userId: string) => Promise<any>;
-  getMcpContentMedia: (userId: string, input: any) => Promise<any>;
-  uploadMedia: (authInfo: AuthInfo, origin: string, input: any) => Promise<any>;
-  beginMcpMediaUpload: (userId: string, origin: string, input: any) => Promise<any>;
-  listMcpUploadedMedia: (
-    userId: string,
-    origin: string,
-    cursor?: string,
-    limit?: number,
-  ) => Promise<any>;
-  getAnalyticsWorkspace: (context: CreatorMcpContext, input: any) => Promise<any>;
-  listAutoDmAutomations: (
-    userId: string,
-    platform?: "instagram" | "facebook" | "twitter",
-  ) => Promise<any>;
-  saveAutoDmAutomation: (
-    userId: string,
-    platform: "instagram" | "facebook" | "twitter",
-    input: unknown,
-  ) => Promise<any>;
-  setAutoDmEnabled: (
-    userId: string,
-    platform: "instagram" | "facebook" | "twitter",
-    id: string,
-    enabled: boolean,
-  ) => Promise<any>;
-  deleteAutoDmAutomation: (
-    userId: string,
-    platform: "instagram" | "facebook" | "twitter",
-    id: string,
-  ) => Promise<any>;
-};
+export type ChatGptToolOperations = McpFreeToolOperations &
+  InstagramDmLimitOperations & {
+    readWorkspaceData?: typeof readWorkspaceData;
+    getMcpPublishingPermissions?: typeof getMcpPublishingPermissions;
+    listMcpWorkspaces: (authUserId: string) => Promise<any>;
+    resolveMcpWorkspaceId: (authUserId: string, requestedId?: string) => Promise<string>;
+    getBentoOverview: (userId: string, origin: string) => Promise<any>;
+    getProfileWorkspace: (context: CreatorMcpContext) => Promise<any>;
+    listPages: (userId: string) => Promise<{ pages: any[]; blocks: any[] }>;
+    mutatePage: (context: CreatorMcpContext, input: any) => Promise<any>;
+    mutateBlock: (context: CreatorMcpContext, input: any) => Promise<any>;
+    reorderPages: (context: CreatorMcpContext, pageIds: string[]) => Promise<{ ok: true }>;
+    listSocialAccounts: (userId: string, provider?: string) => Promise<any>;
+    getInstagramAudioCatalogForMcp: typeof getInstagramAudioCatalogForMcp;
+    listSocialPosts: typeof listSchedulerPosts;
+    saveSocialPostForUser: (userId: string, input: any) => Promise<any>;
+    getSchedulerWorkspace: (userId: string) => Promise<any>;
+    manageScheduler: (userId: string, input: any) => Promise<any>;
+    getMcpContentBrain: (userId: string) => Promise<any>;
+    getMcpContentMedia: (userId: string, input: any) => Promise<any>;
+    uploadMedia: (authInfo: AuthInfo, origin: string, input: any) => Promise<any>;
+    beginMcpMediaUpload: (userId: string, origin: string, input: any) => Promise<any>;
+    listMcpUploadedMedia: (
+      userId: string,
+      origin: string,
+      cursor?: string,
+      limit?: number,
+    ) => Promise<any>;
+    getAnalyticsWorkspace: (context: CreatorMcpContext, input: any) => Promise<any>;
+    listAutoDmAutomations: (
+      userId: string,
+      platform?: "instagram" | "facebook" | "twitter",
+    ) => Promise<any>;
+    saveAutoDmAutomation: (
+      userId: string,
+      platform: "instagram" | "facebook" | "twitter",
+      input: unknown,
+    ) => Promise<any>;
+    setAutoDmEnabled: (
+      userId: string,
+      platform: "instagram" | "facebook" | "twitter",
+      id: string,
+      enabled: boolean,
+    ) => Promise<any>;
+    deleteAutoDmAutomation: (
+      userId: string,
+      platform: "instagram" | "facebook" | "twitter",
+      id: string,
+    ) => Promise<any>;
+  };
 
 const OVERVIEW_FEATURE_KEYS = [
   "pages",
@@ -658,7 +667,7 @@ export function registerChatGptTools(
   register(
     "draft_social_post",
     "Draft social post",
-    "Save a new social post as a draft in Bento with media objects and platform settings. TikTok accepts one video or up to 10 ordered JPEG or WebP images. Reuse clientRequestId after a timeout to recover the same draft. Text-only scripts need no media or active social connection. This does not publish or schedule it.",
+    "Save a new social post as a draft in Bento with media objects and platform settings. X accepts up to 20 ordered photos, one GIF, or one video. TikTok accepts one video or up to 35 ordered JPEG or WebP images. Reuse clientRequestId after a timeout to recover the same draft. Text-only scripts need no media or active social connection. This does not publish or schedule it.",
     {
       readOnlyHint: false,
       destructiveHint: false,
@@ -671,7 +680,7 @@ export function registerChatGptTools(
       body: z.string().max(25_000),
       title: z.string().max(300).default(""),
       connectionIds: z.array(z.uuid()).max(20).default([]),
-      media: z.array(mediaSchema).max(10).default([]),
+      media: z.array(mediaSchema).max(SCHEDULER_MAX_MEDIA).default([]),
       providerSettings: socialPostSettingsSchema.optional(),
       captions: z.array(captionSchema).max(20).optional(),
       timezone: z.string().min(1).max(100).default("UTC"),
@@ -694,7 +703,7 @@ export function registerChatGptTools(
   register(
     "schedule_social_post",
     "Schedule social post",
-    "Create a social post or schedule an existing draft for selected accounts. Supports uploaded media objects and platform settings. TikTok accepts one video or up to 10 ordered JPEG or WebP images; Shorts thumbnails are applied after YouTube finishes processing. This does not publish immediately.",
+    "Create a social post or schedule an existing draft for selected accounts. Supports uploaded media objects and platform settings. X accepts up to 20 ordered photos, one GIF, or one video. TikTok accepts one video or up to 35 ordered JPEG or WebP images; Shorts thumbnails are applied after YouTube finishes processing. This does not publish immediately.",
     {
       readOnlyHint: false,
       destructiveHint: true,
@@ -708,7 +717,7 @@ export function registerChatGptTools(
       body: z.string().max(25_000),
       title: z.string().max(300).default(""),
       connectionIds: z.array(z.uuid()).min(1).max(20),
-      media: z.array(mediaSchema).max(10).default([]),
+      media: z.array(mediaSchema).max(SCHEDULER_MAX_MEDIA).default([]),
       providerSettings: socialPostSettingsSchema.optional(),
       captions: z.array(captionSchema).max(20).optional(),
       scheduledAt: z.iso.datetime({ offset: true }),
@@ -736,7 +745,7 @@ export function registerChatGptTools(
   register(
     "update_social_post",
     "Update social post",
-    "Replace the caption, title, destinations, media, and provider settings of one existing social post. An optional scheduledAt sets a future publish time; otherwise the post is stored as a draft. TikTok photo carousels accept up to 10 ordered JPEG or WebP images. This does not publish immediately.",
+    "Replace the caption, title, destinations, media, and provider settings of one existing social post. An optional scheduledAt sets a future publish time; otherwise the post is stored as a draft. TikTok photo carousels accept up to 35 ordered JPEG or WebP images. This does not publish immediately.",
     {
       readOnlyHint: false,
       destructiveHint: true,
@@ -750,7 +759,7 @@ export function registerChatGptTools(
       body: z.string().max(25_000),
       title: z.string().max(300).default(""),
       connectionIds: z.array(z.uuid()).max(20),
-      media: z.array(mediaSchema).max(10),
+      media: z.array(mediaSchema).max(SCHEDULER_MAX_MEDIA),
       providerSettings: socialPostSettingsSchema.optional(),
       captions: z.array(captionSchema).max(20).optional(),
       scheduledAt: z.iso.datetime({ offset: true }).optional(),
@@ -1013,6 +1022,8 @@ export function registerChatGptTools(
         automations: await operations.listAutoDmAutomations(userId, platform),
       }),
   );
+
+  registerInstagramDmLimitTools(server, socialWorkspaceId, operations);
 
   const autoDmCreateSchema = z.object({
     platform: platformSchema,

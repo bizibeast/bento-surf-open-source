@@ -119,7 +119,13 @@ export function SocialAccountsConnect({
     mutationFn: async (provider: SocialProvider) =>
       provider === "instagram"
         ? beginInstagramConnection({ data: { intent: "scheduler" } })
-        : beginSocialConnection({ data: { provider } }),
+        : beginSocialConnection({
+            data: {
+              provider,
+              ...(provider === "facebook" &&
+                selectedNeedsReconnect && { reconnectFacebookId: selectedConnections[0]?.id }),
+            },
+          }),
     onSuccess: ({ url }, provider) => {
       if (provider === "instagram") {
         window.sessionStorage.setItem(

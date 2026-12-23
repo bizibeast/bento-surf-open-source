@@ -49,7 +49,7 @@ describe("Settings Integrations connection contracts", () => {
   });
 
   it("starts X OAuth from Social and Auto-DM with Direct Message scopes in one login", () => {
-    expect(socialConnect).toContain("beginSocialConnection({ data: { provider } })");
+    expect(socialConnect).toMatch(/beginSocialConnection\(\{\s*data: \{\s*provider,/);
     expect(twitterAutoDmConnect).toContain(
       'beginSocialConnection({ data: { provider: "twitter" } })',
     );
@@ -58,9 +58,11 @@ describe("Settings Integrations connection contracts", () => {
   });
 
   it("starts Facebook OAuth from Social and Auto-DM with Messenger scopes in one login", () => {
-    expect(socialConnect).toContain("beginSocialConnection({ data: { provider } })");
-    expect(facebookAutoDmConnect).toContain(
-      'beginSocialConnection({ data: { provider: "facebook" } })',
+    expect(socialConnect).toMatch(
+      /provider === "facebook" &&\s*selectedNeedsReconnect && \{ reconnectFacebookId: selectedConnections\[0\]\?\.id/,
+    );
+    expect(facebookAutoDmConnect).toMatch(
+      /beginSocialConnection\(\{\s*data: \{\s*provider: "facebook",\s*reconnectFacebookId: needsReconnect/,
     );
     expect(facebookAutoDmConnect).toContain(
       "One Facebook login powers Auto DMs and Social scheduling.",

@@ -1,3 +1,14 @@
+import { createAutoDmDeliveryLink } from "./auto-dm-links.server";
+import {
+  deferInstagramDmEvent,
+  readDeferredInstagramDm,
+  finishDeferredInstagramDm,
+} from "./instagram-dm-deferred.server";
+import { isInstagramDmBudgetWait } from "./instagram-dm-limits";
+import {
+  instagramConfirmationLabel,
+  instagramOpeningReplyText,
+} from "./instagram-auto-dm-defaults";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Meta payloads and newly migrated service tables are normalized at the boundary. */
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { normalizeDashes } from "./text/dashes";
@@ -48,7 +59,9 @@ export type InstagramDmQueueMessage =
   | {
       kind: "instagram_dm_event";
       event: InstagramWebhookEvent;
+      automationId?: string;
     }
+  | { kind: "instagram_dm_deferred"; eventId: string }
   | {
       kind: "instagram_comment_reconcile";
       connectionId: string;
@@ -1329,6 +1342,7 @@ async function sendPrivateReply(
     final?: boolean;
     confirmationPayload?: string | null;
     recipientName?: string | null;
+    eventId?: string;
   } = {},
 ) {
   const final = options.final === true;
@@ -1360,7 +1374,7 @@ async function sendPrivateReply(
       )
     : "";
   const confirmationLabel = automation.confirmation_button_label
-    ? normalizeDashes(automation.confirmation_button_label)
+    ? instagramConfirmationLabel(normalizeDashes(automation.confirmation_button_label))
     : "";
   if (shouldMockInstagramAutoDmProvider()) {
     return { message_id: `staging-dm-${event.sourceId}`, recipient_id: "staging-recipient" };
@@ -1382,14 +1396,18 @@ async function sendPrivateReply(
       );
     }
     message = {
-      text: `${openingMessage}\n\nTap ${confirmationLabel} below, or reply ${confirmationLabel}.`,
-      quick_replies: [
-        {
-          content_type: "text",
-          title: confirmationLabel,
-          payload: options.confirmationPayload,
-        },
-      ],
+      text: instagramOpeningReplyText(openingMessage, confirmationLabel),
+      ...(event.eventType === "comment"
+        ? {}
+        : {
+            quick_replies: [
+              {
+                content_type: "text",
+                title: confirmationLabel,
+                payload: options.confirmationPayload,
+              },
+            ],
+          }),
     };
   } else if (linkButton.url && (event.eventType !== "comment" || final)) {
     message = {
@@ -1401,7 +1419,13 @@ async function sendPrivateReply(
           buttons: [
             {
               type: "web_url",
-              url: linkButton.url,
+              url: options.eventId
+                ? await createAutoDmDeliveryLink({
+                    eventId: options.eventId,
+                    automationId: automation.id,
+                    destination: linkButton.url,
+                  })
+                : linkButton.url,
               title: normalizeDashes(linkButton.label),
             },
           ],
@@ -1552,6 +1576,18 @@ export async function processInstagramDmQueueMessage(
   message: InstagramDmQueueMessage,
   queue?: Queue<InstagramDmQueueMessage>,
 ) {
+  if (message.kind === "instagram_dm_deferred") {
+    const pending = await readDeferredInstagramDm(message.eventId);
+    if (!pending) return { ignored: true };
+    try {
+      return await processInstagramDmQueueMessage(
+        { kind: "instagram_dm_event", ...pending },
+        queue,
+      );
+    } finally {
+      await finishDeferredInstagramDm(message.eventId);
+    }
+  }
   if (message.kind === "instagram_comment_reconcile") {
     return processInstagramCommentReconciliation(message.connectionId, queue);
   }
@@ -1586,6 +1622,7 @@ export async function processInstagramDmQueueMessage(
   const claim = Array.isArray(claimed) ? claimed[0] : claimed;
   if (!claim?.event_id || !claim.should_process) return { duplicate: true };
   const eventId = claim.event_id as string;
+  const expectedAutomationId = claim.automation_id || message.automationId;
   if (recipientPreference) {
     await updateEvent(eventId, {
       status: "ignored",
@@ -1706,6 +1743,7 @@ export async function processInstagramDmQueueMessage(
       ),
     );
     const automations = (loadedAutomations ?? []).filter((rule: any) => {
+      if (expectedAutomationId && rule.id !== expectedAutomationId) return false;
       const owner = readyConnections.find((item: any) => item.id === rule.connection_id);
       return (
         owner &&
@@ -1741,12 +1779,14 @@ export async function processInstagramDmQueueMessage(
       if (candidateRunError) {
         throw new Error("Unable to load Instagram email workflow state.");
       }
-      const candidateRun = (candidateRuns || []).find(
-        (run: any) =>
-          run.status === "awaiting_email" ||
-          (String(run.email_event_id || "") === eventId &&
-            (run.status === "failed" || run.status === "delivering")),
-      );
+      const candidateRun = (candidateRuns || [])
+        .filter((run: any) => !expectedAutomationId || run.automation_id === expectedAutomationId)
+        .find(
+          (run: any) =>
+            run.status === "awaiting_email" ||
+            (String(run.email_event_id || "") === eventId &&
+              (run.status === "failed" || run.status === "delivering")),
+        );
       if (candidateRun) {
         emailWorkflowIntercepted = true;
         const selected = (automations || []).find(
@@ -1776,6 +1816,18 @@ export async function processInstagramDmQueueMessage(
               automationId: String(selected.id),
               eventType: event.eventType,
             });
+            if (
+              isInstagramDmBudgetWait(sendDecision) &&
+              (await deferInstagramDmEvent({
+                event,
+                eventId,
+                connectionId: claimedConnectionId,
+                automationId: claimedAutomationId,
+                runId: null,
+                reason: sendDecision,
+              }))
+            )
+              return { queued: true };
             if (sendDecision !== "allowed") {
               await updateEvent(eventId, {
                 status: "ignored",
@@ -1984,6 +2036,14 @@ export async function processInstagramDmQueueMessage(
       return { ignored: true };
     }
     const automation = match.automation as any;
+    if (expectedAutomationId && expectedAutomationId !== automation.id) {
+      await updateEvent(eventId, {
+        status: "ignored",
+        error_code: "automation_unavailable",
+        processed_at: new Date().toISOString(),
+      });
+      return { ignored: true };
+    }
     const connection =
       actionConnection ||
       readyConnections.find((candidate: any) => candidate.id === automation.connection_id);
@@ -2020,6 +2080,18 @@ export async function processInstagramDmQueueMessage(
       eventType: event.eventType,
       outboundCount: event.eventType === "comment" && automation.public_reply_enabled ? 2 : 1,
     });
+    if (
+      isInstagramDmBudgetWait(sendDecision) &&
+      (await deferInstagramDmEvent({
+        event,
+        eventId,
+        connectionId: claimedConnectionId,
+        automationId: claimedAutomationId,
+        runId: activeRunId,
+        reason: sendDecision,
+      }))
+    )
+      return { queued: true };
     if (sendDecision !== "allowed") {
       if (activeRunId) {
         await updateRun(activeRunId, {
@@ -2223,6 +2295,7 @@ export async function processInstagramDmQueueMessage(
           final: confirmationFlow || emailCaptureFlow,
           confirmationPayload,
           recipientName,
+          eventId,
         });
     const responseId = String(response.message_id || response.id || "") || null;
     if (activeRunId && runStep === "opening") {

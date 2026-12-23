@@ -527,3 +527,174 @@ describe("public stats HTTP boundary", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+describe("public Meta operator reads", () => {
+  it("retains only the validated Meta owner hint on links sent by the free tool", () => {
+    expect(
+      normalizePublicPostUrl("https://instagram.com/example/reel/Short?igsh=tracking", {
+        keepMetaOwner: true,
+      })?.url,
+    ).toBe("https://instagram.com/example/reel/Short");
+    expect(
+      normalizePublicPostUrl(
+        "https://facebook.com/story.php?id=123&story_fbid=456&fbclid=tracking",
+        { keepMetaOwner: true },
+      )?.url,
+    ).toBe("https://facebook.com/story.php?story_fbid=456&id=123");
+  });
+  const metaEnv = { INSTAGRAM_ACCESS_TOKEN: "operator", INSTAGRAM_BUSINESS_ACCOUNT_ID: "123" };
+  it("matches the exact Reel and preserves official zeros after an embed identifies its author", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "media.example.com")
+        return Response.json({
+          sourceUrl: instagram,
+          authorHandle: "sample",
+          method: "instagram-download-metadata",
+          counts: { likes: 0, views: 820 },
+        });
+      if (url.hostname !== "graph.facebook.com") return html("");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer operator");
+      return Response.json({
+        business_discovery: {
+          username: "sample",
+          media: {
+            data: [
+              { permalink: "https://instagram.com/reel/another", view_count: 99999 },
+              { permalink: instagram, view_count: 850, like_count: 0, comments_count: 4 },
+            ],
+          },
+        },
+      });
+    });
+    const result = await readPublicPostStats(instagram, {
+      env: { ...metaEnv, COBALT_API_URL: "https://media.example.com", COBALT_API_KEY: "internal" },
+      fetcher,
+      cache: null,
+    });
+    expect(result.metrics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: "views",
+          value: 850,
+          evidence: expect.objectContaining({ kind: "business_discovery", visibility: "public" }),
+        }),
+        expect.objectContaining({ key: "likes", value: 0, availability: "observed" }),
+        expect.objectContaining({ key: "saves", value: null, availability: "not_public" }),
+      ]),
+    );
+  });
+  it("continues with public data when the Instagram Graph token lacks permission", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) =>
+      new URL(String(input)).host === "graph.facebook.com"
+        ? Response.json({ error: { code: 10 } }, { status: 403 })
+        : html(json({ shortcode: "ExactPost", like_count: 19 })),
+    );
+    const result = await readPublicPostStats("https://instagram.com/sample/reel/ExactPost", {
+      env: metaEnv,
+      cache: null,
+      fetcher,
+    });
+    expect(result.metrics.find((m) => m.key === "likes")).toMatchObject({
+      value: 19,
+      evidence: { kind: "public_metadata" },
+    });
+    expect(result.authorHandle).toBeUndefined();
+  });
+  it("uses only the exact published Facebook Page post and skips other authors and drafts", async () => {
+    const source = "https://facebook.com/example/posts/123456789";
+    const post = {
+      from: { id: "123" },
+      is_published: true,
+      permalink_url: source,
+      post_likes: { summary: { total_count: 7 } },
+      comments: { summary: { total_count: 0 } },
+    };
+    const fetcher = vi.fn<typeof fetch>(async (input) =>
+      new URL(String(input)).host === "graph.facebook.com"
+        ? Response.json({
+            id: "123",
+            name: "Example",
+            posts: {
+              data: [
+                { ...post, is_published: false, post_likes: { summary: { total_count: 90 } } },
+                { ...post, from: { id: "987" }, post_likes: { summary: { total_count: 80 } } },
+                {
+                  ...post,
+                  permalink_url: "https://facebook.com/example/posts/987654321",
+                  post_likes: { summary: { total_count: 70 } },
+                },
+                post,
+              ],
+            },
+          })
+        : html(""),
+    );
+    const result = await readPublicPostStats(source, {
+      env: { META_DISCOVER_PAGE_APP_TOKEN: "app" },
+      fetcher,
+      cache: null,
+    });
+    expect(result.metrics.find((m) => m.key === "likes")).toMatchObject({
+      value: 7,
+      evidence: { kind: "platform_api", visibility: "public" },
+    });
+    expect(result.metrics.find((m) => m.key === "comments")?.value).toBe(0);
+    expect(result.metrics.find((m) => m.key === "views")?.value).toBeNull();
+  });
+});
+
+it("reads numeric Facebook permalinks directly, including older Page posts", async () => {
+  const input = "https://www.facebook.com/permalink.php?id=123&story_fbid=456";
+  const fetcher = vi.fn<typeof fetch>(async (url) => {
+    if (new URL(String(url)).hostname !== "graph.facebook.com") return html("");
+    expect(new URL(String(url)).pathname).toBe("/v25.0/123_456");
+    return Response.json({
+      id: "123_456",
+      from: { id: "123" },
+      permalink_url: "https://www.facebook.com/123/posts/456",
+      is_published: true,
+      post_likes: { summary: { total_count: 0 } },
+      shares: { count: 9 },
+    });
+  });
+  const result = await readPublicPostStats(input, {
+    cache: null,
+    fetcher,
+    env: { META_DISCOVER_PAGE_APP_TOKEN: "operator" },
+  });
+  expect(result.metrics.find((m) => m.key === "shares")).toMatchObject({
+    value: 9,
+    evidence: { kind: "platform_api", visibility: "public" },
+  });
+  expect(result.metrics.find((m) => m.key === "likes")?.value).toBe(0);
+  expect(result.metrics.find((m) => m.key === "views")?.value).toBeNull();
+});
+
+it("resolves a Facebook Page username to read a numeric post with an opaque public permalink", async () => {
+  const input = "https://www.facebook.com/nasa/posts/456";
+  const calls: string[] = [];
+  const fetcher = vi.fn<typeof fetch>(async (addr) => {
+    const u = new URL(String(addr));
+    if (u.hostname !== "graph.facebook.com") return html("");
+    calls.push(u.pathname);
+    if (u.pathname === "/v25.0/nasa") return Response.json({ id: "123", username: "NASA" });
+    return Response.json({
+      id: "123_456",
+      from: { id: "123" },
+      permalink_url: "https://www.facebook.com/NASA/posts/pfbidABC123",
+      is_published: true,
+      shares: { count: 5 },
+    });
+  });
+  const result = await readPublicPostStats(input, {
+    cache: null,
+    fetcher,
+    env: { META_DISCOVER_PAGE_APP_TOKEN: "operator" },
+  });
+  expect(calls).toEqual(["/v25.0/nasa", "/v25.0/123_456"]);
+  expect(result.metrics.find((m) => m.key === "shares")).toMatchObject({
+    value: 5,
+    evidence: { kind: "platform_api" },
+  });
+});

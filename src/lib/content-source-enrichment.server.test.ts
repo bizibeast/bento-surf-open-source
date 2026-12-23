@@ -826,3 +826,71 @@ it("verifies missing Reddit RSS traction from the exact public post, excluding o
   expect(fetcher).toHaveBeenCalledWith(source.canonicalUrl, expect.anything());
   expect(result[0].stats).toMatchObject({ likes: 250, comments: 31 });
 });
+
+it("loads an X post and audience in one public read and ignores quoted metrics", async () => {
+  const id = "2000000000000000000";
+  const tweet = {
+    id,
+    text: "Coral reef restoration",
+    created_timestamp: 1791158400,
+    likes: 220,
+    views: null,
+    author: {
+      screen_name: "reef",
+      url: "https://x.com/reef",
+      followers: 3000,
+      avatar_url: "https://example.com/avatar.jpg",
+    },
+    media: { all: [{ type: "photo" }, { type: "video" }] },
+    quote: { likes: 999999 },
+  };
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ code: 200, tweet }));
+  const item = { ...post, canonicalUrl: `https://x.com/reef/status/${id}`, platform: "X" };
+  const [result] = await enrichContentSources([item], { fetcher });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0][0]).toBe(`https://api.fxtwitter.com/status/${id}`);
+  expect(result.stats).toEqual({ likes: 220, followers: 3000 });
+  expect(result.summary).toBe(tweet.text);
+  expect(result.mediaType).toBe("video");
+  const [mismatch] = await enrichContentSources(
+    [{ ...item, canonicalUrl: item.canonicalUrl.replace("reef/", "other/") }],
+    { fetcher },
+  );
+  expect(mismatch.stats?.likes).toBeUndefined();
+});
+
+it("recovers exact public TikTok videos from one creator embed and excludes private or unrelated videos", async () => {
+  const videos = [
+    "7100000000000000001",
+    "7100000000000000002",
+    "7100000000000000003",
+    "7100000000000000004",
+  ];
+  const source = videos.map((id) => ({
+    ...post,
+    canonicalUrl: `https://www.tiktok.com/@chef/video/${id}`,
+    platform: "TikTok",
+  }));
+  const page = {
+    userInfo: { uniqueId: "chef", nickname: "Chef", followerCount: 2000, privateAccount: false },
+    videoList: videos.map((id, i) => ({
+      id,
+      authorUniqueId: i === 3 ? "other" : "chef",
+      privateItem: i === 2,
+      desc: "Herbs",
+      playCount: 15000 + i,
+    })),
+  };
+  const html = `<script type="application/json" id="__FRONTITY_CONNECT_STATE__">${JSON.stringify({ source: { data: { "/embed/@chef": page } } })}</script>`;
+  const fetcher = vi.fn<typeof fetch>(
+    async (input) => new Response(String(input).endsWith("/embed/@chef") ? html : "{}"),
+  );
+  const result = await enrichContentSources(source, { fetcher });
+  expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/embed/@chef"))).toHaveLength(
+    1,
+  );
+  expect(result[0].stats).toMatchObject({ views: 15000, followers: 2000 });
+  expect(result[1].stats?.views).toBe(15001);
+  expect(result[2].stats?.views).toBeUndefined();
+  expect(result[3].stats?.views).toBeUndefined();
+});

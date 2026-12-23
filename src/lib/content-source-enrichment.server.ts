@@ -1,3 +1,5 @@
+import { socialSearchItems } from "./content-social-search.server";
+import { normalizeDiscoverCreator } from "./content-discover-creators";
 import { readResponseText, RequestBodyTooLargeError } from "./request-security.server";
 import {
   ContentRetrievalError,
@@ -17,6 +19,8 @@ import type { ContentSourceItem } from "./content-sources.server";
 import {
   MAX_METADATA_BYTES,
   PUBLIC_UA,
+  decode,
+  publicationDate,
   creatorProfile,
   youtubeProfileAliases,
   assignedJson,
@@ -109,6 +113,153 @@ async function publicResponse(
 }
 
 /** Public counters for an exact post; never the first related post or an account total. */
+// FxEmbed exposes the public post and its author together. Read only the top-level
+// tweet, since quoted posts and their authors have independent metrics.
+function xPostMetadata(body: string, id: string, expectedProfile?: string | null): Metadata {
+  const payload = record(JSON.parse(body));
+  const tweet = record(payload.tweet);
+  const owner = record(tweet.author);
+  const handle = text(owner.screen_name);
+  const profile = creatorProfile(owner.url);
+  if (
+    payload.code !== 200 ||
+    tweet.id !== id ||
+    owner.protected === true ||
+    !/^[a-z0-9_]{1,15}$/i.test(handle) ||
+    profile !== creatorProfile(`https://x.com/${handle}`) ||
+    (expectedProfile && creatorProfile(expectedProfile) !== profile)
+  )
+    return {};
+  const caption = text(tweet.text);
+  const media = record(tweet.media);
+  const first = record(Array.isArray(media.all) ? media.all[0] : null);
+  return {
+    title: caption.split("\n")[0]?.slice(0, 300),
+    summary: caption,
+    author: text(owner.name) || `@${handle}`,
+    authorUrl: profile,
+    authorAvatarUrl: publicSourceUrl(owner.avatar_url),
+    publishedAt: publicationDate(tweet.created_timestamp, true),
+    mediaType:
+      Array.isArray(media.all) && media.all.some((asset: unknown) => record(asset).type === "video")
+        ? "video"
+        : first.type === "photo"
+          ? "image"
+          : null,
+    thumbnailUrl: publicSourceUrl(first.thumbnail_url || (first.type === "photo" && first.url)),
+    stats: {
+      followers: observedCount(owner.followers),
+      views: observedCount(tweet.views),
+      likes: observedCount(tweet.likes),
+      comments: observedCount(tweet.replies),
+      shares: observedCount(tweet.retweets),
+    },
+  };
+}
+
+// Official creator embeds expose a bounded list of public videos with play counts.
+function tikTokEmbedVideos(html: string, handle: string) {
+  const videos = new Map<string, Metadata>();
+  const script = html.match(
+    /<script\b[^>]*\bid=["']__FRONTITY_CONNECT_STATE__["'][^>]*>([\s\S]*?)<\/script>/i,
+  );
+  if (!script) return videos;
+  const state = record(JSON.parse(script[1]));
+  const page = record(record(record(state.source).data)[`/embed/@${handle}`]);
+  const user = record(page.userInfo);
+  if (
+    text(user.uniqueId).toLowerCase() !== handle ||
+    user.privateAccount !== false ||
+    !Array.isArray(page.videoList)
+  )
+    return videos;
+  for (const entry of page.videoList.slice(0, 50)) {
+    const video = record(entry);
+    if (
+      video.privateItem !== false ||
+      text(video.authorUniqueId).toLowerCase() !== handle ||
+      typeof video.id !== "string"
+    )
+      continue;
+    const views = observedCount(video.playCount);
+    const followers = observedCount(user.followerCount);
+    if (views === null || followers === null) continue;
+    const caption = text(video.desc);
+    videos.set(video.id, {
+      title: caption.split("\n")[0]?.slice(0, 300),
+      summary: caption,
+      author: text(user.nickname) || `@${handle}`,
+      authorUrl: `https://www.tiktok.com/@${handle}`,
+      authorAvatarUrl:
+        publicSourceUrl(user.avatarThumbUrl) ||
+        publicSourceUrl(user.avatarMediumUrl) ||
+        publicSourceUrl(user.avatarLargerUrl),
+      thumbnailUrl: publicSourceUrl(video.coverUrl),
+      mediaType: "video",
+      stats: {
+        views,
+        followers,
+        likes: observedCount(video.diggCount),
+        comments: observedCount(video.commentCount),
+        shares: observedCount(video.shareCount),
+      },
+    });
+  }
+  return videos;
+}
+
+/** Read public permalinks from the explicitly tracked, normalized profile only. */
+export async function publicCreatorPosts(
+  profileUrl: string,
+  platform: string,
+  signal: AbortSignal,
+  fetcher = fetch,
+) {
+  const profile = normalizeDiscoverCreator(profileUrl);
+  if (profile.platform !== platform) return [];
+  const retrievedAt = new Date().toISOString();
+  if (platform === "TikTok") {
+    const handle = profile.name.toLowerCase();
+    const html = await publicResponse(`https://www.tiktok.com/embed/@${handle}`, fetcher, signal);
+    return Array.from(tikTokEmbedVideos(html, handle)).flatMap(([id, metadata]) => {
+      if (!/^\d{15,20}$/.test(id)) return [];
+      const posts = socialSearchItems(
+        {
+          organic: [
+            {
+              link: `https://www.tiktok.com/@${handle}/video/${id}`,
+              title: metadata.title || "TikTok video",
+            },
+          ],
+        },
+        retrievedAt,
+      );
+      return posts.map((item) => ({
+        ...item,
+        ...metadata,
+        title: metadata.title || item.title,
+        summary: metadata.summary || "",
+      }));
+    });
+  }
+  const html = await publicResponse(profile.profileUrl, fetcher, signal, profile.profileUrl);
+  const rows = new Map<string, ContentSourceItem>();
+  for (const link of html.matchAll(/<a\b[^>]*\bhref=["']([^"'<>]+)["']/gi)) {
+    try {
+      const url = new URL(decode(link[1]), profile.profileUrl);
+      const [item] = socialSearchItems(
+        { organic: [{ link: url.href, title: "Public post" }] },
+        retrievedAt,
+      );
+      if (item?.platform === platform) rows.set(item.canonicalUrl, item);
+      if (rows.size >= 12) break;
+    } catch {
+      /* A relative navigation link may be malformed. */
+    }
+  }
+  return [...rows.values()];
+}
+
 function oEmbedEndpoint(sourceUrl: string) {
   const host = new URL(sourceUrl).hostname.replace(/^www\./, "");
   const origin = ["youtube.com", "m.youtube.com", "youtu.be"].includes(host)
@@ -207,8 +358,13 @@ export async function enrichContentSources(
     .map((_, index) => index)
     .filter((index) => publicSourceUrl(result[index].canonicalUrl))
     .sort((a, b) => priority(result[b]) - priority(result[a]));
+  const tikTokProfiles = new Map<string, Promise<Map<string, Metadata>>>();
   await pool(indices, 8, metadataDeadline, async (index) => {
     const item = result[index];
+    const url = new URL(item.canonicalUrl);
+    const xPost = ["x.com", "twitter.com"].includes(url.hostname.replace(/^www\./, ""))
+      ? url.pathname.match(/^\/(?:[\w]+|i\/web)\/status\/(\d{1,20})\/?$/)?.[1]
+      : undefined;
     const endpoint = oEmbedEndpoint(item.canonicalUrl);
     const needPresentation = !item.thumbnailUrl || !item.author;
     const community = item.platform === "Reddit" || item.platform === "Hacker News";
@@ -219,6 +375,35 @@ export async function enrichContentSources(
         : (!hasStats(item) || needsFollowers(item)) &&
           ["social_search", "youtube"].includes(item.kind));
     if (!needPresentation && !needEvidence) return;
+    if (xPost) {
+      try {
+        const body = await publicResponse(
+          `https://api.fxtwitter.com/status/${xPost}`,
+          fetcher,
+          metadataDeadline,
+        );
+        const metadata = xPostMetadata(
+          body,
+          xPost,
+          item.authorUrl || sourceCreator(item.canonicalUrl)?.url,
+        );
+        if (metadata.authorUrl) {
+          // Missing provider counters must not erase existing observations.
+          metadata.stats = Object.fromEntries(
+            Object.entries(metadata.stats || {}).filter(([, value]) => value != null),
+          );
+          merge(index, metadata);
+          if (
+            result[index].publishedAt &&
+            hasStats(result[index]) &&
+            !needsFollowers(result[index])
+          )
+            return;
+        }
+      } catch {
+        // Continue with the original public post inside the same metadata deadline.
+      }
+    }
     // oEmbed describes presentation; it does not prove when a post was published or how it performed.
     const [page, embed] = await Promise.allSettled([
       publicResponse(item.canonicalUrl, fetcher, metadataDeadline).then((html) =>
@@ -257,6 +442,38 @@ export async function enrichContentSources(
         ),
       );
     merge(index, metadata);
+    const tikTok =
+      /^(?:www\.)?tiktok\.com$/.test(url.hostname) &&
+      url.pathname.match(/^\/@([\w.]+)\/video\/(\d+)\/?$/);
+    if (
+      tikTok &&
+      (!hasStats(result[index]) || needsFollowers(result[index])) &&
+      !metadataDeadline.aborted
+    ) {
+      const handle = tikTok[1].toLowerCase();
+      let profile = tikTokProfiles.get(handle);
+      if (!profile) {
+        profile = publicResponse(
+          `https://www.tiktok.com/embed/@${handle}`,
+          fetcher,
+          metadataDeadline,
+        )
+          .then((html) => tikTokEmbedVideos(html, handle))
+          .catch(() => new Map<string, Metadata>());
+        tikTokProfiles.set(handle, profile);
+      }
+      const video = (await profile).get(tikTok[2]);
+      if (video) {
+        const stats = result[index].stats;
+        merge(index, {
+          ...video,
+          stats: {
+            views: observedCount(stats?.views) ?? video.stats?.views,
+            followers: observedCount(stats?.followers) ?? video.stats?.followers,
+          },
+        });
+      }
+    }
   });
   const profiles = new Map<string, Promise<Metadata>>();
   const observedProfiles = new Map<string, Metadata>();

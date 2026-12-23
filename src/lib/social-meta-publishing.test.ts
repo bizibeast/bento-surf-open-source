@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { finishThreads, publishFacebook, publishThreads } from "./social-publisher.server";
-import { schedulerMediaCompatibility, validatePostForProviders } from "./social-scheduler";
+import {
+  schedulerMediaCompatibility,
+  validatePostForProviders,
+  SOCIAL_PROVIDER_DEFINITIONS,
+} from "./social-scheduler";
 
 const photos = Array.from({ length: 10 }, (_, i) => ({
   key: i + ".jpg",
@@ -27,7 +31,7 @@ afterEach(() => {
 describe("Meta multi-image posts", () => {
   it("allows a full batch for both networks, retaining the shared destination limit", () => {
     expect(schedulerMediaCompatibility(["facebook", "threads"]).maxMedia).toBe(10);
-    expect(schedulerMediaCompatibility(["facebook", "threads", "twitter"]).maxMedia).toBe(4);
+    expect(schedulerMediaCompatibility(["facebook", "threads", "twitter"]).maxMedia).toBe(10);
     expect(validatePostForProviders("caption", photos, ["facebook", "threads"])).toEqual({});
   });
   it.each(["facebook", "threads"] as const)(
@@ -36,7 +40,7 @@ describe("Meta multi-image posts", () => {
       const publish = provider === "facebook" ? publishFacebook : publishThreads;
       const calls = mockMeta();
       for (const media of [
-        [...photos, photos[0]],
+        Array.from({ length: SOCIAL_PROVIDER_DEFINITIONS[provider].maxMedia + 1 }, () => photos[0]),
         [video, photos[0]],
         [video, video],
       ]) {

@@ -1,8 +1,15 @@
+// Publishing API limits, audited in docs/social-carousel-limits.md.
+export const INSTAGRAM_CAROUSEL_MAX_ITEMS = 20;
+export const THREADS_CAROUSEL_MAX_ITEMS = 20;
+export const TIKTOK_IMAGE_MAX_COUNT = 35;
+export const LINKEDIN_IMAGE_MAX_COUNT = 20;
 export const LINKEDIN_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 export const LINKEDIN_VIDEO_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 export const LINKEDIN_DOCUMENT_MAX_BYTES = 100 * 1024 * 1024;
 export const LINKEDIN_VIDEO_PART_BYTES = 4_194_304;
 
+// https://docs.x.com/x-api/posts/create-post: ordered media_ids accepts up to 20 photos.
+export const X_IMAGE_MAX_COUNT = 20;
 export const X_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const X_GIF_MAX_BYTES = 15 * 1024 * 1024;
 // Post videos use the authenticated user's limit, not the smaller DM limit.

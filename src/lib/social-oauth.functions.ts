@@ -212,6 +212,8 @@ export function authorizationUrl(
   state: string,
   challenge: string,
   instagramAudio = false,
+  discover = false,
+  manageMeta = false,
 ) {
   const redirect = socialProviderRedirectUri(provider);
   const definitions: Record<
@@ -220,14 +222,29 @@ export function authorizationUrl(
   > = {
     facebook: {
       base: "https://www.facebook.com/v25.0/dialog/oauth",
-      scope: (instagramAudio ? INSTAGRAM_AUDIO_PERMISSIONS : SOCIAL_PROVIDER_SCOPES.facebook).join(
-        ",",
-      ),
-      params: instagramAudio ? { auth_type: "rerequest" } : undefined,
+      scope: (instagramAudio
+        ? INSTAGRAM_AUDIO_PERMISSIONS
+        : discover
+          ? [
+              ...SOCIAL_PROVIDER_SCOPES.facebook,
+              "instagram_basic",
+              ...(manageMeta ? ["instagram_manage_contents"] : []),
+            ]
+          : SOCIAL_PROVIDER_SCOPES.facebook
+      ).join(","),
+      params: { auth_type: "rerequest" },
     },
     threads: {
       base: "https://www.threads.net/oauth/authorize",
-      scope: socialProviderRequestedScopes("threads").join(","),
+      scope: [
+        ...new Set([
+          ...socialProviderRequestedScopes("threads"),
+          ...(discover ? ["threads_keyword_search", "threads_profile_discovery"] : []),
+          ...(manageMeta
+            ? ["threads_read_replies", "threads_manage_replies", "threads_delete"]
+            : []),
+        ]),
+      ].join(","),
     },
     tiktok: {
       base: "https://www.tiktok.com/v2/auth/authorize/",
@@ -272,13 +289,33 @@ export const beginSocialConnection = createServerFn({ method: "POST" })
     z
       .object({
         provider: z.enum(genericProviders as [GenericProvider, ...GenericProvider[]]),
+        discover: z.boolean().optional(),
+        manageMeta: z.boolean().optional(),
+        reconnectFacebookId: z.string().uuid().optional(),
         instagramAudioConnectionId: z.string().uuid().optional(),
         postId: z.string().uuid().optional(),
       })
+      .refine(
+        (input) =>
+          !input.reconnectFacebookId ||
+          (input.provider === "facebook" && !input.instagramAudioConnectionId),
+      )
       .refine((input) => !input.instagramAudioConnectionId || input.provider === "facebook")
       .parse(input),
   )
   .handler(async ({ context, data }) => {
+    if (data.manageMeta)
+      await requirePlanEntitlement(context.userId, "postScheduler", "Scheduler access required.");
+    if (data.discover || data.manageMeta) {
+      const { canUseMetaDiscover } = await import("./meta-discover-access.server");
+      if (
+        !canUseMetaDiscover(context.authUserId, context.userId) ||
+        data.reconnectFacebookId ||
+        data.instagramAudioConnectionId ||
+        !["facebook", "threads"].includes(data.provider)
+      )
+        throw new Error("Discover authorization is unavailable.");
+    }
     if (data.instagramAudioConnectionId) {
       await requirePlanEntitlement(
         context.userId,
@@ -309,6 +346,12 @@ export const beginSocialConnection = createServerFn({ method: "POST" })
       provider: data.provider,
       code_verifier: verifier,
       redirect_uri: socialProviderRedirectUri(data.provider),
+      ...((data.discover || data.manageMeta) && {
+        metadata: { discover: true, manageMeta: Boolean(data.manageMeta) },
+      }),
+      ...(data.reconnectFacebookId && {
+        metadata: { reconnectFacebookId: data.reconnectFacebookId },
+      }),
       ...(data.instagramAudioConnectionId && {
         metadata: {
           instagramAudioConnectionId: data.instagramAudioConnectionId,
@@ -324,6 +367,8 @@ export const beginSocialConnection = createServerFn({ method: "POST" })
         state,
         challenge,
         Boolean(data.instagramAudioConnectionId),
+        data.discover || data.manageMeta,
+        data.manageMeta,
       ),
     };
   });
@@ -616,7 +661,33 @@ export const completeSocialConnection = createServerFn({ method: "POST" })
         postId: state.metadata?.postId as string | undefined,
       };
     }
-    const discoveredAccounts = await socialAccountProfiles(data.provider, accessToken);
+    if (state.metadata?.discover) {
+      const { canUseMetaDiscover } = await import("./meta-discover-access.server");
+      if (!canUseMetaDiscover(context.authUserId, context.userId))
+        throw new Error("Discover authorization is unavailable.");
+    }
+    let discoveredAccounts = await socialAccountProfiles(data.provider, accessToken);
+    // Meta can return multiple managed Pages in any order. Never replace a
+    // Page during renewal, even if consent was granted for another Page.
+    if (data.provider === "facebook" && state.metadata?.reconnectFacebookId) {
+      const { data: current, error } = await db
+        .from("social_connections")
+        .select("provider_user_id")
+        .eq("id", state.metadata.reconnectFacebookId)
+        .eq("user_id", context.userId)
+        .eq("provider", "facebook")
+        .eq("status", "active")
+        .maybeSingle();
+      if (error || !current) throw new Error("Facebook connection changed. Refresh and try again.");
+      discoveredAccounts = discoveredAccounts.filter(
+        (page: { id: string; token?: string }) =>
+          page.id === current.provider_user_id && page.token,
+      );
+      if (!discoveredAccounts.length)
+        throw new Error(
+          "Facebook did not grant access to this Page. Edit access in Facebook and select the same Page you manage.",
+        );
+    }
     if (!discoveredAccounts.length) throw new Error("No publishable account was found.");
     const { data: existingConnections, error: existingError } = await db
       .from("social_connections")
@@ -632,7 +703,18 @@ export const completeSocialConnection = createServerFn({ method: "POST" })
     if (!accounts.length) throw new Error("No publishable account was found.");
     const expiresIn = Number(tokens.expires_in || tokens.data?.expires_in || 0);
     const refreshToken = tokens.refresh_token || tokens.data?.refresh_token || null;
-    const scopes = normalizedSocialConnectionScopes(data.provider, tokens.scope);
+    let scopes = normalizedSocialConnectionScopes(data.provider, tokens.scope);
+    if (state.metadata?.discover && (data.provider === "threads" || data.provider === "facebook")) {
+      const { grantedDiscoveryScopes } = await import("./meta-grants.server");
+      const granted = await grantedDiscoveryScopes(
+        data.provider,
+        accessToken,
+        credentials(data.provider),
+        String(accounts[0].id),
+      );
+      if (granted !== null) scopes = granted;
+      else if (!tokens.scope) scopes = [];
+    }
     const { data: savedConnections, error } = await db
       .from("social_connections")
       .upsert(
@@ -730,6 +812,8 @@ export const completeSocialConnection = createServerFn({ method: "POST" })
       connected: accounts.length,
       skipped: discoveredAccounts.length - accounts.length,
       instagramAudio: false as const,
+      discover: state.metadata?.discover === true,
+      manageMeta: state.metadata?.manageMeta === true,
     };
   });
 
@@ -741,8 +825,13 @@ export const disconnectSocialConnection = createServerFn({ method: "POST" })
       .from("social_connections")
       .delete()
       .eq("id", data.id)
-      .eq("user_id", context.userId);
-    if (error) throw new Error("The account could not be disconnected.");
+      .eq("user_id", context.userId)
+      .select("id")
+      .single();
+    if (error)
+      throw new Error(
+        "Could not disconnect this account. Check the selected workspace and try again.",
+      );
     return { ok: true };
   });
 import { configuredAppOrigin } from "@/lib/application-urls";

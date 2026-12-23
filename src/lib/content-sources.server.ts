@@ -557,17 +557,18 @@ export async function fetchYouTubeStories(
   return (await fetchYouTubeStoryPage(query, options)).items;
 }
 
-export async function fetchRedditStories(
+export async function fetchRedditStoryPage(
   query: string,
   options: {
     fetcher?: typeof fetch;
     limit?: number;
     profileUrl?: string;
+    after?: string;
     now?: Date;
     windowDays?: number;
     signal?: AbortSignal;
   } = {},
-): Promise<ContentSourceItem[]> {
+) {
   const limit = Math.max(1, Math.min(50, options.limit || 25));
   const now = options.now || new Date();
   const windowDays = Math.max(1, Math.min(30, options.windowDays || 30));
@@ -588,23 +589,31 @@ export async function fetchRedditStories(
   url.searchParams.set("t", windowDays <= 7 ? "week" : "month");
   url.searchParams.set("limit", String(limit));
   url.searchParams.set("type", "link");
+  if (options.after) {
+    if (!/^t3_[a-z0-9]{1,16}$/i.test(options.after))
+      throw new ContentRetrievalError("Invalid Reddit continuation.", false);
+    url.searchParams.set("after", options.after);
+  }
   let payload;
   try {
     payload = await jsonResponse(url.toString(), options.fetcher || fetch, 5_000, options.signal);
-  } catch {
+    if (!Array.isArray(payload?.data?.children)) throw new Error("Reddit search unavailable.");
+  } catch (error) {
+    if (options.after || options.signal?.aborted) throw error;
     const rssUrl = new URL(url);
     rssUrl.pathname = rssUrl.pathname
       .replace(/\.json$/, "/.rss")
       .replace("/search/.rss", "/search.rss");
-    return (
+    const items = (
       await fetchSyndicationFeed(rssUrl.toString(), options.fetcher || fetch, 5_000, options.signal)
     )
       .filter((item) => sourcePublishedWithin(item.publishedAt, now.getTime(), windowDays))
       .slice(0, limit);
+    return { items, nextAfter: null };
   }
   const retrievedAt = new Date().toISOString();
   const children = Array.isArray(payload?.data?.children) ? payload.data.children : [];
-  return children.flatMap((child: any): ContentSourceItem[] => {
+  const items: ContentSourceItem[] = children.flatMap((child: any): ContentSourceItem[] => {
     const item = child?.data || {};
     const title = String(item.title || "").trim();
     const publishedAt = isoDate(Number(item.created_utc) * 1_000);
@@ -671,6 +680,18 @@ export async function fetchRedditStories(
       return [];
     }
   });
+  const after = payload.data.after;
+  return {
+    items,
+    nextAfter: typeof after === "string" && /^t3_[a-z0-9]{1,16}$/i.test(after) ? after : null,
+  };
+}
+
+export async function fetchRedditStories(
+  query: string,
+  options: Parameters<typeof fetchRedditStoryPage>[1] = {},
+): Promise<ContentSourceItem[]> {
+  return (await fetchRedditStoryPage(query, options)).items;
 }
 
 export async function fetchSyndicationFeed(
