@@ -43,3 +43,31 @@ it("does not trust a client workspace ID or unsigned cookie", async () => {
   );
   expect(mocks.resolve).toHaveBeenCalledWith("auth-user", null);
 });
+
+it("keeps an upload in its original tab's owned workspace after a cookie switch", async () => {
+  const workspaceId = "11111111-1111-4111-8111-111111111111";
+  mocks.resolve.mockResolvedValue({ workspaceId });
+  const request = new Request("https://bento.surf/api/storage/upload", {
+    headers: {
+      authorization: "Bearer token",
+      cookie: "bento_workspace=another-tab",
+      "x-bento-workspace-id": workspaceId,
+    },
+  });
+  expect(await authenticateUpload(request, {} as Parameters<typeof authenticateUpload>[1])).toBe(
+    workspaceId,
+  );
+  expect(mocks.resolve).toHaveBeenCalledWith("auth-user", workspaceId);
+});
+
+it("rejects an explicit upload workspace the login does not own", async () => {
+  const request = new Request("https://bento.surf/api/storage/upload", {
+    headers: {
+      authorization: "Bearer token",
+      "x-bento-workspace-id": "11111111-1111-4111-8111-111111111111",
+    },
+  });
+  await expect(
+    authenticateUpload(request, {} as Parameters<typeof authenticateUpload>[1]),
+  ).rejects.toThrow("no longer available");
+});

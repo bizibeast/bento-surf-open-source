@@ -25,6 +25,7 @@ import {
 export { FACEBOOK_AUTO_DM_WEBHOOK_FIELDS } from "./facebook-auto-dm";
 import {
   isRetryableMetaResponse,
+  isTransientMetaConnectionError,
   MetaDeliveryError,
   metaResponseCode,
   parseMetaRetryAfterSeconds,
@@ -110,8 +111,8 @@ async function deferFacebookDeliverySlot(connectionId: string, retryAfterSeconds
 }
 
 export function facebookMetaErrorNeedsReauth(error: unknown) {
-  if (!(error instanceof MetaDeliveryError)) return false;
-  return ["10", "102", "190", "200", "2500", "token_decryption_failed"].includes(error.code);
+  if (!(error instanceof MetaDeliveryError) || error.retryable) return false;
+  return ["102", "190", "token_decryption_failed"].includes(error.code);
 }
 
 export async function decryptFacebookConnectionAccessToken(encryptedToken: string) {
@@ -535,7 +536,9 @@ export async function auditFacebookConnections(now = new Date()) {
     .select("id, user_id, provider_user_id, access_token, last_health_check_at")
     .eq("provider", "facebook")
     .eq("status", "active")
-    .or(`last_verified_at.is.null,last_verified_at.lt.${verificationCutoff}`)
+    .or(
+      `connection_health.neq.healthy,last_verified_at.is.null,last_verified_at.lt.${verificationCutoff}`,
+    )
     .or(`last_health_check_at.is.null,last_health_check_at.lt.${retryCutoff}`)
     .order("last_health_check_at", { ascending: true, nullsFirst: true })
     .order("id", { ascending: true })
@@ -555,7 +558,7 @@ export async function auditFacebookConnections(now = new Date()) {
     try {
       const token = await decryptFacebookConnectionAccessToken(connection.access_token);
       const verification = await subscribeFacebookPageWebhooks(connection.provider_user_id, token);
-      await (supabaseAdmin as any)
+      const { error: updateError } = await (supabaseAdmin as any)
         .from("social_connections")
         .update({
           connection_health: "healthy",
@@ -566,17 +569,22 @@ export async function auditFacebookConnections(now = new Date()) {
           provider_error_code: null,
           last_error: null,
         })
-        .eq("id", connection.id);
+        .eq("id", connection.id)
+        .eq("status", "active")
+        .eq("access_token", connection.access_token);
+      if (updateError) throw new Error("Unable to save Facebook connection health.");
       result.healthy += 1;
       result.repaired += 1;
     } catch (caught) {
       const deliveryError = caught instanceof MetaDeliveryError ? caught : null;
-      if (deliveryError?.retryable) {
+      if (isTransientMetaConnectionError(caught)) {
         result.transientFailures += 1;
         await (supabaseAdmin as any)
           .from("social_connections")
           .update({ last_health_check_at: healthCheckedAt })
-          .eq("id", connection.id);
+          .eq("id", connection.id)
+          .eq("status", "active")
+          .eq("access_token", connection.access_token);
         continue;
       }
       const reauthRequired = facebookMetaErrorNeedsReauth(caught);
@@ -592,7 +600,9 @@ export async function auditFacebookConnections(now = new Date()) {
             ? "Facebook access expired or was revoked. Reconnect this Page."
             : "Facebook webhook verification failed.",
         })
-        .eq("id", connection.id);
+        .eq("id", connection.id)
+        .eq("status", "active")
+        .eq("access_token", connection.access_token);
       result.actionRequired += 1;
     }
   }
@@ -857,6 +867,7 @@ export async function processFacebookDmQueueMessage(message: FacebookDmQueueMess
     return { ignored: true };
   }
   let claimedConnectionId: string | null = null;
+  let claimedAccessToken: string | null = null;
   let claimedUserId: string | null = null;
   let claimedAutomationId: string | null = null;
   let activeRunId: string | null = null;
@@ -1010,6 +1021,7 @@ export async function processFacebookDmQueueMessage(message: FacebookDmQueueMess
           const email = extractFacebookEmailAddress(event.text);
           if (!email) {
             claimedConnectionId = String(candidate.id);
+            claimedAccessToken = candidate.access_token;
             claimedUserId = String(candidate.user_id);
             claimedAutomationId = String(selected.id);
             const sendDecision = await claimMetaDmSend({
@@ -1208,6 +1220,7 @@ export async function processFacebookDmQueueMessage(message: FacebookDmQueueMess
       return { ignored: true };
     }
     claimedConnectionId = String(connection.id);
+    claimedAccessToken = connection.access_token;
     claimedUserId = String(connection.user_id);
     claimedAutomationId = String(automation.id);
     const sendDecision = await claimMetaDmSend({
@@ -1460,7 +1473,9 @@ export async function processFacebookDmQueueMessage(message: FacebookDmQueueMess
           provider_error_code: deliveryError?.code || "meta_auth_failed",
           last_error: "Facebook access expired or was revoked. Reconnect this Page.",
         })
-        .eq("id", claimedConnectionId);
+        .eq("id", claimedConnectionId)
+        .eq("status", "active")
+        .eq("access_token", claimedAccessToken);
     }
     await updateEvent(eventId, {
       status: "failed",

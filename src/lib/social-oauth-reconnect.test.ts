@@ -12,7 +12,8 @@ vi.mock("@tanstack/react-start", () => ({
     const chain: any = {
       middleware: () => chain,
       validator: () => chain,
-      handler: (fn: any) => (data: any) => fn({ data, context: { userId: "owner" } }),
+      handler: (fn: any) => (data: any) =>
+        fn({ data, context: { userId: "different-workspace", authUserId: "login" } }),
     };
     return chain;
   },
@@ -39,6 +40,8 @@ vi.mock("@/integrations/supabase/client.server", () => ({
       const chain: any = {
         select: () => chain,
         eq: () => chain,
+        neq: () => chain,
+        gt: () => chain,
         limit: () => chain,
         delete: () => chain,
         upsert: (rows: any[]) => {
@@ -54,6 +57,16 @@ vi.mock("@/integrations/supabase/client.server", () => ({
     },
   },
 }));
+vi.mock("./workspace-session.server", () => ({
+  resolveWorkspace: async (authUserId: string, workspaceId: string) => ({
+    authUserId,
+    workspaceId,
+  }),
+  signWorkspaceCookie: async () => "signed-original-workspace",
+  workspaceCookieSigningKey: () => "test-signing-key",
+  WORKSPACE_COOKIE: "bento_workspace",
+}));
+vi.mock("@tanstack/react-start/server", () => ({ setCookie: vi.fn() }));
 vi.mock("./secret-crypto.server", () => ({
   encryptServerSecret: async (value: string) => `encrypted:${value}`,
   isServerSecretEncryptionKeyValid: () => true,
@@ -124,6 +137,7 @@ describe("OAuth reconnection persistence", () => {
       await result;
       expect(state.writes).toMatchObject([
         {
+          user_id: "owner",
           provider_user_id: "wanted",
           access_token: "encrypted:page-token",
           reauth_required: false,

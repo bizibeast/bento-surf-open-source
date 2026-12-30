@@ -152,9 +152,15 @@ async function deferInstagramDeliverySlot(connectionId: string, retryAfterSecond
   if (error) throw new Error("Unable to save Instagram provider backoff.");
 }
 
+// Transport, timeout, malformed-response and storage failures are not evidence
+// of revocation. Keep the last verified state and let the next check retry.
+export function isTransientMetaConnectionError(error: unknown) {
+  return !(error instanceof MetaDeliveryError) || error.retryable;
+}
+
 export function instagramMetaErrorNeedsReauth(error: unknown) {
-  if (!(error instanceof MetaDeliveryError)) return false;
-  return ["10", "102", "190", "200", "2500", "token_decryption_failed"].includes(error.code);
+  if (!(error instanceof MetaDeliveryError) || error.retryable) return false;
+  return ["102", "190", "token_decryption_failed"].includes(error.code);
 }
 
 export async function decryptInstagramConnectionAccessToken(encryptedToken: string) {
@@ -830,11 +836,14 @@ export async function enqueueInstagramCommentReconciliations(
 async function updateInstagramCommentReconcileState(
   connectionId: string,
   values: Record<string, unknown>,
+  accessToken?: string,
 ) {
-  const { error } = await (supabaseAdmin as any)
+  let query = (supabaseAdmin as any)
     .from("social_connections")
     .update(values)
     .eq("id", connectionId);
+  if (accessToken) query = query.eq("status", "active").eq("access_token", accessToken);
+  const { error } = await query;
   if (error) throw new Error("Unable to save Instagram missed-comment check state.");
 }
 
@@ -1039,24 +1048,28 @@ async function processInstagramCommentReconciliation(
       const needsReconnect = instagramMetaErrorNeedsReauth(error);
       const failedAt = new Date();
       // Persist before acknowledging. Storage failures must retry the queue job.
-      await updateInstagramCommentReconcileState(connectionId, {
-        last_comment_reconcile_error: errorMessage.slice(0, 255),
-        comment_reconcile_permanent_failures: failures,
-        comment_reconcile_next_check_at: new Date(
-          failedAt.getTime() + 15 * 60_000 * 4 ** Math.min(failures - 1, 2),
-        ).toISOString(),
-        comment_reconcile_paused_at: paused ? failedAt.toISOString() : null,
-        comment_reconcile_last_provider_code: errorCode,
-        ...(needsReconnect
-          ? {
-              connection_health: "action_required",
-              webhook_fields: [],
-              reauth_required: true,
-              provider_error_code: errorCode,
-              last_error: "Instagram access expired or was revoked. Reconnect this account.",
-            }
-          : {}),
-      });
+      await updateInstagramCommentReconcileState(
+        connectionId,
+        {
+          last_comment_reconcile_error: errorMessage.slice(0, 255),
+          comment_reconcile_permanent_failures: failures,
+          comment_reconcile_next_check_at: new Date(
+            failedAt.getTime() + 15 * 60_000 * 4 ** Math.min(failures - 1, 2),
+          ).toISOString(),
+          comment_reconcile_paused_at: paused ? failedAt.toISOString() : null,
+          comment_reconcile_last_provider_code: errorCode,
+          ...(needsReconnect
+            ? {
+                connection_health: "action_required",
+                webhook_fields: [],
+                reauth_required: true,
+                provider_error_code: errorCode,
+                last_error: "Instagram access expired or was revoked. Reconnect this account.",
+              }
+            : {}),
+        },
+        connection.access_token,
+      );
       if (paused) {
         await captureServerEvent(String(connection.user_id), "instagram_comment_reconcile_paused", {
           connection_id: connectionId,
@@ -1200,7 +1213,7 @@ export async function auditInstagramConnections(now = new Date()) {
     .eq("provider", "instagram")
     .eq("status", "active")
     .or(
-      `last_verified_at.is.null,last_verified_at.lt.${verificationCutoff},token_expires_at.lt.${refreshCutoff},provider_avatar_url.is.null`,
+      `connection_health.neq.healthy,last_verified_at.is.null,last_verified_at.lt.${verificationCutoff},token_expires_at.is.null,token_expires_at.lt.${refreshCutoff},provider_avatar_url.is.null`,
     )
     .or(`last_health_check_at.is.null,last_health_check_at.lt.${retryCutoff}`)
     .order("last_health_check_at", { ascending: true, nullsFirst: true })
@@ -1216,12 +1229,15 @@ export async function auditInstagramConnections(now = new Date()) {
     actionRequired: 0,
     transientFailures: 0,
   };
-  for (const connection of (data || []) as InstagramConnectionAuditRow[]) {
+  for (const row of (data || []) as InstagramConnectionAuditRow[]) {
+    const connection = { ...row };
     result.checked += 1;
     const { error: attemptError } = await (supabaseAdmin as any)
       .from("social_connections")
       .update({ last_health_check_at: now.toISOString() })
-      .eq("id", connection.id);
+      .eq("id", connection.id)
+      .eq("status", "active")
+      .eq("access_token", connection.access_token);
     if (attemptError) throw new Error("Unable to rotate Instagram connection health checks.");
 
     let token: string;
@@ -1236,7 +1252,9 @@ export async function auditInstagramConnections(now = new Date()) {
           provider_error_code: "token_decryption_failed",
           last_error: "Bento could not read the saved Instagram connection. Reconnect it.",
         })
-        .eq("id", connection.id);
+        .eq("id", connection.id)
+        .eq("status", "active")
+        .eq("access_token", connection.access_token);
       result.actionRequired += 1;
       continue;
     }
@@ -1247,18 +1265,35 @@ export async function auditInstagramConnections(now = new Date()) {
         : 0;
       let refreshedExpiresAt = connection.token_expires_at;
       let encryptedToken = connection.access_token;
-      if (!Number.isFinite(expiresAt) || expiresAt <= now.getTime()) {
+      if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= now.getTime()) {
         throw new MetaDeliveryError(
           "Instagram access has expired. Reconnect this account.",
           "token_expired",
           false,
         );
       }
-      if (expiresAt <= new Date(refreshCutoff).getTime()) {
+      if (!Number.isFinite(expiresAt) || expiresAt <= new Date(refreshCutoff).getTime()) {
         const refreshed = await refreshInstagramLongLivedToken(token);
         token = refreshed.accessToken;
         encryptedToken = await encryptServerSecret(token, "social");
         refreshedExpiresAt = new Date(now.getTime() + refreshed.expiresIn * 1_000).toISOString();
+        // Persist renewal before any optional profile/webhook requests can fail.
+        const { data: saved, error: saveError } = await (supabaseAdmin as any)
+          .from("social_connections")
+          .update({
+            access_token: encryptedToken,
+            token_expires_at: refreshedExpiresAt,
+            last_refreshed_at: now.toISOString(),
+          })
+          .eq("id", connection.id)
+          .eq("status", "active")
+          .eq("access_token", connection.access_token)
+          .select("id")
+          .maybeSingle();
+        if (saveError) throw new Error("Unable to save renewed Instagram access.");
+        if (!saved) continue; // The owner reconnected/disconnected during renewal.
+        connection.access_token = encryptedToken;
+        connection.token_expires_at = refreshedExpiresAt;
         result.refreshed += 1;
       }
 
@@ -1292,11 +1327,13 @@ export async function auditInstagramConnections(now = new Date()) {
           provider_error_code: null,
           last_error: null,
         })
-        .eq("id", connection.id);
+        .eq("id", connection.id)
+        .eq("status", "active")
+        .eq("access_token", connection.access_token);
       if (updateError) throw new Error("Unable to save Instagram connection health.");
       result.healthy += 1;
     } catch (auditError) {
-      if (auditError instanceof MetaDeliveryError && auditError.retryable) {
+      if (isTransientMetaConnectionError(auditError)) {
         result.transientFailures += 1;
         continue;
       }
@@ -1315,7 +1352,9 @@ export async function auditInstagramConnections(now = new Date()) {
             ? "Instagram access expired or was revoked. Reconnect this account."
             : "Bento could not verify Instagram webhooks. Use Repair connection.",
         })
-        .eq("id", connection.id);
+        .eq("id", connection.id)
+        .eq("status", "active")
+        .eq("access_token", connection.access_token);
       result.actionRequired += 1;
     }
   }
@@ -1643,6 +1682,7 @@ export async function processInstagramDmQueueMessage(
     return { ignored: true };
   }
   let claimedConnectionId: string | null = null;
+  let claimedAccessToken: string | null = null;
   let claimedUserId: string | null = null;
   let claimedAutomationId: string | null = null;
   let activeRunId: string | null = null;
@@ -1806,6 +1846,7 @@ export async function processInstagramDmQueueMessage(
           const email = extractInstagramEmailAddress(event.text);
           if (!email) {
             claimedConnectionId = String(candidate.id);
+            claimedAccessToken = candidate.access_token;
             claimedUserId = String(candidate.user_id);
             claimedAutomationId = String(selected.id);
             const sendDecision = await claimMetaDmSend({
@@ -2069,6 +2110,7 @@ export async function processInstagramDmQueueMessage(
       return { ignored: true };
     }
     claimedConnectionId = String(connection.id);
+    claimedAccessToken = connection.access_token;
     claimedUserId = String(connection.user_id);
     claimedAutomationId = String(automation.id);
     const sendDecision = await claimMetaDmSend({
@@ -2442,7 +2484,9 @@ export async function processInstagramDmQueueMessage(
           provider_error_code: deliveryError?.code || "meta_auth_failed",
           last_error: "Instagram access expired or was revoked. Reconnect this account.",
         })
-        .eq("id", claimedConnectionId);
+        .eq("id", claimedConnectionId)
+        .eq("status", "active")
+        .eq("access_token", claimedAccessToken);
     }
     await updateEvent(eventId, {
       status: "failed",

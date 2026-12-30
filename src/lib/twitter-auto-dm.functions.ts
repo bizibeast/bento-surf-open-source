@@ -66,6 +66,7 @@ async function ownedConnections(userId: string): Promise<ConnectionRow[]> {
     )
     .eq("user_id", userId)
     .eq("provider", "twitter")
+    .order("status", { ascending: true })
     .order("created_at", { ascending: true })
     .limit(SOCIAL_CONNECTION_LIST_LIMIT);
   if (error) throw new Error("Unable to load X connections.");
@@ -81,13 +82,11 @@ async function dashboard(userId: string, plan?: PlanId) {
     { data: events, error: eventError },
   ] = await Promise.all([
     plan ? Promise.resolve(plan) : getPlan(userId),
-    connectionIds.length
-      ? (supabaseAdmin as any)
-          .from("twitter_dm_automations")
-          .select("*")
-          .eq("user_id", userId)
-          .order("created_at", { ascending: false })
-      : Promise.resolve({ data: [], error: null }),
+    (supabaseAdmin as any)
+      .from("twitter_dm_automations")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false }),
     connectionIds.length
       ? (supabaseAdmin as any)
           .from("twitter_dm_events")
@@ -105,7 +104,8 @@ async function dashboard(userId: string, plan?: PlanId) {
   const metrics = await loadAutoDmMetrics(userId, "twitter");
   const byId = new Map(connections.map((connection) => [connection.id, connection]));
   return {
-    locked: false,
+    locked: !planHasEntitlement(resolvedPlan, "twitterAutoDM"),
+    advancedAutoDm: await hasPlanEntitlement(userId, "advancedAutoDM"),
     plan: resolvedPlan,
     webhookUrl: `${(process.env.VITE_APP_URL?.trim() || "http://localhost:8080").replace(/\/$/, "")}/api/webhooks/twitter`,
     configured: Boolean(
@@ -114,25 +114,27 @@ async function dashboard(userId: string, plan?: PlanId) {
       twitterWebhookAppConfigured() &&
       isServerSecretEncryptionKeyValid(process.env.SOCIAL_CONNECTION_ENCRYPTION_KEY),
     ),
-    connections: connections.map((connection) => {
-      const readiness = getTwitterConnectionReadiness(connection);
-      return {
-        ready: readiness.ready,
-        needsReconnect: readiness.needsReconnect,
-        readinessIssues: readiness.issues,
-        readinessMessage: twitterConnectionReadinessMessage(readiness.issues),
-        triggerReadiness: getTwitterTriggerReadiness(connection),
-        id: connection.id,
-        handle: connection.provider_handle,
-        displayName: connection.provider_display_name || connection.provider_handle,
-        status: connection.status,
-        health: connection.connection_health,
-        lastVerifiedAt: connection.last_verified_at,
-        lastHealthCheckAt: connection.last_health_check_at,
-        lastError: connection.last_error,
-        webhookFields: connection.webhook_fields || [],
-      };
-    }),
+    connections: connections
+      .filter((connection) => connection.status !== "revoked")
+      .map((connection) => {
+        const readiness = getTwitterConnectionReadiness(connection);
+        return {
+          ready: readiness.ready,
+          needsReconnect: readiness.needsReconnect,
+          readinessIssues: readiness.issues,
+          readinessMessage: twitterConnectionReadinessMessage(readiness.issues),
+          triggerReadiness: getTwitterTriggerReadiness(connection),
+          id: connection.id,
+          handle: connection.provider_handle,
+          displayName: connection.provider_display_name || connection.provider_handle,
+          status: connection.status,
+          health: connection.connection_health,
+          lastVerifiedAt: connection.last_verified_at,
+          lastHealthCheckAt: connection.last_health_check_at,
+          lastError: connection.last_error,
+          webhookFields: connection.webhook_fields || [],
+        };
+      }),
     automations: (automations || []).map((row: any): TwitterDmAutomation => {
       const connection = byId.get(row.connection_id);
       const readiness = getTwitterConnectionReadiness(connection, new Date(), row.trigger_type);
@@ -175,14 +177,7 @@ async function dashboard(userId: string, plan?: PlanId) {
 
 export const getTwitterAutoDmDashboard = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    const data = await dashboard(context.userId);
-    return {
-      ...data,
-      locked: !planHasEntitlement(data.plan, "twitterAutoDM"),
-      advancedAutoDm: await hasPlanEntitlement(context.userId, "advancedAutoDM"),
-    };
-  });
+  .handler(({ context }) => dashboard(context.userId));
 
 export const saveTwitterAutoDmAutomation = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])

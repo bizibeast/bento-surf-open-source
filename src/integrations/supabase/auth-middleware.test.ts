@@ -72,6 +72,43 @@ async function runMiddleware() {
 }
 
 describe("workspace-aware Supabase auth middleware", () => {
+  it("keeps an existing tab on its displayed workspace when another tab changes the cookie", async () => {
+    mocks.getRequest.mockReturnValue(
+      new Request("https://app.bento.surf/_serverFn", {
+        headers: {
+          authorization: `Bearer ${"a".repeat(24)}`,
+          "x-bento-workspace-id": ids.original,
+        },
+      }),
+    );
+    mocks.resolveWorkspace.mockResolvedValue(workspaceSession(ids.original));
+    const { context } = await runMiddleware();
+    expect(mocks.resolveWorkspace).toHaveBeenCalledWith(ids.auth, ids.original);
+    expect(context.userId).toBe(ids.original);
+  });
+
+  it("rejects a tab's unavailable workspace instead of writing to a fallback workspace", async () => {
+    mocks.getRequest.mockReturnValue(
+      new Request("https://app.bento.surf/_serverFn", {
+        headers: {
+          authorization: `Bearer ${"a".repeat(24)}`,
+          "x-bento-workspace-id": ids.original,
+        },
+      }),
+    );
+    await expect(runMiddleware()).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it("rejects a malformed explicit workspace", async () => {
+    mocks.getRequest.mockReturnValue(
+      new Request("https://app.bento.surf/_serverFn", {
+        headers: { authorization: `Bearer ${"a".repeat(24)}`, "x-bento-workspace-id": "invalid" },
+      }),
+    );
+    await expect(runMiddleware()).rejects.toMatchObject({ statusCode: 400 });
+    expect(mocks.resolveWorkspace).not.toHaveBeenCalled();
+  });
+
   it("keeps the auth identity separate from the selected workspace", async () => {
     const { context } = await runMiddleware();
 

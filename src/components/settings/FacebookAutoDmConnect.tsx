@@ -106,7 +106,7 @@ export function FacebookAutoDmConnect({
               onClick={() => {
                 if (
                   window.confirm(
-                    `Disconnect ${connection.displayName}? Its automations and scheduled Facebook posts will stop using this Page.`,
+                    `Disconnect ${connection.displayName}? Its saved automations will remain visible. Auto DMs and scheduled Facebook posts will stop using this Page.`,
                   )
                 ) {
                   disconnect.mutate(connection.id);

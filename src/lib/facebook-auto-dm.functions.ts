@@ -1,3 +1,4 @@
+import { isTransientMetaConnectionError } from "./instagram-auto-dm.server";
 import { hasPlanEntitlement } from "./plan.server";
 import { loadAutoDmMetrics } from "./auto-dm-metrics.server";
 import { metaDmSafetyReason } from "./meta-auto-dm-safety";
@@ -72,6 +73,7 @@ async function ownedConnections(userId: string): Promise<ConnectionRow[]> {
     )
     .eq("user_id", userId)
     .eq("provider", "facebook")
+    .order("status", { ascending: true })
     .order("created_at", { ascending: true })
     .limit(SOCIAL_CONNECTION_LIST_LIMIT);
   if (error) throw new Error("Unable to load Facebook connections.");
@@ -96,13 +98,11 @@ async function dashboard(userId: string, plan?: PlanId) {
     { data: runs, error: runError },
   ] = await Promise.all([
     plan ? Promise.resolve(plan) : getPlan(userId),
-    connectionIds.length
-      ? (supabaseAdmin as any)
-          .from("facebook_dm_automations")
-          .select("*")
-          .eq("user_id", userId)
-          .order("created_at", { ascending: false })
-      : Promise.resolve({ data: [], error: null }),
+    (supabaseAdmin as any)
+      .from("facebook_dm_automations")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false }),
     connectionIds.length
       ? (supabaseAdmin as any)
           .from("facebook_dm_events")
@@ -132,7 +132,8 @@ async function dashboard(userId: string, plan?: PlanId) {
   const metrics = await loadAutoDmMetrics(userId, "facebook");
   const byId = new Map(connections.map((connection) => [connection.id, connection]));
   return {
-    locked: false,
+    locked: !planHasEntitlement(resolvedPlan, "facebookAutoDM"),
+    advancedAutoDm: await hasPlanEntitlement(userId, "advancedAutoDM"),
     plan: resolvedPlan,
     metaAccessLevel,
     generalCustomerAccess: metaAccessLevel === "advanced_access",
@@ -142,24 +143,26 @@ async function dashboard(userId: string, plan?: PlanId) {
       (process.env.FACEBOOK_WEBHOOK_VERIFY_TOKEN || process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN) &&
       isServerSecretEncryptionKeyValid(process.env.SOCIAL_CONNECTION_ENCRYPTION_KEY),
     ),
-    connections: connections.map((connection) => {
-      const readiness = getFacebookConnectionReadiness(connection);
-      return {
-        ready: readiness.ready,
-        needsReconnect: readiness.needsReconnect,
-        readinessIssues: readiness.issues,
-        readinessMessage: facebookConnectionReadinessMessage(readiness.issues),
-        id: connection.id,
-        handle: connection.provider_display_name || connection.provider_handle,
-        displayName: connection.provider_display_name || connection.provider_handle,
-        status: connection.status,
-        health: connection.connection_health,
-        lastVerifiedAt: connection.last_verified_at,
-        lastHealthCheckAt: connection.last_health_check_at,
-        lastError: connection.last_error,
-        webhookFields: connection.webhook_fields || [],
-      };
-    }),
+    connections: connections
+      .filter((connection) => connection.status !== "revoked")
+      .map((connection) => {
+        const readiness = getFacebookConnectionReadiness(connection);
+        return {
+          ready: readiness.ready,
+          needsReconnect: readiness.needsReconnect,
+          readinessIssues: readiness.issues,
+          readinessMessage: facebookConnectionReadinessMessage(readiness.issues),
+          id: connection.id,
+          handle: connection.provider_display_name || connection.provider_handle,
+          displayName: connection.provider_display_name || connection.provider_handle,
+          status: connection.status,
+          health: connection.connection_health,
+          lastVerifiedAt: connection.last_verified_at,
+          lastHealthCheckAt: connection.last_health_check_at,
+          lastError: connection.last_error,
+          webhookFields: connection.webhook_fields || [],
+        };
+      }),
     automations: (automations || []).map((row: any): FacebookDmAutomation => {
       const connection = byId.get(row.connection_id);
       const readiness = getFacebookConnectionReadiness(connection);
@@ -241,14 +244,7 @@ async function dashboard(userId: string, plan?: PlanId) {
 
 export const getFacebookAutoDmDashboard = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    const data = await dashboard(context.userId);
-    return {
-      ...data,
-      locked: !planHasEntitlement(data.plan, "facebookAutoDM"),
-      advancedAutoDm: await hasPlanEntitlement(context.userId, "advancedAutoDM"),
-    };
-  });
+  .handler(({ context }) => dashboard(context.userId));
 
 export const saveFacebookAutoDmAutomation = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -343,26 +339,9 @@ export const setFacebookAutoDmEnabled = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input) => z.object({ id: z.string().uuid(), enabled: z.boolean() }).parse(input))
   .handler(async ({ data, context }) => {
-    if (data.enabled) {
-      await requireAutoDm(context.userId);
-      const { data: automation, error: automationError } = await (supabaseAdmin as any)
-        .from("facebook_dm_automations")
-        .select("connection_id")
-        .eq("id", data.id)
-        .eq("user_id", context.userId)
-        .maybeSingle();
-      if (automationError || !automation) throw new Error("Automation not found.");
-      const connection = (await ownedConnections(context.userId)).find(
-        (item) => item.id === automation.connection_id,
-      );
-      if (!connectionReady(connection)) {
-        throw new Error(
-          connection?.reauth_required
-            ? "Reconnect Facebook before enabling this automation."
-            : "Repair and verify this Facebook connection before enabling this automation.",
-        );
-      }
-    }
+    // Enabled is the saved preference. Delivery independently requires a ready connection.
+    // Preserve that preference while disconnected, and always allow an owner to pause.
+    if (data.enabled) await requireAutoDm(context.userId);
     const { data: updatedAutomation, error } = await (supabaseAdmin as any)
       .from("facebook_dm_automations")
       .update({ enabled: data.enabled })
@@ -403,7 +382,9 @@ async function markConnectionHealthy(connection: ConnectionRow, userId: string, 
       last_error: null,
     })
     .eq("id", connection.id)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .eq("access_token", connection.access_token);
   return healthCheckedAt;
 }
 
@@ -413,6 +394,7 @@ async function markConnectionFailed(
   error: unknown,
   lastError: string,
 ) {
+  if (isTransientMetaConnectionError(error)) return false;
   const healthCheckedAt = new Date().toISOString();
   const reauthRequired = facebookMetaErrorNeedsReauth(error);
   await (supabaseAdmin as any)
@@ -427,7 +409,9 @@ async function markConnectionFailed(
       last_error: reauthRequired ? "Facebook permissions expired or were revoked." : lastError,
     })
     .eq("id", connection.id)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .eq("access_token", connection.access_token);
   return reauthRequired;
 }
 
@@ -629,7 +613,9 @@ export const getFacebookAutoDmMedia = createServerFn({ method: "GET" })
             : {}),
         })
         .eq("id", connection.id)
-        .eq("user_id", context.userId);
+        .eq("user_id", context.userId)
+        .eq("status", "active")
+        .eq("access_token", connection.access_token);
       throw new Error(
         reauthRequired
           ? "Reconnect Facebook before choosing posts."

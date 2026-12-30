@@ -150,6 +150,7 @@ describe("X Auto-DM trigger readiness", () => {
 
   it("allows DM-keyword rules and reports trigger-specific readiness", async () => {
     const dashboard = await saveTwitterAutoDmAutomation({ data: draft("dm_keyword") });
+    expect(dashboard).toMatchObject({ advancedAutoDm: true, locked: false });
     expect(mocks.write).toHaveBeenCalledWith(
       expect.objectContaining({ enabled: true, trigger_type: "dm_keyword" }),
     );

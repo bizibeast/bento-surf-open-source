@@ -100,7 +100,7 @@ export function InstagramAutoDmConnect({
               onClick={() => {
                 if (
                   window.confirm(
-                    `Disconnect ${connection.displayName}? Its automations and scheduled Instagram posts will stop using this account.`,
+                    `Disconnect ${connection.displayName}? Its saved automations will remain visible. Auto DMs and scheduled Instagram posts will stop using this account.`,
                   )
                 ) {
                   disconnect.mutate(connection.id);

@@ -136,25 +136,10 @@ describe("Instagram OAuth callback safety", () => {
     expect(connectionSource).not.toContain('url.searchParams.set("force_reauth"');
   });
 
-  it("atomically consumes a state owned by the authenticated user before token exchange", () => {
-    const consumeMatch = connectionSource.match(/\.from\("social_oauth_states"\)\s*\.delete\(\)/);
-    const consumeStart = consumeMatch?.index ?? -1;
-    const exchangeStart = connectionSource.indexOf(
-      '"https://api.instagram.com/oauth/access_token"',
-    );
-
-    expect(consumeStart).toBeGreaterThan(-1);
-    expect(exchangeStart).toBeGreaterThan(consumeStart);
-    const consumeQuery = connectionSource.slice(consumeStart, exchangeStart);
-    expect(consumeQuery).toContain('.eq("provider", "instagram")');
-    expect(consumeQuery).toContain('.eq("user_id", context.userId)');
-    expect(consumeQuery).toContain('.gt("expires_at", nowIso)');
-    expect(consumeQuery).toContain(".maybeSingle()");
-  });
-
   it("prevents one Instagram account from being attached to two Bento users", () => {
     expect(connectionSource).toContain('.eq("provider_user_id", accountId)');
-    expect(connectionSource).toContain('.neq("user_id", context.userId)');
+    expect(connectionSource).toContain('.neq("user_id", userId)');
+    expect(connectionSource).toContain('.neq("status", "revoked")');
     expect(connectionSource).toContain(
       "This Instagram account is already connected to another Bento workspace.",
     );

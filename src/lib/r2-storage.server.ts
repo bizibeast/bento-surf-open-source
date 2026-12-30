@@ -13,6 +13,8 @@ import { captureServerEvent } from "./posthog.server";
 import { planName, uploadLimitMb, type PlanId } from "./plans";
 import { readRequestText, RequestBodyTooLargeError } from "./request-security.server";
 import { adjustCachedR2UserStorageBytes, cachedR2UserStorageBytes } from "./r2-usage-cache.server";
+import { WORKSPACE_HEADER } from "./workspace-selection";
+import { z } from "zod";
 
 export const R2_BUCKET_NAME = "bento-surf-media";
 export const MEDIA_CDN_PATH = "/cdn/";
@@ -173,8 +175,15 @@ export async function authenticateUpload(request: Request, _env: StorageEnv) {
     .map((part) => part.trim())
     .find((part) => part.startsWith(`${WORKSPACE_COOKIE}=`))
     ?.slice(WORKSPACE_COOKIE.length + 1);
-  const selected = cookie ? await verifyWorkspaceCookie(cookie, workspaceCookieSigningKey()) : null;
+  const workspaceHeader = request.headers.get(WORKSPACE_HEADER);
+  if (workspaceHeader !== null && !z.string().uuid().safeParse(workspaceHeader).success)
+    throw new Error("Invalid workspace selection.");
+  const selected =
+    workspaceHeader ??
+    (cookie ? await verifyWorkspaceCookie(cookie, workspaceCookieSigningKey()) : null);
   const workspace = await resolveWorkspace(userId, selected);
+  if (workspaceHeader && workspace.workspaceId !== workspaceHeader)
+    throw new Error("This workspace is no longer available. Reload to continue.");
   return workspace.workspaceId;
 }
 

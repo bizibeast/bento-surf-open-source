@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useTheme } from "next-themes";
@@ -54,6 +54,7 @@ export function WorkspaceMenu({
   const queryClient = useQueryClient();
   const { setTheme } = useTheme();
   const [switching, setSwitching] = useState(false);
+  const switchInFlight = useRef(false);
   const [addOpen, setAddOpen] = useState(false);
   const workspace =
     session?.workspace ??
@@ -70,7 +71,8 @@ export function WorkspaceMenu({
       : null);
 
   const selectWorkspace = async (workspaceId: string) => {
-    if (switching || workspaceId === session?.workspaceId) return;
+    if (switchInFlight.current || workspaceId === session?.workspaceId) return;
+    switchInFlight.current = true;
     setSwitching(true);
     try {
       await switchWorkspace({ data: { workspaceId } });
@@ -79,6 +81,7 @@ export function WorkspaceMenu({
       // A fresh document resets mounted editors and reruns workspace entry checks.
       window.location.reload();
     } catch {
+      switchInFlight.current = false;
       setSwitching(false);
       toast.error("Could not switch profiles. Please try again.");
     }

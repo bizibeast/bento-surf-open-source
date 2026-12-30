@@ -12,6 +12,8 @@ type ConnectionRow = {
 
 const mocks = vi.hoisted(() => ({
   connections: [] as ConnectionRow[],
+  currentToken: "encrypted-old-token",
+  currentStatus: "active",
   updates: [] as Array<{ id: string; values: Record<string, unknown> }>,
   decryptServerSecret: vi.fn(),
   encryptServerSecret: vi.fn(),
@@ -33,12 +35,30 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 
       return {
         select: vi.fn(() => query),
-        update: vi.fn((values: Record<string, unknown>) => ({
-          eq: vi.fn(async (_column: string, id: string) => {
-            mocks.updates.push({ id, values });
-            return { error: null };
-          }),
-        })),
+        update: vi.fn((values: Record<string, unknown>) => {
+          const filters: Record<string, unknown> = {};
+          const result = () => {
+            if (
+              filters.access_token !== mocks.currentToken ||
+              filters.status !== mocks.currentStatus
+            )
+              return { data: null, error: null };
+            mocks.updates.push({ id: String(filters.id), values });
+            if (typeof values.access_token === "string") mocks.currentToken = values.access_token;
+            return { data: { id: filters.id }, error: null };
+          };
+          const chain = {
+            eq: vi.fn((column: string, value: unknown) => {
+              filters[column] = value;
+              return chain;
+            }),
+            select: vi.fn(() => chain),
+            maybeSingle: vi.fn(async () => result()),
+            then: (resolve: (value: ReturnType<typeof result>) => unknown) =>
+              Promise.resolve(result()).then(resolve),
+          };
+          return chain;
+        }),
       };
     }),
   },
@@ -86,6 +106,8 @@ describe("Instagram connection health audit", () => {
     vi.clearAllMocks();
     mocks.connections.length = 0;
     mocks.updates.length = 0;
+    mocks.currentToken = "encrypted-old-token";
+    mocks.currentStatus = "active";
     mocks.decryptServerSecret.mockResolvedValue("old-token");
     mocks.encryptServerSecret.mockResolvedValue("encrypted-refreshed-token");
     vi.stubGlobal("fetch", mocks.fetch);
@@ -246,6 +268,75 @@ describe("Instagram connection health audit", () => {
         values: { last_health_check_at: now.toISOString() },
       },
     ]);
+  });
+
+  it("renews a token with missing expiry instead of assuming it was revoked", async () => {
+    mocks.connections.push(connection({ token_expires_at: null }));
+    mocks.fetch
+      .mockResolvedValueOnce(response({ access_token: "refreshed-token", expires_in: 5184000 }))
+      .mockResolvedValueOnce(response({ user_id: "instagram-account-1", username: "creator" }))
+      .mockResolvedValueOnce(
+        response({ data: [{ subscribed_fields: [...INSTAGRAM_AUTO_DM_WEBHOOK_FIELDS] }] }),
+      );
+    expect(await auditInstagramConnections(now)).toMatchObject({
+      refreshed: 1,
+      healthy: 1,
+      actionRequired: 0,
+    });
+    expect(mocks.currentToken).toBe("encrypted-refreshed-token");
+  });
+
+  it("preserves healthy state after a network timeout", async () => {
+    mocks.connections.push(connection());
+    mocks.fetch.mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+    expect(await auditInstagramConnections(now)).toMatchObject({
+      transientFailures: 1,
+      actionRequired: 0,
+    });
+    expect(mocks.updates).toHaveLength(1);
+    expect(mocks.updates[0].values).toEqual({ last_health_check_at: now.toISOString() });
+  });
+
+  it("saves the renewed token even when a later webhook check fails", async () => {
+    mocks.connections.push(connection());
+    mocks.fetch
+      .mockResolvedValueOnce(response({ access_token: "refreshed-token", expires_in: 5184000 }))
+      .mockResolvedValueOnce(response({ user_id: "instagram-account-1", username: "creator" }))
+      .mockRejectedValueOnce(new TypeError("fetch failed"));
+    expect(await auditInstagramConnections(now)).toMatchObject({
+      refreshed: 1,
+      transientFailures: 1,
+      actionRequired: 0,
+    });
+    expect(mocks.currentToken).toBe("encrypted-refreshed-token");
+    expect(mocks.updates.some(({ values }) => values.reauth_required === true)).toBe(false);
+  });
+
+  it.each(["reconnect", "disconnect"])(
+    "does not overwrite a concurrent %s during renewal",
+    async (action) => {
+      mocks.connections.push(connection());
+      mocks.fetch.mockImplementationOnce(async () => {
+        mocks.currentToken = action === "reconnect" ? "new-oauth-token" : "";
+        mocks.currentStatus = action === "reconnect" ? "active" : "revoked";
+        return response({ access_token: "stale-refresh-token", expires_in: 5184000 });
+      });
+      await auditInstagramConnections(now);
+      expect(mocks.currentToken).toBe(action === "reconnect" ? "new-oauth-token" : "");
+      expect(mocks.updates).toHaveLength(1);
+      expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not invalidate a new authorization when an older check is rejected", async () => {
+    mocks.connections.push(connection());
+    mocks.fetch.mockImplementationOnce(async () => {
+      mocks.currentToken = "new-oauth-token";
+      return response({ error: { code: 190 } }, 400);
+    });
+    await auditInstagramConnections(now);
+    expect(mocks.updates).toHaveLength(1);
+    expect(mocks.currentToken).toBe("new-oauth-token");
   });
 
   it("does not allow production to use the mock Meta delivery provider", async () => {

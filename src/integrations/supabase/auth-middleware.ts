@@ -11,6 +11,8 @@ import {
   workspaceCookieSigningKey,
 } from "@/lib/workspace-session.server";
 import type { Database } from "./types";
+import { WORKSPACE_HEADER } from "@/lib/workspace-selection";
+import { z } from "zod";
 
 export const requireSupabaseAuth = createMiddleware({ type: "function" }).server(
   async ({ next }) => {
@@ -69,13 +71,25 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
       throw new RequestHttpError(401, "Unauthorized");
     }
 
+    const workspaceHeader = request.headers.get(WORKSPACE_HEADER);
+    if (workspaceHeader !== null && !z.string().uuid().safeParse(workspaceHeader).success) {
+      throw new RequestHttpError(400, "Invalid workspace selection.");
+    }
     const cookie = getCookie(WORKSPACE_COOKIE);
-    const requestedWorkspaceId = cookie
-      ? await verifyWorkspaceCookie(cookie, workspaceCookieSigningKey())
-      : null;
+    const requestedWorkspaceId =
+      workspaceHeader ??
+      (cookie ? await verifyWorkspaceCookie(cookie, workspaceCookieSigningKey()) : null);
     let workspaceSession;
     try {
       workspaceSession = await resolveWorkspace(data.claims.sub, requestedWorkspaceId);
+      // An explicit document scope must never silently fall back to another workspace.
+      // resolveWorkspace verifies ownership independently of this client-supplied ID.
+      if (workspaceHeader && workspaceSession.workspaceId !== workspaceHeader) {
+        throw new RequestHttpError(
+          403,
+          "This workspace is no longer available. Reload to continue.",
+        );
+      }
     } catch (error) {
       if (error instanceof WorkspaceAccessError) {
         throw new RequestHttpError(403, error.message);

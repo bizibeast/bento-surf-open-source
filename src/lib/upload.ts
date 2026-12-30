@@ -1,3 +1,5 @@
+import { WORKSPACE_HEADER } from "./workspace-selection";
+import { browserWorkspaceId } from "./browser-workspace-selection";
 import { supabase } from "@/integrations/supabase/client";
 import { optimizeImageUpload, type OptimizableImageKind } from "@/lib/image-upload";
 
@@ -109,12 +111,16 @@ function contentTypeForUpload(file: File, kind: UploadKind) {
   return typed || "application/octet-stream";
 }
 
-async function authToken() {
+async function uploadAuthHeaders(): Promise<Record<string, string>> {
   const { data, error } = await supabase.auth.getSession();
   if (error) throw error;
   const token = data.session?.access_token;
   if (!token) throw new Error("Please sign in again before uploading");
-  return token;
+  const workspaceId = browserWorkspaceId(data.session?.user?.id);
+  return {
+    Authorization: `Bearer ${token}`,
+    ...(workspaceId ? { [WORKSPACE_HEADER]: workspaceId } : {}),
+  };
 }
 
 async function parseUploadError(response: Response) {
@@ -132,7 +138,7 @@ function skipImageOptimizeHeader(file: File, options?: UploadOptions): Record<st
 async function uploadSinglePut(
   file: File,
   kind: UploadKind,
-  token: string,
+  authHeaders: Record<string, string>,
   contentType: string,
   options?: UploadOptions,
 ) {
@@ -143,7 +149,7 @@ async function uploadSinglePut(
       {
         method: "PUT",
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...authHeaders,
           "Content-Type": contentType,
           "X-Bento-File-Extension": extensionFor(file),
           "X-Bento-File-Name": encodeURIComponent(file.name),
@@ -192,7 +198,7 @@ async function uploadSinglePut(
 async function uploadMultipart(
   file: File,
   kind: UploadKind,
-  token: string,
+  authHeaders: Record<string, string>,
   contentType: string,
   options?: UploadOptions,
 ) {
@@ -201,7 +207,7 @@ async function uploadMultipart(
     {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...authHeaders,
         "Content-Type": contentType,
         "X-Bento-File-Extension": extensionFor(file),
         "X-Bento-File-Name": encodeURIComponent(file.name),
@@ -236,7 +242,7 @@ async function uploadMultipart(
         {
           method: "PUT",
           headers: {
-            Authorization: `Bearer ${token}`,
+            ...authHeaders,
             "Content-Type": "application/octet-stream",
             "X-Bento-File-Size": String(blob.size),
           },
@@ -263,7 +269,7 @@ async function uploadMultipart(
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...authHeaders,
           "Content-Type": "application/json",
           ...skipImageOptimizeHeader(file, options),
         },
@@ -297,7 +303,7 @@ async function uploadMultipart(
     // Cancel only this unfinished upload; never delete the creator's source.
     await uploadFetch(
       `/api/storage/upload?action=mpu-abort&key=${encodeURIComponent(created.key)}&uploadId=${encodeURIComponent(created.uploadId)}`,
-      { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+      { method: "POST", headers: authHeaders },
       10_000,
     ).catch(() => undefined);
     options?.signal?.throwIfAborted();
@@ -317,15 +323,15 @@ export async function uploadFileResult(file: File, kind: UploadKind, options?: U
   const preparedFile = shouldOptimize
     ? await optimizeImageUpload(file, kind as OptimizableImageKind)
     : file;
-  const token = await authToken();
+  const authHeaders = await uploadAuthHeaders();
   const contentType = contentTypeForUpload(preparedFile, kind);
   const useMultipart =
     kind === "video" || kind === "audio" || preparedFile.size > MULTIPART_THRESHOLD_BYTES;
 
   if (useMultipart) {
-    return uploadMultipart(preparedFile, kind, token, contentType, options);
+    return uploadMultipart(preparedFile, kind, authHeaders, contentType, options);
   }
-  return uploadSinglePut(preparedFile, kind, token, contentType, options);
+  return uploadSinglePut(preparedFile, kind, authHeaders, contentType, options);
 }
 
 export async function uploadFile(

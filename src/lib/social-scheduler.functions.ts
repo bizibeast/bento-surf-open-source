@@ -243,6 +243,7 @@ async function schedulerData(userId: string, plan?: PlanId) {
         "id, provider, provider_handle, provider_display_name, provider_avatar_url, status, scopes, reauth_required, created_at, metadata, access_token, refresh_token, token_expires_at, connection_health, webhook_fields, last_verified_at",
       )
       .eq("user_id", userId)
+      .order("status", { ascending: true })
       .order("created_at", { ascending: true })
       .limit(SOCIAL_CONNECTION_LIST_LIMIT),
     db

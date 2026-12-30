@@ -1,3 +1,4 @@
+import { rememberBrowserWorkspace } from "@/lib/browser-workspace-selection";
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { CheckCircle2, LoaderCircle, XCircle } from "lucide-react";
@@ -55,6 +56,7 @@ function SocialCallback() {
     }
     void completeSocialConnection({ data: { provider, code: search.code, state: search.state } })
       .then((result) => {
+        rememberBrowserWorkspace(result.authUserId, result.workspaceId);
         setStatus("success");
         if (result.instagramAudio) {
           setMessage("Instagram audio connected.");

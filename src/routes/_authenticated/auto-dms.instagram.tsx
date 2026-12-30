@@ -210,7 +210,7 @@ function InstagramAutoDmPage() {
     (event: InstagramDmActivity) => event.status === "sent",
   ).length;
   const activeCount = (data?.automations || []).filter(
-    (automation: InstagramDmAutomation) => automation.enabled,
+    (automation: InstagramDmAutomation) => automation.enabled && automation.connectionReady,
   ).length;
   const setTab = (nextTab: (typeof instagramAutoDmTabs)[number]["id"]) =>
     void navigate({
@@ -2047,7 +2047,7 @@ function AutomationRow({
         </div>
         <Switch
           checked={automation.enabled}
-          disabled={busy || !automation.connectionReady}
+          disabled={busy}
           onCheckedChange={onToggle}
           aria-label={automation.enabled ? "Disable automation" : "Enable automation"}
         />
@@ -2061,9 +2061,9 @@ function AutomationRow({
               ? automation.enabled
                 ? "Live · official Meta connection verified"
                 : "Paused · official Meta connection verified"
-              : automation.connectionNeedsReconnect
-                ? "Reconnect required"
-                : "Meta preflight required"}
+              : automation.enabled
+                ? "On · waiting for connection"
+                : "Off · connection unavailable"}
           </p>
           {automation.connectionReady && verifiedLabel ? (
             <p className="mt-0.5 text-[11px] text-muted-foreground">
