@@ -271,7 +271,7 @@ export function hasUnsupportedOnboardingDrafts(candidates: OnboardingCandidates)
 }
 
 export function recommendedPlan(goal: OnboardingBrief["goal"]): PaidPlanId {
-  return goal === "publish" ? "creator_plus" : goal === "grow" ? "creator" : "store";
+  return goal === "publish" ? "creator" : goal === "grow" ? "creator" : "store";
 }
 
 export function buildManualCandidates(brief: OnboardingBrief): OnboardingCandidates {

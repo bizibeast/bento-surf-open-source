@@ -227,7 +227,7 @@ describe("production MCP catalog", () => {
           )
             problems.push(`${path}: imperative`);
           if (
-            // eslint-disable-next-line no-control-regex -- These are forbidden catalog control characters.
+            // eslint-disable-next-line no-control-regex -- Detect hidden control characters in public tool metadata.
             /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(
               description,
             )
@@ -269,7 +269,7 @@ describe("production MCP catalog", () => {
             name: string;
             description?: string;
           }>;
-          expect(resources).toHaveLength(16);
+          expect(resources).toHaveLength(18);
           for (const resource of resources) {
             if (resource.description)
               check(resource.description, resource.name, `resource.${resource.name}`);

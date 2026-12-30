@@ -3,6 +3,7 @@ import { getCreatorEntryState } from "./workspace.functions";
 import { redirect } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
 import { sanitizeLocalRedirect } from "@/lib/safe-url";
+import { clearBrowserWorkspace, rememberBrowserWorkspace } from "./browser-workspace-selection";
 
 const PUBLIC_AUTH_ROUTES = new Set(["/login", "/signup"]);
 const ONBOARDED_TTL_MS = 5 * 60_000;
@@ -44,6 +45,7 @@ async function readAuthenticatedUserId() {
   if (error && !isMissingSession(error)) throw error;
   if (error || typeof userId !== "string") {
     clearOnboardedCache();
+    clearBrowserWorkspace();
     return null;
   }
   return userId;
@@ -107,10 +109,11 @@ export async function requireAuthenticatedCreator(pathname: string, href: string
     // pending boundary with a different route's markup.
     throw redirect({ to: "/login", search: { redirect: href }, reloadDocument: true });
   }
+  // Resolve the cookie once on entry, before child loaders or editors can issue requests.
+  // Later requests stay pinned to this document even if another tab switches the cookie.
+  const { workspaceId, onboarded, needsBilling } = await getCreatorEntryState();
+  rememberBrowserWorkspace(userId, workspaceId);
   if (pathname === "/onboarding") return { userId };
-
-  // Workspace selection is held in a signed server cookie, not the auth user ID cache.
-  const { onboarded, needsBilling } = await getCreatorEntryState();
   if (needsBilling && pathname !== "/settings")
     throw redirect({ to: "/settings", search: { section: "plan" } });
   if (!onboarded && pathname !== "/settings") throw redirect({ to: "/onboarding" });

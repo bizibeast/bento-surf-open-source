@@ -27,6 +27,99 @@ afterEach(() => {
 });
 
 describe("YouTube bounded resumable video upload", () => {
+  it("sends selected upload settings and notification choice to YouTube without forcing category or audience", async () => {
+    let payload: Record<string, unknown> | undefined;
+    let uploadUrl: URL | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === media.url)
+          return new Response(new Uint8Array([1, 2, 3]), {
+            headers: { "content-type": "video/mp4", "content-length": "3" },
+          });
+        if (url.includes("uploadType=resumable")) {
+          uploadUrl = new URL(url);
+          payload = JSON.parse(String(init?.body));
+          return new Response(null, { headers: { location } });
+        }
+        return Response.json({ id: "confirmed-video" });
+      }),
+    );
+    await publishYouTube(
+      "token",
+      "Title",
+      "Body",
+      [media],
+      {
+        tags: ["creator", "video tips"],
+        embeddable: false,
+        notifySubscribers: false,
+        hasPaidProductPlacement: false,
+      },
+      { id: "target", idempotency_key: "cycle" },
+    );
+    expect(payload).toEqual({
+      snippet: { title: "Title", description: "Body", tags: ["creator", "video tips"] },
+      status: { embeddable: false },
+      paidProductPlacementDetails: { hasPaidProductPlacement: false },
+    });
+    expect(uploadUrl!.searchParams.get("part")).toBe("snippet,status,paidProductPlacementDetails");
+    expect(uploadUrl!.searchParams.get("notifySubscribers")).toBe("false");
+  });
+
+  it("waits for Shorts processing and applies the thumbnail on the same video without re-uploading", async () => {
+    const thumbnail = {
+      key: "cover.jpg",
+      url: "https://bento.surf/cover.jpg",
+      name: "cover.jpg",
+      mimeType: "image/jpeg",
+      size: 4,
+    };
+    const target = { id: "target", idempotency_key: "cycle", remote_post_id: "confirmed-short" };
+    let ready = false;
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes("part=processingDetails"))
+        return Response.json({
+          items: [{ processingDetails: { processingStatus: ready ? "succeeded" : "processing" } }],
+        });
+      if (url === thumbnail.url)
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), {
+          headers: { "content-type": "image/jpeg", "content-length": "4" },
+        });
+      if (url.includes("thumbnails/set"))
+        return Response.json({ items: [{ high: { url: "https://i.ytimg.com/confirmed.jpg" } }] });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const settings = { youtubeFormat: "short", thumbnail };
+    await expect(publishYouTube("token", "Title", "Body", [], settings, target)).resolves.toEqual({
+      id: "confirmed-short",
+      pending: true,
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    ready = true;
+    await expect(
+      publishYouTube("token", "Title", "Body", [], settings, target),
+    ).resolves.toMatchObject({ id: "confirmed-short", url: expect.stringContaining("shorts/") });
+    expect(fetcher.mock.calls.some(([url]) => url.includes("uploadType=resumable"))).toBe(false);
+  });
+
+  it("does not poll forever after the processing deadline", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      publishYouTube(
+        "token",
+        "Title",
+        "Body",
+        [],
+        {},
+        { remote_post_id: "confirmed-short", processing_started_at: "2020-01-01T00:00:00Z" },
+      ),
+    ).rejects.toMatchObject({ code: "processing_timeout", retryable: false });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("confirms a custom thumbnail on the existing video without uploading another video", async () => {
     const thumbnail = {
       ...media,

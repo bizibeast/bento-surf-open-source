@@ -4,6 +4,8 @@ import type { InstagramWebhookEvent } from "./instagram-auto-dm";
 
 const mocks = vi.hoisted(() => ({
   shouldProcess: true,
+  deferInstagramDmEvent: vi.fn(),
+  createAutoDmDeliveryLink: vi.fn(),
   connections: [] as Array<Record<string, unknown>>,
   automations: [] as Array<Record<string, unknown>>,
   runs: [] as Array<Record<string, unknown>>,
@@ -57,12 +59,28 @@ vi.mock("@/integrations/supabase/client.server", () => ({
                 : [],
         ),
       ),
-      update: vi.fn((values: Record<string, unknown>) => ({
-        eq: vi.fn(async (_column: string, id: string) => {
-          mocks.updates.push({ table, id, values });
-          return { error: null };
-        }),
-      })),
+      update: vi.fn((values: Record<string, unknown>) => {
+        let id = "";
+        const filters: Record<string, unknown> = {};
+        const chain = {
+          eq: vi.fn((column: string, value: string) => {
+            if (column === "id") id = value;
+            filters[column] = value;
+            return chain;
+          }),
+          then: (resolve: (value: { error: null }) => unknown) => {
+            if (
+              table !== "social_connections" ||
+              mocks.connections.some((row) =>
+                Object.entries(filters).every(([column, value]) => row[column] === value),
+              )
+            )
+              mocks.updates.push({ table, id, values });
+            return Promise.resolve({ error: null }).then(resolve);
+          },
+        };
+        return chain;
+      }),
     })),
   },
 }));
@@ -87,6 +105,13 @@ vi.mock("./meta-auto-dm-safety.server", () => ({
   claimMetaDmSend: mocks.claimMetaDmSend,
   handleMetaDmRecipientPreference: mocks.handleMetaDmRecipientPreference,
   noteMetaDmProviderRejection: mocks.noteMetaDmProviderRejection,
+}));
+
+vi.mock("./instagram-dm-deferred.server", () => ({
+  deferInstagramDmEvent: mocks.deferInstagramDmEvent,
+}));
+vi.mock("./auto-dm-links.server", () => ({
+  createAutoDmDeliveryLink: mocks.createAutoDmDeliveryLink,
 }));
 
 import {
@@ -175,6 +200,11 @@ async function testSenderHash(senderId: string) {
 describe("Instagram Auto-DM queue worker", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fetch.mockReset();
+    mocks.deferInstagramDmEvent.mockReset().mockResolvedValue(true);
+    mocks.createAutoDmDeliveryLink
+      .mockReset()
+      .mockResolvedValue("https://go.bento.surf/r?act=campaign&d=delivery&h=signed");
     vi.unstubAllEnvs();
     mocks.shouldProcess = true;
     mocks.connections.length = 0;
@@ -209,6 +239,31 @@ describe("Instagram Auto-DM queue worker", () => {
     });
     vi.stubGlobal("fetch", mocks.fetch);
     vi.stubEnv("META_INSTAGRAM_APP_SECRET", "worker-test-secret");
+  });
+
+  it.each([200, 190])(
+    "only invalidates the account for a confirmed auth rejection (%s)",
+    async (code) => {
+      vi.stubEnv("APP_ENV", "production");
+      mocks.connections.push(connection());
+      mocks.automations.push(automation());
+      mocks.fetch.mockResolvedValueOnce(Response.json({ error: { code } }, { status: 400 }));
+      await processInstagramDmQueueMessage({ kind: "instagram_dm_event", event: event() });
+      const authUpdates = mocks.updates.filter((row) => row.table === "social_connections");
+      expect(authUpdates).toHaveLength(code === 190 ? 1 : 0);
+    },
+  );
+
+  it("does not invalidate a newly reconnected account after an older send fails", async () => {
+    vi.stubEnv("APP_ENV", "production");
+    mocks.connections.push(connection());
+    mocks.automations.push(automation());
+    mocks.fetch.mockImplementationOnce(async () => {
+      mocks.connections[0] = { ...mocks.connections[0], access_token: "new-oauth-token" };
+      return Response.json({ error: { code: 190 } }, { status: 400 });
+    });
+    await processInstagramDmQueueMessage({ kind: "instagram_dm_event", event: event() });
+    expect(mocks.updates.filter((row) => row.table === "social_connections")).toEqual([]);
   });
 
   afterEach(() => {
@@ -420,7 +475,40 @@ describe("Instagram Auto-DM queue worker", () => {
     );
   });
 
-  it("sends the single Send it action in the initial comment private reply", async () => {
+  it.each(["account_hourly_budget", "account_budget", "account_paused"])(
+    "persists %s waits without sending or marking them skipped",
+    async (reason) => {
+      mocks.connections.push(connection());
+      mocks.automations.push(automation("automation-b"));
+      mocks.claimMetaDmSend.mockResolvedValueOnce(reason);
+      await expect(
+        processInstagramDmQueueMessage({ kind: "instagram_dm_event", event: event() }),
+      ).resolves.toEqual({ queued: true });
+      expect(mocks.deferInstagramDmEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reason,
+          eventId: "event-1",
+          connectionId: "connection-b",
+          automationId: "automation-b",
+        }),
+      );
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      expect(mocks.updates.some((row) => row.values.status === "ignored")).toBe(false);
+    },
+  );
+
+  it("retries if saving a deferred message fails", async () => {
+    mocks.connections.push(connection());
+    mocks.automations.push(automation("automation-b"));
+    mocks.claimMetaDmSend.mockResolvedValueOnce("account_hourly_budget");
+    mocks.deferInstagramDmEvent.mockRejectedValueOnce(new Error("Database unavailable"));
+    await expect(
+      processInstagramDmQueueMessage({ kind: "instagram_dm_event", event: event() }),
+    ).rejects.toThrow("Database unavailable");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends a text-only confirmation request in the initial comment private reply", async () => {
     vi.stubEnv("APP_ENV", "production");
     mocks.connections.push(connection());
     mocks.automations.push(
@@ -456,14 +544,7 @@ describe("Instagram Auto-DM queue worker", () => {
     expect(payload).toEqual({
       recipient: { comment_id: "comment-b" },
       message: {
-        text: "I have the guide ready.\n\nTap Send it below, or reply Send it.",
-        quick_replies: [
-          {
-            content_type: "text",
-            title: "Send it",
-            payload: expect.stringMatching(/^bento:run:confirm:run-1:/),
-          },
-        ],
+        text: "I have the guide ready.\n\nReply YES.",
       },
     });
     expect(mocks.updates).toEqual(
@@ -545,7 +626,13 @@ describe("Instagram Auto-DM queue worker", () => {
           payload: {
             template_type: "button",
             text: "Here is the guide.",
-            buttons: [{ type: "web_url", url: "https://example.com/guide", title: "Get guide" }],
+            buttons: [
+              {
+                type: "web_url",
+                url: "https://go.bento.surf/r?act=campaign&d=delivery&h=signed",
+                title: "Get guide",
+              },
+            ],
           },
         },
       },

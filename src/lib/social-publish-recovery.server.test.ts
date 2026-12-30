@@ -343,9 +343,14 @@ describe("social publishing recovery", () => {
   });
 
   it.each([
-    ["facebook", 2, "image/jpeg"],
-    ["threads", 2, "image/jpeg"],
-    ["instagram", 11, "image/jpeg"],
+    ["facebook", 11, "image/jpeg"],
+    ["facebook", 2, "video/mp4"],
+    ["threads", 21, "image/jpeg"],
+    ["threads", 2, "video/mp4"],
+    ["instagram", 21, "image/jpeg"],
+    ["linkedin", 21, "image/jpeg"],
+    ["twitter", 21, "image/jpeg"],
+    ["tiktok", 36, "image/jpeg"],
     ["youtube", 2, "video/mp4"],
     ["linkedin", 1, "audio/mpeg"],
     ["twitter", 1, "audio/mpeg"],
@@ -376,6 +381,27 @@ describe("social publishing recovery", () => {
       );
     },
   );
+
+  it("resumes a Threads carousel with the saved order and destination caption", async () => {
+    state.target.provider = state.target.connection.provider = "threads";
+    state.target.remote_post_id = "children:24,12";
+    state.target.post.body = "Shared";
+    state.target.provider_settings = { bodyOverride: "Threads caption" };
+    const requests = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ status: "FINISHED" }))
+      .mockResolvedValueOnce(Response.json({ status: "FINISHED" }))
+      .mockResolvedValueOnce(Response.json({ id: "parent" }));
+    vi.stubGlobal("fetch", requests);
+    await processSocialPublishMessage(message);
+    expect(requests).toHaveBeenCalledTimes(3);
+    const params = new URLSearchParams(requests.mock.calls[2][1].body);
+    expect(params.get("children")).toBe("24,12");
+    expect(params.get("text")).toBe("Threads caption");
+    expect(state.changes).toContainEqual(
+      expect.objectContaining({ status: "processing", remote_post_id: "parent" }),
+    );
+  });
 
   it.each(["instagram", "threads"])(
     "waits for explicit %s readiness before publishing",
@@ -518,4 +544,64 @@ describe("social publishing recovery", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(state.changes).toContainEqual(expect.objectContaining({ status: "outcome_unknown" }));
   });
+});
+
+describe("TikTok photo recovery", () => {
+  it.each(["FAILED", "PROCESSING_DOWNLOAD", "PUBLISH_COMPLETE"])(
+    "handles manual retry of a %s receipt",
+    async (status) => {
+      state.target.provider = state.target.connection.provider = "tiktok";
+      state.target.retry_started_at = "2026-10-22T13:03:00Z";
+      state.target.processing_started_at = null;
+      state.target.attempt_count = 0;
+      state.target.provider_settings = { privacyLevel: "SELF_ONLY" };
+      state.target.post.body = "Original caption";
+      state.target.post.media = [1, 2].map((i) => ({
+        key: "users/owner/image/" + i + ".jpg",
+        url: "https://bento.surf/cdn/users/owner/image/" + i + ".jpg",
+        name: i + ".jpg",
+        mimeType: "image/jpeg",
+        size: 23,
+      }));
+      const previous = globalThis.__env__;
+      const bytes = Uint8Array.from([
+        255, 216, 255, 224, 0, 4, 0, 0, 255, 192, 0, 11, 8, 5, 70, 4, 56, 1, 1, 17, 0, 255, 217,
+      ]);
+      globalThis.__env__ = {
+        MEDIA_BUCKET: {
+          head: async (key: string) =>
+            key.includes("social-variants") ? null : { size: bytes.length, etag: "v1" },
+          get: async () => ({ size: bytes.length, body: new Response(bytes).body }),
+        },
+      } as unknown as Env;
+      const requests = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            data: {
+              status,
+              fail_reason: "picture_size_check_failed",
+              publicaly_available_post_id: ["live"],
+            },
+          }),
+        )
+        .mockResolvedValueOnce(Response.json({ data: { privacy_level_options: ["SELF_ONLY"] } }))
+        .mockResolvedValueOnce(Response.json({ data: { publish_id: "new-job" } }));
+      vi.stubGlobal("fetch", requests);
+      try {
+        await processSocialPublishMessage(message);
+        expect(requests).toHaveBeenCalledTimes(status === "FAILED" ? 3 : 1);
+        if (status === "FAILED") {
+          const payload = JSON.parse(requests.mock.calls[2][1].body);
+          expect(payload.source_info.photo_images).toHaveLength(2);
+          expect(payload.post_info.description).toBe("Original caption");
+          expect(state.changes).toContainEqual(
+            expect.objectContaining({ status: "processing", remote_post_id: "new-job" }),
+          );
+        }
+      } finally {
+        globalThis.__env__ = previous;
+      }
+    },
+  );
 });

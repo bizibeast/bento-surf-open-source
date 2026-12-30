@@ -54,9 +54,11 @@ export async function withWorkspaceManagedProviderBudget<T>(
 export type PaidResource =
   | "ai_microusd"
   | "public_ai_microusd"
+  | "discover_search_credits"
   | "bright_data_requests"
   | "brave_search_requests"
   | "x_read_units"
+  | "x_analytics_read_units"
   | "x_identity_reads"
   | "apimart_images"
   | "vision_images"
@@ -396,6 +398,27 @@ export function xBackgroundReadsEnabled() {
   return process.env.X_PAID_READS_ENABLED === "true";
 }
 
+export function xAnalyticsReadsEnabled() {
+  return process.env.X_ANALYTICS_READS_ENABLED === "true" || xBackgroundReadsEnabled();
+}
+
+/** Insights can use a separate capped pool without enabling DM/mention polling. */
+export async function reserveXAnalyticsRead(url: string | URL) {
+  if (process.env.X_ANALYTICS_READS_ENABLED !== "true") return reserveXRead(url);
+  const parsed = new URL(url);
+  if (!["api.x.com", "api.twitter.com"].includes(parsed.hostname)) return;
+  // Only the profile and owned-account timeline used by Insights belong here.
+  if (!/^\/2\/users\/(me|\d+)(\/tweets)?$/.test(parsed.pathname))
+    throw new ProviderBudgetError("x_analytics_read_units");
+  await reserveProviderUsage("x_analytics_read_units", xReadReservationUnits(parsed));
+}
+
+function xReadReservationUnits(url: URL) {
+  const size = Number(url.searchParams.get("max_results") || 1);
+  const units = Math.max(1, Math.min(1000, Number.isSafeInteger(size) ? size : 1000));
+  return units * (url.searchParams.has("expansions") ? 5 : 1);
+}
+
 /** X bills objects, not just requests. Reserve the largest possible expanded page. */
 export async function reserveXRead(url: string | URL, workspaceId?: string) {
   const parsed = new URL(url);
@@ -405,11 +428,9 @@ export async function reserveXRead(url: string | URL, workspaceId?: string) {
     return;
   const identity = parsed.pathname === "/2/users/me";
   if (!identity && !xBackgroundReadsEnabled()) throw new ProviderBudgetError("x_read_units");
-  const size = Number(parsed.searchParams.get("max_results") || 1);
-  const units = Math.max(1, Math.min(1000, Number.isSafeInteger(size) ? size : 1000));
   await reserveProviderUsage(
     identity ? "x_identity_reads" : "x_read_units",
-    identity ? 1 : units * (parsed.searchParams.has("expansions") ? 5 : 1),
+    identity ? 1 : xReadReservationUnits(parsed),
     { workspaceId },
   );
 }

@@ -229,7 +229,7 @@ it("denies hosted drafting on current Creator before any provider, reservation o
   mocks.from.mockReturnValue(query(null));
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
-  await expect(createReferenceDraft(actor, input)).rejects.toThrow("Brain");
+  await expect(createReferenceDraft(actor, input)).rejects.toThrow("Creator+ is retired");
   expect(mocks.rpc).not.toHaveBeenCalled();
   expect(mocks.ai).not.toHaveBeenCalled();
   expect(mocks.evidence).not.toHaveBeenCalled();

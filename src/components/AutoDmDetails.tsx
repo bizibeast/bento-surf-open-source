@@ -17,6 +17,9 @@ export function AutoDmMetrics({ automation }: { automation: FlowAutomation }) {
     ["Confirmations", metrics?.confirmations],
     ["Emails captured", metrics?.emails],
     ["Verified followers", metrics?.follows],
+    ...(metrics?.clicks !== undefined
+      ? [["Link visits (last 30 days)", metrics.clicks] as const]
+      : []),
   ] as const;
   return (
     <div className="mt-4 border-t border-border/60 pt-3">
@@ -44,8 +47,8 @@ export function AutoDmMetrics({ automation }: { automation: FlowAutomation }) {
       </dl>
       <p className="mt-3 text-xs text-muted-foreground">
         Lifetime totals. Sent events can include opening messages; completed workflows count final
-        delivery. Confirmations include button taps or typed replies. Outbound link clicks and newly
-        gained followers are not tracked.
+        delivery. Confirmations include button taps or typed replies. Link visits include repeat
+        visits and may include automated previews. Newly gained followers are not tracked.
       </p>
     </div>
   );
@@ -150,7 +153,9 @@ export function AutoDmActivityRow({
         {event.errorMessage && (
           <div>
             <dt className="font-semibold">
-              {event.status === "ignored" ? "Reason" : "Delivery error"}
+              {event.status === "ignored" || event.status === "queued"
+                ? "Reason"
+                : "Delivery error"}
             </dt>
             <dd className="break-words text-rose-700">{event.errorMessage}</dd>
           </div>

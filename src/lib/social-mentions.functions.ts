@@ -256,6 +256,23 @@ export async function searchSocialMentionsForUser(
       if (!data && appCredentials)
         data = await fetchPages(`${appCredentials.id}|${appCredentials.secret}`);
       if (!data) data = await fetchPages(token);
+      // Searching unrelated Pages can be unavailable before review. Page Mentions
+      // can still be tested with Pages the author is already allowed to manage.
+      if (userToken && !data?.data?.length) {
+        const accounts = new URL("https://graph.facebook.com/v25.0/me/accounts");
+        accounts.search = new URLSearchParams({ fields: "id,name,link", limit: "50" }).toString();
+        const proof = await facebookAppSecretProof(userToken);
+        if (proof) accounts.searchParams.set("appsecret_proof", proof);
+        const managed = await providerGet(accounts, userToken, true).catch(() => null);
+        const matches = Array.isArray(managed?.data)
+          ? managed.data.filter(
+              (page: { name?: string }) =>
+                typeof page.name === "string" &&
+                page.name.toLowerCase().includes(query.toLowerCase()),
+            )
+          : [];
+        if (matches.length) data = { data: matches };
+      }
       return finish(
         (Array.isArray(data?.data) ? data.data : []).flatMap((page: any) =>
           /^\d+$/.test(String(page?.id || "")) && page?.name

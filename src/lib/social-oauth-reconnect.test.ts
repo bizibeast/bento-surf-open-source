@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
-  provider: "linkedin",
+  reconnectFacebookId: "",
   redirect: "",
   writes: [] as any[],
   existing: [] as any[],
@@ -12,7 +12,8 @@ vi.mock("@tanstack/react-start", () => ({
     const chain: any = {
       middleware: () => chain,
       validator: () => chain,
-      handler: (fn: any) => (data: any) => fn({ data, context: { userId: "owner" } }),
+      handler: (fn: any) => (data: any) =>
+        fn({ data, context: { userId: "different-workspace", authUserId: "login" } }),
     };
     return chain;
   },
@@ -26,6 +27,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
         data:
           table === "social_oauth_states"
             ? {
+                metadata: { reconnectFacebookId: state.reconnectFacebookId },
                 user_id: "owner",
                 redirect_uri: state.redirect,
                 expires_at: new Date(Date.now() + 600000).toISOString(),
@@ -38,6 +40,8 @@ vi.mock("@/integrations/supabase/client.server", () => ({
       const chain: any = {
         select: () => chain,
         eq: () => chain,
+        neq: () => chain,
+        gt: () => chain,
         limit: () => chain,
         delete: () => chain,
         upsert: (rows: any[]) => {
@@ -45,13 +49,24 @@ vi.mock("@/integrations/supabase/client.server", () => ({
           state.writes.push(...rows);
           return chain;
         },
-        maybeSingle: async () => result(),
+        maybeSingle: async () =>
+          table === "social_connections" ? { data: state.existing[0] } : result(),
         then: (resolve: any) => Promise.resolve(result()).then(resolve),
       };
       return chain;
     },
   },
 }));
+vi.mock("./workspace-session.server", () => ({
+  resolveWorkspace: async (authUserId: string, workspaceId: string) => ({
+    authUserId,
+    workspaceId,
+  }),
+  signWorkspaceCookie: async () => "signed-original-workspace",
+  workspaceCookieSigningKey: () => "test-signing-key",
+  WORKSPACE_COOKIE: "bento_workspace",
+}));
+vi.mock("@tanstack/react-start/server", () => ({ setCookie: vi.fn() }));
 vi.mock("./secret-crypto.server", () => ({
   encryptServerSecret: async (value: string) => `encrypted:${value}`,
   isServerSecretEncryptionKeyValid: () => true,
@@ -71,10 +86,13 @@ vi.mock("./social-analytics.functions", () => ({
 import { completeSocialConnection, socialProviderRedirectUri } from "./social-oauth.functions";
 
 beforeEach(() => {
+  state.reconnectFacebookId = "";
   state.writes = [];
   state.existing = [];
   vi.stubEnv("VITE_APP_URL", "https://app.bento.surf");
   for (const key of [
+    "META_FACEBOOK_APP_ID",
+    "META_FACEBOOK_APP_SECRET",
     "LINKEDIN_CLIENT_ID",
     "LINKEDIN_CLIENT_SECRET",
     "TIKTOK_CLIENT_KEY",
@@ -90,6 +108,44 @@ afterEach(() => {
 });
 
 describe("OAuth reconnection persistence", () => {
+  it.each([true, false])(
+    "only renews the requested Facebook Page (granted: %s)",
+    async (granted) => {
+      state.redirect = socialProviderRedirectUri("facebook");
+      state.reconnectFacebookId = crypto.randomUUID();
+      state.existing = [{ provider_user_id: "wanted" }];
+      const pages = [{ id: "other", name: "Other", access_token: "other-token" }];
+      if (granted) pages.push({ id: "wanted", name: "Wanted", access_token: "page-token" });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          Response.json(
+            url.includes("/me/accounts") ? { data: pages } : { access_token: "user-token" },
+          ),
+        ),
+      );
+      const result = (completeSocialConnection as any)({
+        provider: "facebook",
+        state: crypto.randomUUID(),
+        code: "new-code",
+      });
+      if (!granted) {
+        await expect(result).rejects.toThrow("did not grant access");
+        expect(state.writes).toEqual([]);
+        return;
+      }
+      await result;
+      expect(state.writes).toMatchObject([
+        {
+          user_id: "owner",
+          provider_user_id: "wanted",
+          access_token: "encrypted:page-token",
+          reauth_required: false,
+          provider_error_code: null,
+        },
+      ]);
+    },
+  );
   it.each(["linkedin", "tiktok", "youtube"] as const)(
     "clears stale authentication errors and leases after %s consent",
     async (provider) => {

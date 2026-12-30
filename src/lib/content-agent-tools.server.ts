@@ -121,6 +121,11 @@ function toolSchema(tool: BentoAppTool) {
 const initialTools = [
   "list_benny_skills",
   "get_benny_skill",
+
+  "get_creative_workflow",
+  "get_creative_studio",
+  "get_creative_project",
+  "save_creative_project",
   "list_social_accounts",
   "list_social_posts",
   "get_social_post",

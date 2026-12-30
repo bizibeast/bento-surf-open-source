@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateDiscoverQuality } from "./content-discover-quality";
+import { evaluateDiscoverQuality, instagramReelAudienceRatio } from "./content-discover-quality";
 
 const now = Date.parse("2026-10-11T12:00:00Z");
 const source = {
@@ -122,4 +122,35 @@ describe("Discover observed quality gate", () => {
       "unsupported_platform",
     );
   });
+});
+
+it("admits a recent Instagram top hashtag without inventing a creator audience", () => {
+  const tagged = {
+    platform: "Instagram",
+    instagramTopHashtag: "software",
+    publishedAt: source.publishedAt,
+  };
+  expect(evaluateDiscoverQuality(tagged, now)).toMatchObject({
+    eligible: true,
+    evidence: { followers: null, views: null },
+  });
+  expect(evaluateDiscoverQuality({ ...tagged, publishedAt: null }, now).eligible).toBe(false);
+  expect(evaluateDiscoverQuality({ ...tagged, publishedAt: "2020-01-01" }, now).eligible).toBe(
+    false,
+  );
+  expect(evaluateDiscoverQuality({ ...tagged, platform: "Facebook" }, now).eligible).toBe(false);
+});
+it("computes a Reel ratio only with observed views and a positive audience", () => {
+  const reel = {
+    platform: "Instagram",
+    sourceUrl: "https://instagram.com/reel/x",
+    stats: { views: 750, followers: 250 },
+  };
+  expect(instagramReelAudienceRatio(reel)).toBe(3);
+  expect(instagramReelAudienceRatio({ ...reel, stats: { views: 0, followers: 250 } })).toBe(0);
+  expect(instagramReelAudienceRatio({ ...reel, stats: { views: 750, followers: 0 } })).toBeNull();
+  expect(instagramReelAudienceRatio({ ...reel, stats: { followers: 250 } })).toBeNull();
+  expect(
+    instagramReelAudienceRatio({ ...reel, sourceUrl: "https://instagram.com/p/x" }),
+  ).toBeNull();
 });

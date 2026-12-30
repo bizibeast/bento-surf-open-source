@@ -1,11 +1,18 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Follows table is normalized at this boundary. */
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { creatorMatchesSource, type TrackedDiscoverCreator } from "./content-discover-creators";
-import { fetchRedditStories, type ContentSourceItem } from "./content-sources.server";
-import { fetchSocialSearch } from "./content-social-search.server";
-import { enrichContentSources } from "./content-source-enrichment.server";
+import {
+  dedupeSourceItems,
+  fetchRedditStories,
+  type ContentSourceItem,
+} from "./content-sources.server";
+import { discoverPaidSearchEnabled, fetchSocialSearch } from "./content-social-search.server";
+import { freeTrackedCandidates, metaCreatorPosts } from "./content-discover-free-search.server";
+import { normalizeDiscoverCreator } from "./content-discover-creators";
+import { enrichContentSources, publicCreatorPosts } from "./content-source-enrichment.server";
 import { sourcePublishedWithin } from "./content-source-recency";
 import { discoverPostKey } from "./content-discover-identity";
+import { evaluateDiscoverQuality } from "./content-discover-quality";
 
 export async function readDiscoverFollows(userId: string): Promise<TrackedDiscoverCreator[]> {
   const { data, error } = await (supabaseAdmin as any)
@@ -15,26 +22,38 @@ export async function readDiscoverFollows(userId: string): Promise<TrackedDiscov
     .eq("active", true)
     .order("created_at", { ascending: false });
   if (error) throw new Error("Your tracked creators could not be loaded.");
-  return (data || []).map((row: any) => ({
-    id: row.id,
-    profileUrl: row.profile_url,
-    platform: row.platform,
-    name: row.name,
-    topics: row.topics,
-    avatarUrl: row.avatar_url,
-    lastError: row.last_error,
-    lastCheckedAt: row.last_checked_at,
-    postCount: row.post_count,
-  }));
+  return (data || [])
+    .filter((row: any) => row.platform !== "Reddit")
+    .map((row: any) => ({
+      id: row.id,
+      profileUrl: row.profile_url,
+      platform: row.platform,
+      name: row.name,
+      topics: row.topics,
+      avatarUrl: row.avatar_url,
+      lastError: row.last_error,
+      lastCheckedAt: row.last_checked_at,
+      postCount: row.post_count,
+    }));
 }
 
 export async function fetchTrackedCreatorPosts(
   creator: TrackedDiscoverCreator,
   locale: { language: string; region: string },
-  dependencies = {
+  dependencies: {
+    search: typeof fetchSocialSearch;
+    reddit: typeof fetchRedditStories;
+    enrich: typeof enrichContentSources;
+    publicPosts?: typeof publicCreatorPosts;
+    metaPosts?: typeof metaCreatorPosts;
+    freeSearch?: typeof freeTrackedCandidates;
+  } = {
     search: fetchSocialSearch,
     reddit: fetchRedditStories,
     enrich: enrichContentSources,
+    publicPosts: publicCreatorPosts,
+    metaPosts: metaCreatorPosts,
+    freeSearch: freeTrackedCandidates,
   },
   options: { signal?: AbortSignal; timeoutMs?: number; now?: Date } = {},
 ): Promise<ContentSourceItem[]> {
@@ -83,23 +102,85 @@ export async function fetchTrackedCreatorPosts(
               : `site:${host}${path}/`;
   const needsAttribution =
     ["Instagram", "YouTube", "LinkedIn"].includes(creator.platform) || path.startsWith("/user/");
-  const found = await dependencies.search(
-    {
-      ...locale,
-      group,
-      windowDays: 30,
-      limit: 20,
-      query: facebookId
-        ? `"${facebookId}"`
-        : needsAttribution
-          ? `"${handle.replace(/["()]/g, "")}"`
-          : "",
-    },
-    { signal },
-  );
-  const enriched = await dependencies.enrich(found.filter(recent), { timeoutMs: 8_000, signal });
-  // Search results are candidates, not proof of authorship. Never put another creator's post in this feed.
-  return enriched.filter((post) => recent(post) && creatorMatchesSource(creator, post));
+  const input = {
+    ...locale,
+    group,
+    windowDays: 30 as const,
+    limit: 20,
+    query: facebookId
+      ? `"${facebookId}"`
+      : needsAttribution
+        ? `"${handle.replace(/["()]/g, "")}"`
+        : "",
+  };
+  const verify = async (found: ContentSourceItem[]) => {
+    const candidates = found.filter(recent);
+    if (!candidates.length) return [];
+    const complete = candidates.filter(
+      (post) =>
+        post.publishedAt &&
+        post.stats?.followers != null &&
+        (post.stats.views != null || post.stats.likes != null) &&
+        creatorMatchesSource(creator, post),
+    );
+    const missing = candidates.filter((post) => !complete.includes(post));
+    const enriched = [
+      ...complete,
+      ...(missing.length ? await dependencies.enrich(missing, { timeoutMs: 8_000, signal }) : []),
+    ];
+    return enriched.filter((post) => recent(post) && creatorMatchesSource(creator, post));
+  };
+  const profile = normalizeDiscoverCreator(creator.profileUrl);
+  if (profile.platform !== creator.platform)
+    throw new Error("Tracked platform does not match its profile URL.");
+  let retained: ContentSourceItem[] = [];
+  const retain = (posts: ContentSourceItem[]) => {
+    retained = dedupeSourceItems([...posts, ...retained]).slice(0, 20);
+    return retained;
+  };
+  const displayable = (posts: ContentSourceItem[]) =>
+    posts.some((post) => evaluateDiscoverQuality(post, now.getTime()).eligible);
+  if (dependencies.publicPosts) {
+    const freeSignal = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+    const [meta] = await Promise.allSettled([
+      dependencies.metaPosts?.(profile.profileUrl, profile.platform, { signal: freeSignal }),
+    ]);
+    if (meta.status === "fulfilled" && meta.value?.length) {
+      const matched = retain(await verify(meta.value));
+      if (displayable(matched)) return matched;
+    }
+    signal.throwIfAborted();
+    const [direct] = await Promise.allSettled([
+      dependencies.publicPosts(
+        profile.profileUrl,
+        profile.platform,
+        AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+      ),
+    ]);
+    const verified = retain(
+      direct.status === "fulfilled" ? await verify(direct.value.slice(0, 20)) : [],
+    );
+    if (displayable(verified)) return verified;
+    signal.throwIfAborted();
+    const index = await Promise.allSettled([
+      dependencies.freeSearch?.(
+        { ...input, query: input.query || profile.name },
+        profile.platform,
+        { signal },
+      ),
+    ]);
+    if (index[0].status === "fulfilled") {
+      const matched = retain(await verify(index[0].value || []));
+      if (displayable(matched)) return matched;
+    }
+    signal.throwIfAborted();
+    if (!discoverPaidSearchEnabled()) {
+      if ([meta, direct, ...index].some((page) => page.status === "rejected"))
+        throw new Error("Public creator lookup unavailable.");
+      return retained;
+    }
+  }
+  return retain(await verify(await dependencies.search(input, { signal })));
 }
 
 type FollowResearchStatus = {

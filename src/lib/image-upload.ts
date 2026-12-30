@@ -124,13 +124,14 @@ export async function prepareSchedulerImageUpload(
 }
 
 /**
- * Resize every still display image to its max dimension, encode WebP, and
- * strip metadata by redrawing. GIF and animated images stay untouched. Any
- * failure returns the original file.
+ * Keep media JPEG originals usable by social publishers and custom covers.
+ * Avatars and other still formats can be resized and encoded as WebP. GIF and
+ * animated images stay untouched. Any failure returns the original file.
  */
 export async function optimizeImageUpload(file: File, kind: OptimizableImageKind) {
   if (
     !file.type.startsWith("image/") ||
+    (file.type === "image/jpeg" && kind !== "avatar") ||
     file.type === "image/gif" ||
     typeof document === "undefined" ||
     typeof createImageBitmap !== "function"

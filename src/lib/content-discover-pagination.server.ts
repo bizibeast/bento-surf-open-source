@@ -8,6 +8,7 @@ import {
 } from "./content-discover-page-cache.server";
 import { enrichContentSources } from "./content-source-enrichment.server";
 import { dedupeSourceItems, type ContentSourceItem } from "./content-sources.server";
+import { DISCOVER_PAGE_SIZE, discoverPostKey } from "./content-discover-identity";
 import { evaluateDiscoverQuality } from "./content-discover-quality";
 
 export const DISCOVER_PAGE_PLATFORMS = [
@@ -18,8 +19,6 @@ export const DISCOVER_PAGE_PLATFORMS = [
   "X",
   "Threads",
   "Facebook",
-  "Reddit",
-  "Hacker News",
 ] as const;
 
 export function initialDiscoverPagination(enabled = true) {
@@ -35,6 +34,12 @@ export function initialDiscoverPagination(enabled = true) {
 }
 
 type PageInput = {
+  automatic?: boolean;
+  publisherPage?: (
+    cursor: string | null,
+    now: Date,
+    signal: AbortSignal,
+  ) => Promise<{ items: ContentSourceItem[]; nextCursor: string | null }>;
   userId: string;
   directionKey: string;
   platform: string;
@@ -44,6 +49,8 @@ type PageInput = {
   language: string;
   region: string;
   preferredPlatforms?: string[];
+  matches?: (item: ContentSourceItem) => boolean;
+  cachedItems?: ContentSourceItem[];
 };
 export type DiscoverPageDependencies = {
   read: typeof readDiscoverPage;
@@ -79,7 +86,8 @@ export async function loadDiscoverSourcePage(
     platform: input.platform,
   };
   const requestKey = serverSha256(
-    input.cursor || `first:${now.toISOString().slice(0, 10)}`,
+    (input.automatic ? "scroll:" : "") +
+      (input.cursor || `first:v8:${now.toISOString().slice(0, 10)}`),
   ).toString("hex");
   const cached = await deps.read({ ...scope, requestKey });
   if (cached) {
@@ -124,7 +132,30 @@ export async function loadDiscoverSourcePage(
   const warnings: string[] = [];
   const failed = new Set<string>();
   let advanced = 0;
-  // At most three real pages per request, followed by one bounded enrichment batch.
+  const selectedSocial = input.platform !== "all" && input.platform !== "YouTube";
+  const checked = new Set<string>();
+  const qualifies = (item: ContentSourceItem) =>
+    evaluateDiscoverQuality(item, now.getTime()).eligible &&
+    (!input.matches || input.matches(item));
+  // Publisher continuations are owner scoped like provider cursors. They use
+  // verified public feeds directly, so do not re-enrich or spend search credits.
+  if (input.publisherPage && state.platforms.publishers !== false) {
+    const page = await input.publisherPage(state.platforms.publishers || null, now, signal);
+    state.platforms.publishers = page.nextCursor || false;
+    const usable = dedupeSourceItems(page.items).filter(qualifies);
+    if (usable.length || page.nextCursor) {
+      await deps.assertCurrent();
+      return deps.save({
+        ...scope,
+        requestKey,
+        items: usable.slice(0, 150),
+        state,
+        hasMore: true,
+        warnings: [],
+      });
+    }
+  }
+  // Check selected social pages before deciding whether another provider read is needed.
   // Empty qualifying pages still advance; neither old posts nor duplicates fill the gap.
   for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
     let selected: string | undefined;
@@ -138,6 +169,7 @@ export async function loadDiscoverSourcePage(
     if (!selected) break;
     try {
       const page = await deps.fetch({
+        ...(input.automatic ? { automatic: true } : {}),
         nicheKeywords: input.nicheKeywords,
         creatorNames: input.creatorNames,
         language: input.language,
@@ -149,15 +181,22 @@ export async function loadDiscoverSourcePage(
       // A malformed response must not reset a previously valid provider token.
       // Other platforms can still make progress and cache their successful pages.
       if (page.hasMore && !page.nextCursor) throw new Error("Source continuation was interrupted.");
-      items.push(...page.items);
+      if (selectedSocial) {
+        const batch = dedupeSourceItems(page.items)
+          .filter((item) => !checked.has(discoverPostKey(item)))
+          .slice(0, 150 - checked.size);
+        if (batch.length) {
+          const verified = await deps.enrich(batch, { signal, timeoutMs: 8_000 });
+          for (const item of batch) checked.add(discoverPostKey(item));
+          items.push(...verified);
+        }
+      } else items.push(...page.items);
       warnings.push(...page.warnings);
       state.platforms[selected] = page.hasMore ? page.nextCursor : false;
       advanced++;
-      // One full page usually suffices; sparse/empty pages continue within this budget.
       if (
-        dedupeSourceItems(items).filter(
-          (item) => evaluateDiscoverQuality(item, now.getTime()).eligible,
-        ).length >= 18
+        dedupeSourceItems(items).filter(qualifies).length >= DISCOVER_PAGE_SIZE ||
+        checked.size >= 150
       )
         break;
     } catch (error) {
@@ -165,16 +204,42 @@ export async function loadDiscoverSourcePage(
       warnings.push(`${selected}: ${error instanceof Error ? error.message : "Source timed out."}`);
     }
   }
-  if (!advanced && failed.size)
+  const enriched = selectedSocial
+    ? items
+    : items.length
+      ? await deps.enrich(dedupeSourceItems(items).slice(0, 150))
+      : [];
+  const observedKeys = new Set([
+    ...checked,
+    ...items.map(discoverPostKey),
+    ...enriched.map(discoverPostKey),
+  ]);
+  // The latest brief already contains public posts for this exact direction. Keep
+  // verified matches visible when the first provider page is empty or unavailable.
+  const cachedMatches =
+    !prior && input.platform !== "all"
+      ? (input.cachedItems || []).filter(
+          (item) =>
+            item.platform === input.platform &&
+            !observedKeys.has(discoverPostKey(item)) &&
+            qualifies(item) &&
+            Date.parse(item.retrievedAt) >= now.getTime() - 86_400_000,
+        )
+      : [];
+  if (!advanced && failed.size && !cachedMatches.length)
     throw new Error(
       `More posts are temporarily unavailable. ${warnings.join(" ")} Please try again.`,
     );
-  const enriched = await deps.enrich(dedupeSourceItems(items).slice(0, 150));
   await deps.assertCurrent();
   return deps.save({
     ...scope,
     requestKey,
-    items: enriched,
+    items: cachedMatches.length
+      ? dedupeSourceItems([...enriched.filter(qualifies), ...cachedMatches, ...enriched]).slice(
+          0,
+          150,
+        )
+      : dedupeSourceItems(enriched).slice(0, 150),
     state,
     hasMore: Object.values(state.platforms).some((cursor) => cursor !== false),
     warnings: [...new Set(warnings)].slice(0, 32).map((warning) => warning.slice(0, 2000)),

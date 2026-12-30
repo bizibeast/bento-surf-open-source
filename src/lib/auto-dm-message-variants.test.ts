@@ -7,6 +7,21 @@ import {
 } from "./auto-dm-message-variants";
 
 describe("Meta Auto-DM message copy", () => {
+  it("combines approved phrases deterministically and preserves name tokens", () => {
+    const copy = "[[Hi|Hello]] {{name}}! [[Here is your guide.|Your guide is ready.]]";
+    const outputs = new Set(
+      Array.from({ length: 100 }, (_, i) => selectAutoDmMessage([], copy, `event-${i}`)),
+    );
+    expect(outputs.size).toBe(4);
+    for (const result of outputs)
+      expect(result).toMatch(
+        /^(Hi|Hello) \{\{name\}\}! (Here is your guide\.|Your guide is ready\.)$/,
+      );
+    expect(selectAutoDmMessage([copy], "", "event-123")).toBe(
+      selectAutoDmMessage([copy], "", "event-123"),
+    );
+    expect(selectAutoDmMessage([], "[[one]]", "x")).toBe("[[one]]");
+  });
   it("selects one stable approved option for webhook retries", () => {
     const options = ["Here is your guide", "I have your guide", "Your guide is ready"];
     const selected = selectAutoDmMessage(options, "fallback", "comment-123");

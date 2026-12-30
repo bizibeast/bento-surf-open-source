@@ -118,7 +118,7 @@ describe("shared niche briefs", () => {
     expect(normalizeNicheKey([" Creator Economy ", "AI Agents"])).toBe(
       normalizeNicheKey(["ai agents", "creator economy"]),
     );
-    expect(normalizeNicheKey(["creator AI"])).toMatch(/^social-v17:/);
+    expect(normalizeNicheKey(["creator AI"])).toMatch(/^social-v19:/);
   });
 
   it("reuses one fresh brief for the same niche, language, region, and day", async () => {
@@ -280,7 +280,7 @@ it("covers every social platform in four bounded searches without widening retri
   expect(new Set(search.mock.calls.slice(0, 2).map(([query]) => query.group)).size).toBe(2);
   expect(search.mock.calls[0][0]).toMatchObject({ limit: 40, query: '"comedy" OR "Trevor Noah"' });
   expect(hackerNews).not.toHaveBeenCalled();
-  expect(results).toHaveLength(7);
+  expect(results).toHaveLength(6);
 });
 
 it("counts transient retries against the same per-brief provider allowance", async () => {
@@ -454,8 +454,7 @@ it("starts every social platform group even when free providers are slow or plen
     reddit: vi.fn().mockResolvedValue([]),
     hackerNews: vi.fn().mockResolvedValue([]),
   });
-  await Promise.resolve();
-  expect(search).toHaveBeenCalled();
+  await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(4));
   const groups = search.mock.calls.map(([query]) => query.group).join(" ");
   for (const host of [
     "instagram.com",
@@ -691,8 +690,13 @@ it("matches exact singular forms of ordinary plural topic words without broadeni
 it("uses all focused interests in free sources and dedicates paid searches to networks without native discovery", async () => {
   const search = vi.fn().mockResolvedValue([]);
   const news = vi.fn().mockResolvedValue([]);
-  const youtube = vi.fn().mockResolvedValue([]);
-  const reddit = vi.fn().mockResolvedValue([]);
+  const current = {
+    ...story,
+    publishedAt: new Date(Date.now() - 60_000).toISOString(),
+    stats: { followers: 5000, likes: 150, comments: 20 },
+  };
+  const youtube = vi.fn().mockResolvedValue([{ ...current, platform: "YouTube" }]);
+  const reddit = vi.fn().mockResolvedValue([{ ...current, platform: "Reddit" }]);
   await fetchTrendSources(input, {
     search,
     news,
@@ -701,7 +705,8 @@ it("uses all focused interests in free sources and dedicates paid searches to ne
     youtubeConfigured: true,
     hackerNews: vi.fn().mockResolvedValue([]),
   });
-  for (const fetcher of [news, youtube, reddit]) {
+  expect(reddit).not.toHaveBeenCalled();
+  for (const fetcher of [news, youtube]) {
     expect(fetcher.mock.calls[0][0]).toContain("AI agents");
     expect(fetcher.mock.calls[0][0]).toContain("creator economy");
   }
@@ -1035,4 +1040,111 @@ describe("contextual fundraising discovery", () => {
       expect.any(Object),
     );
   });
+});
+
+it("checks generic social search hits against their actual captions before admitting them", async () => {
+  const generic = {
+    ...story,
+    title: "A post on TikTok",
+    summary: "",
+    platform: "TikTok",
+    kind: "social_search" as const,
+    publishedAt: null,
+  };
+  const other = { ...generic, canonicalUrl: "https://example.com/other" };
+  const brief = await getOrBuildTrendBrief(
+    input,
+    {
+      readBrief: async () => null,
+      fetchSources: async (_, onBatch) => {
+        onBatch?.([generic, other]);
+        return [{ status: "fulfilled", value: [generic, other] }];
+      },
+      enrichSources: async (items) =>
+        items.map((item) => ({
+          ...item,
+          summary:
+            item.canonicalUrl === generic.canonicalUrl
+              ? "Building AI agents"
+              : "My surfing holiday",
+          publishedAt: story.publishedAt,
+          stats: { followers: 4000, likes: 200 },
+        })),
+      saveBrief: async (value) => ({ id: "brief", ...value }),
+    },
+    vi.fn(),
+  );
+  expect(brief.items.map((item) => item.canonicalUrl)).toEqual([generic.canonicalUrl]);
+});
+
+it("shows yesterday's verified matches while today's provider is pending and preserves their observation dates", async () => {
+  const cached = {
+    ...story,
+    platform: "Instagram",
+    kind: "social_search" as const,
+    stats: { followers: 1000, likes: 300 },
+    retrievedAt: "2026-09-17T23:59:59.999Z",
+    publishedAt: "2026-09-17T12:00:00Z",
+  };
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const progress = vi.fn();
+  const work = getOrBuildTrendBrief(
+    input,
+    {
+      readBrief: async () => ({
+        ...input,
+        date: "2026-09-17",
+        nicheKey: normalizeNicheKey(input.nicheKeywords),
+        id: "yesterday",
+        items: [
+          cached,
+          {
+            ...cached,
+            canonicalUrl: "https://example.com/stale",
+            retrievedAt: "2026-09-10T12:00:00Z",
+          },
+        ],
+        warnings: [],
+      }),
+      fetchSources: async () => {
+        await pending;
+        return [{ status: "rejected", reason: new Error("Instagram: unavailable") }];
+      },
+      saveBrief: async (value) => ({ ...value, id: "today" }),
+    },
+    progress,
+  );
+  await vi.waitFor(() =>
+    expect(progress).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "yesterday", items: [cached] }),
+    ),
+  );
+  release();
+  expect(await work).toMatchObject({
+    id: "today",
+    items: [cached],
+    warnings: ["Instagram: unavailable"],
+  });
+});
+
+it("requires the specific subject of compound startup and writing interests", () => {
+  expect(
+    sourceMatchesDiscoverNiche(
+      { title: "A founder hired her first employee", summary: "How to build a company" },
+      ["startup accounting"],
+    ),
+  ).toBe(false);
+  expect(
+    sourceMatchesDiscoverNiche({ title: "How I write novels", summary: "Writing my first book" }, [
+      "technical writing",
+    ]),
+  ).toBe(false);
+  expect(
+    sourceMatchesDiscoverNiche({ title: "Technical writing for developers", summary: "" }, [
+      "technical writing",
+    ]),
+  ).toBe(true);
 });

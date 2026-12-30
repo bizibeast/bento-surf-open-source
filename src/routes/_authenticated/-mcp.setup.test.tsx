@@ -1,7 +1,25 @@
+import type { ReactNode } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+vi.mock("@/components/McpPublishingPermissions", () => ({
+  McpPublishingPermissions: () => <div>Agent publishing permission</div>,
+}));
 
 vi.mock("@tanstack/react-router", () => ({
+  Link: ({
+    children,
+    to,
+    search,
+    ...props
+  }: {
+    children: ReactNode;
+    to: string;
+    search?: unknown;
+  }) => (
+    <a href={to} {...props}>
+      {children}
+    </a>
+  ),
   createFileRoute: () => (options: unknown) => options,
 }));
 
@@ -11,15 +29,17 @@ describe("MCP setup guide", () => {
   it("switches client instructions and capability examples", () => {
     render(<McpSetupPage />);
 
-    expect(screen.getByRole("heading", { name: "Your Bento. In any AI agent." })).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Your Claude. A whole creative world." }),
+    ).toBeVisible();
     expect(screen.getAllByText("http://localhost:8080/mcp").length).toBeGreaterThan(0);
     expect(screen.getByRole("tablist", { name: "AI client" })).toHaveClass("px-[3px]", "pt-[3px]");
-    expect(screen.getByRole("tab", { name: "ChatGPT" })).toHaveClass(
+    expect(screen.getByRole("tab", { name: "Claude" })).toHaveClass(
       "border-[#3478f6]",
       "bg-transparent",
       "text-[#3478f6]",
     );
-    expect(screen.getByRole("tab", { name: "ChatGPT" })).not.toHaveClass(
+    expect(screen.getByRole("tab", { name: "Claude" })).not.toHaveClass(
       "bg-[#eef5ff]/90",
       "shadow-[inset_0_0_0_1px_rgba(52,120,246,0.45)]",
     );

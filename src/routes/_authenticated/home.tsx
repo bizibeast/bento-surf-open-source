@@ -14,6 +14,10 @@ import {
 import type { ReactNode } from "react";
 import { AppHeader } from "@/components/AppHeader";
 import { HomeWeeklyPulse } from "@/components/HomeWeeklyPulse";
+import { SocialContentSignals } from "@/components/SocialContentSignals";
+import { getSocialAnalytics } from "@/lib/social-analytics.functions";
+import { contentPerformanceReport } from "@/lib/social-insights-report";
+import "@/components/content/content-studio.css";
 import { publicProfileUrl } from "@/lib/application-urls";
 import { formatCommerceMoney } from "@/lib/commerce";
 import { getHomeDashboard } from "@/lib/home-dashboard.functions";
@@ -36,6 +40,12 @@ export const Route = createFileRoute("/_authenticated/home")({
 });
 
 function HomePage() {
+  const social = useQuery({
+    queryKey: ["social-analytics"],
+    queryFn: () => getSocialAnalytics(),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
   const { data: profile } = useQuery({
     queryKey: ["my-profile"],
     queryFn: () => getMyProfile(),
@@ -68,19 +78,60 @@ function HomePage() {
         }
       />
 
-      <div className={`${micro.main} py-8 sm:px-8 sm:py-8`}>
-        <h2 className="font-ui-display text-3xl text-foreground sm:text-4xl">Your workspace</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Your content, audience, and business at a glance
-        </p>
+      <div className={`${micro.main} py-6 sm:py-7`}>
+        <div className="home-welcome">
+          <div>
+            <h2 className="font-ui-display text-3xl text-foreground sm:text-4xl">
+              A little room to grow.
+            </h2>
+            <p>A little overview of everything you’re growing.</p>
+          </div>
+          <Link to="/content" search={{ tab: "studio" }} className="home-create-note">
+            <span>Make something lovely.</span>Your creative desk awaits ↗
+          </Link>
+        </div>
 
-        <section className="mt-8 overflow-hidden rounded-[16px] border border-border bg-card text-card-foreground">
-          <div className="flex items-center justify-between px-4 pt-4 sm:px-6 sm:pt-6">
-            <h3 className="font-ui-sans text-base font-medium">Your pulse</h3>
-            <span className="text-xs text-muted-foreground">Last 7 days</span>
+        <Link to="/content" search={{ tab: "planner" }} className="home-planner-entry">
+          <span className="home-planner-icon">
+            <CalendarClock className="size-6" />
+          </span>
+          <span>
+            <strong>Content planner</strong>
+            <small>A home for your ideas, your creative week, and everything taking shape.</small>
+          </span>
+          <span className="home-planner-days" aria-hidden="true">
+            {["M", "T", "W", "T", "F"].map((day, i) => (
+              <i key={i}>
+                {day}
+                <b />
+              </i>
+            ))}
+          </span>
+          <ArrowRight className="size-4 shrink-0" />
+        </Link>
+
+        <section className="home-pulse mt-7">
+          <div className="flex items-center justify-between">
+            <h3 className="font-ui-display text-xl">Your pulse</h3>
+            <span className="text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+              Last 7 days
+            </span>
           </div>
 
           <HomeWeeklyPulse data={data?.weekly ?? null} loading={isPending} />
+          {social.data && !social.data.locked && (
+            <SocialContentSignals
+              content={
+                contentPerformanceReport(
+                  social.data.accounts,
+                  social.data.content || [],
+                  30,
+                  new Date(),
+                ).posts
+              }
+              accounts={social.data.accounts}
+            />
+          )}
           {Boolean(data?.reels?.length) && (
             <div className="border-b border-border px-4 py-4 sm:px-6" aria-label="Reel activity">
               <h4 className="mb-2 text-sm font-semibold">Benny’s production queue</h4>
@@ -106,7 +157,7 @@ function HomePage() {
             </div>
           )}
 
-          <div className="mt-4 grid grid-cols-2 gap-y-4 pb-6 sm:grid-cols-4">
+          <div className="home-metrics mt-4 grid grid-cols-2 gap-y-4 pb-6 sm:grid-cols-4">
             <PulseMetric
               label="Sales"
               value={formatMetric(data?.pulse.sales.current ?? 0)}
@@ -288,10 +339,10 @@ function HomePage() {
 
 function PulseMetric({ label, value, trend }: { label: string; value: string; trend: string }) {
   return (
-    <div className="border-border px-4 py-2 even:border-l sm:border-l sm:first:border-l-0 sm:px-6">
-      <div className="min-h-10 text-sm text-muted-foreground sm:min-h-5">{label}</div>
-      <p className="mt-3 font-sans text-3xl font-medium tabular-nums text-foreground">{value}</p>
-      <p className="mt-2 text-xs leading-5 text-muted-foreground">{trend}</p>
+    <div className="home-stat border-white/10 px-5 py-2 even:border-l sm:border-l sm:first:border-l-0 sm:px-6">
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">{label}</div>
+      <p className="mt-2 font-ui-display text-3xl tabular-nums text-foreground">{value}</p>
+      <p className="mt-1 text-[0.68rem] font-medium text-muted-foreground">{trend}</p>
     </div>
   );
 }
@@ -316,7 +367,7 @@ function DashboardCard({
     "/store": "bg-tint-mint text-tint-mint-fg",
   }[to];
   return (
-    <section className="min-w-0 rounded-[16px] border border-border bg-card p-4 sm:p-6">
+    <section className="bento-surface min-w-0 min-h-[275px] rounded-2xl border border-black/[0.06] bg-white p-4 shadow-[0_14px_35px_-30px_rgba(23,33,58,0.45)] sm:p-5">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <span

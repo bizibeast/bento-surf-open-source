@@ -7,7 +7,12 @@ import {
   PLAN_HIGHLIGHTS,
   PLAN_FEATURES,
   PLAN_PRICING,
+  planName,
+  newPlanPrice,
+  newPlanHighlights,
   PAID_PLAN_IDS,
+  OFFERED_PLAN_IDS,
+  requireOfferedPlan,
   NEW_BILLING_PERIODS,
   minimumPlanForEntitlement,
   normalizePlan,
@@ -21,6 +26,28 @@ import {
 } from "./plans";
 
 describe("creator plans", () => {
+  it("offers Store and Creator while preserving historical contracts", () => {
+    expect(
+      OFFERED_PLAN_IDS.map((plan) => [planName(plan), newPlanPrice(plan, "monthly").amount]),
+    ).toEqual([
+      ["Store", 19],
+      ["Creator", 39],
+    ]);
+    expect(OFFERED_PLAN_IDS).not.toContain("creator_plus");
+    expect(newPlanPrice("creator_plus", "monthly").available).toBe(false);
+    expect(() => requireOfferedPlan("creator_plus")).toThrow("retired");
+    expect(newPlanHighlights("creator").join(" ")).toContain("own API keys");
+    expect(newPlanHighlights("creator_plus").join(" ")).toContain("no model API key required");
+    expect(newPlanHighlights("creator_plus").join(" ")).toContain(
+      "Weekly and monthly usage limits",
+    );
+    expect(planHasEntitlement("creator", "bennyByok")).toBe(true);
+    expect(planHasEntitlement("store", "bennyByok")).toBe(false);
+    expect(planHasEntitlement("creator", "contentAgent")).toBe(false);
+    expect(planHasEntitlement("creator_plus", "contentAgent")).toBe(true);
+    expect(PLAN_PRICING.creator_plus.monthly.amount).toBe(49);
+    expect(PLAN_PRICING.creator_plus.yearly.amount).toBe(490);
+  });
 
   it("prices yearly plans at ten monthly payments", () => {
     expect(PLAN_PRICING.store.monthly.amount).toBe(19);

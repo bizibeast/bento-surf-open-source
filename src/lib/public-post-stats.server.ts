@@ -20,14 +20,23 @@ import {
 import { reserveProviderUsage, ProviderBudgetError } from "./provider-budget.server";
 import { twitterSyndicationUrl } from "./public-social-url";
 
-export type PublicPostStatsEnv = TurnstileEnv & {
-  COBALT_API_URL?: string;
-  COBALT_API_KEY?: string;
-  FREE_TOOLS_MEDIA_RATE_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> };
-  BROWSER?: unknown;
-  POST_STATS_MANAGED_ENABLED?: string;
-  BRIGHT_DATA_API_KEY?: string;
-};
+import {
+  metaPostOwnerHint,
+  readPublicMetaPost,
+  type PublicMetaEnv,
+} from "./public-post-meta.server";
+
+export type PublicPostStatsEnv = TurnstileEnv &
+  PublicMetaEnv & {
+    COBALT_API_URL?: string;
+    COBALT_API_KEY?: string;
+    FREE_TOOLS_MEDIA_RATE_LIMITER?: {
+      limit(input: { key: string }): Promise<{ success: boolean }>;
+    };
+    BROWSER?: unknown;
+    POST_STATS_MANAGED_ENABLED?: string;
+    BRIGHT_DATA_API_KEY?: string;
+  };
 type Dependencies = {
   env?: PublicPostStatsEnv;
   fetcher?: typeof fetch;
@@ -99,7 +108,7 @@ export async function readPublicPostStats(
         : (caches as CacheStorage & { default: Cache }).default
       : deps.cache;
   const cacheKey = new Request(
-    `https://instance.invalid/__cache/public-post-stats/v8/${encodeURIComponent(source.url)}`,
+    `https://instance.invalid/__cache/public-post-stats/v9/${encodeURIComponent(source.url)}`,
   );
   try {
     const hit = await cache?.match(cacheKey);
@@ -111,11 +120,6 @@ export async function readPublicPostStats(
     await (deps.reserve ?? reserveProviderUsage)("mcp_media_resolutions", 1, {
       workspaceId: deps.trustedMcpWorkspaceId,
     });
-  else if (
-    ["YouTube", "TikTok", "Facebook"].includes(source.platform) &&
-    (deps.env ?? (globalThis.__env__ as PublicPostStatsEnv | undefined))?.COBALT_API_URL
-  )
-    await (deps.reserve ?? reserveProviderUsage)("mcp_media_resolutions", 1);
   const fetcher = deps.fetcher ?? fetch;
   const signal = AbortSignal.timeout(
     ["YouTube", "TikTok"].includes(source.platform) ? 48_000 : 20_000,
@@ -148,6 +152,31 @@ export async function readPublicPostStats(
   };
   let resolvedFromRepost = false;
   const env = deps.env ?? ((globalThis.__env__ ?? {}) as PublicPostStatsEnv);
+  const triedOwners = new Set<string>();
+  const metaConfigured =
+    source.platform === "Instagram"
+      ? Boolean(env.INSTAGRAM_ACCESS_TOKEN && env.INSTAGRAM_BUSINESS_ACCOUNT_ID)
+      : source.platform === "Facebook" && Boolean(env.META_DISCOVER_PAGE_APP_TOKEN);
+  async function applyPublicMeta(owner?: string) {
+    if (!metaConfigured || !owner || triedOwners.has(owner.toLowerCase())) return;
+    triedOwners.add(owner.toLowerCase());
+    try {
+      const result = await readPublicMetaPost(
+        current,
+        owner,
+        env,
+        fetcher,
+        AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+      );
+      if (!result) return;
+      Object.assign(evidence, result.counts);
+      Object.assign(metricEvidence, result.evidence);
+      if (source?.platform === "Instagram") authorHandle = owner;
+    } catch {
+      // Access varies by account type and Meta approval. Continue with public sources.
+    }
+  }
+  if (metaConfigured) await applyPublicMeta(metaPostOwnerHint(input));
   const managed =
     !deps.suppressManaged && env.POST_STATS_MANAGED_ENABLED === "true"
       ? (deps.managed ?? (await import("./post-stats-managed.server")).readManagedPublicPostStats)
@@ -194,11 +223,23 @@ export async function readPublicPostStats(
     );
   if (resumedComplete) applyManaged(resumed!);
   let extractionError: PostStatsExtractorError | undefined;
-  if (!resumedComplete && env.COBALT_API_URL && env.COBALT_API_KEY) {
+  if (
+    !resumedComplete &&
+    platformPostMetrics[source.platform].some(
+      (key) => evidence[key] === undefined && key !== "saves",
+    ) &&
+    env.COBALT_API_URL &&
+    env.COBALT_API_KEY
+  ) {
     try {
       const endpoint = new URL("/post-stats", env.COBALT_API_URL);
       if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password)
         throw new Error("Invalid media service");
+      if (
+        !deps.trustedMcpWorkspaceId &&
+        ["YouTube", "TikTok", "Facebook"].includes(source.platform)
+      )
+        await (deps.reserve ?? reserveProviderUsage)("mcp_media_resolutions", 1);
       const response = await fetcher(endpoint, {
         method: "POST",
         headers: {
@@ -238,7 +279,7 @@ export async function readPublicPostStats(
         source.platform === "Instagram" &&
         /^[A-Za-z0-9._]{1,30}$/.test(result.authorHandle || "")
       )
-        authorHandle = result.authorHandle;
+        authorHandle ??= result.authorHandle;
       for (const [key, value] of Object.entries(result.counts ?? {}))
         if (
           ["views", "likes", "comments", "shares", "reposts", "quotes", "saves", "score"].includes(
@@ -246,6 +287,7 @@ export async function readPublicPostStats(
           ) &&
           typeof value === "number" &&
           Number.isSafeInteger(value) &&
+          evidence[key as PublicPostMetric] === undefined &&
           (value >= 0 || key === "score")
         ) {
           evidence[key as keyof typeof evidence] = value;
@@ -260,7 +302,8 @@ export async function readPublicPostStats(
           );
         }
     } catch (error) {
-      if (error instanceof PostStatsExtractorError && error.status === 429)
+      if (error instanceof ProviderBudgetError && !metaConfigured) throw error;
+      if (error instanceof PostStatsExtractorError && error.status === 429 && !metaConfigured)
         throw new RequestHttpError(
           429,
           "The extraction service is busy or its current quota is exhausted. Please try again later.",
@@ -268,10 +311,13 @@ export async function readPublicPostStats(
       extractionError =
         error instanceof PostStatsExtractorError
           ? error
-          : new PostStatsExtractorError(502, "The metadata extractor could not read this post.");
+          : new PostStatsExtractorError(
+              error instanceof ProviderBudgetError ? 429 : 502,
+              "The metadata extractor could not read this post.",
+            );
     }
   }
-  // The extractor is the primary path. Public-page evidence only supplements it.
+  await applyPublicMeta(authorHandle);
   if (
     platformPostMetrics[source.platform].some(
       (key) => evidence[key] === undefined && !(source.platform === "Instagram" && key === "saves"),
@@ -367,7 +413,15 @@ export async function readPublicPostStats(
           const metadata = publicPostMetadata(html.slice(0, 1_500_000), current.url);
           if (source.platform === "Instagram" && metadata.authorUrl) {
             const handle = new URL(metadata.authorUrl).pathname.replace(/^\/|\/$/g, "");
-            if (/^[A-Za-z0-9._]{1,30}$/.test(handle)) authorHandle ??= handle;
+            if (/^[A-Za-z0-9._]{1,30}$/.test(handle)) {
+              await applyPublicMeta(handle);
+              authorHandle ??= handle;
+            }
+          }
+          if (metadata.authorUrl && source.platform === "Facebook") {
+            const page = new URL(metadata.authorUrl);
+            if (/^(?:(?:www|m)\.)?facebook\.com$/i.test(page.hostname))
+              await applyPublicMeta(page.pathname.replace(/^\/|\/$/g, ""));
           }
           for (const [key, value] of Object.entries(publicPostCountEvidence(html, current.url))) {
             const metric = key as PublicPostMetric;
@@ -388,7 +442,8 @@ export async function readPublicPostStats(
   if (
     source.platform === "Instagram" &&
     extractionMethod === "instagram-download-metadata" &&
-    evidence.likes === 0
+    evidence.likes === 0 &&
+    metricEvidence.likes?.kind === "public_metadata"
   ) {
     delete evidence.likes;
     delete metricEvidence.likes;

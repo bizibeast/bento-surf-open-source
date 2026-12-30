@@ -1,3 +1,4 @@
+import { requireOfferedPlan } from "./plans";
 import { pricingOnboardingDestination } from "./pricing-selection";
 import { setCookie } from "@tanstack/react-start/server";
 import {
@@ -156,6 +157,7 @@ async function createHostedCheckoutSession(input: {
   addons?: CheckoutAddonSelection;
   trial?: boolean;
 }) {
+  requireOfferedPlan(input.plan);
   if (
     input.trial &&
     input.addons &&
@@ -275,6 +277,7 @@ export const createCheckout = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
+    requireOfferedPlan(data.plan);
     const { authUserId, userId, claims } = context;
     await enforceRequestRateLimit("EXPENSIVE_API_RATE_LIMITER", "billing-checkout", userId);
     if (data.storageUnits > 0 || data.contactTier !== BASE_MARKETING_CONTACTS)
@@ -626,6 +629,7 @@ export const changeMyPlan = createServerFn({ method: "POST" })
     z.object({ plan: paidPlanSchema, intentId: z.string().uuid().optional() }).parse(input),
   )
   .handler(async ({ data, context }) => {
+    requireOfferedPlan(data.plan);
     const { userId, supabase } = context;
     return withWorkspaceBillingSync(userId, async (lease) => {
       await enforceRequestRateLimit("EXPENSIVE_API_RATE_LIMITER", "billing-plan-change", userId);

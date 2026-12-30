@@ -21,7 +21,7 @@ export type Metadata = ContentSourcePresentation & {
   stats?: ContentSourceStats;
 };
 
-function decode(value: string) {
+export function decode(value: string) {
   return value.replace(/&(?:amp|quot|apos|lt|gt|#39|#x[0-9a-f]+|#\d+);/gi, (entity) => {
     const named: Record<string, string> = {
       "&amp;": "&",
@@ -184,7 +184,7 @@ function visitObjects(
   visit(payload);
 }
 
-function publicationDate(value: unknown, unixSeconds = false) {
+export function publicationDate(value: unknown, unixSeconds = false) {
   if (unixSeconds) {
     const seconds = observedCount(value);
     if (seconds === null || seconds < 946684800 || seconds > 32_503_680_000) return null;

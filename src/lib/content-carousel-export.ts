@@ -26,7 +26,12 @@ export async function renderCarouselImage(node: HTMLElement) {
     height: 1350,
     backgroundColor: getComputedStyle(node).backgroundColor,
   });
-  return (await fetch(data)).blob();
+  // Decode locally: fetching a data URL is blocked by the app's connect-src policy.
+  const encoded = data.split(",")[1];
+  if (!data.startsWith("data:image/jpeg;base64,") || !encoded)
+    throw new Error("The slide image could not be rendered. Please try again.");
+  const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+  return new Blob([bytes], { type: "image/jpeg" });
 }
 /** Cache survives an interrupted upload; attachment is committed only after all slides succeed. */
 export async function exportCarouselSlides(

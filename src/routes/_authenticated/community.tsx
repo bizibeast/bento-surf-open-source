@@ -1,3 +1,4 @@
+import { CommunityPostComposer } from "@/components/community/CommunityPostComposer";
 import { CommunityIdentity } from "@/components/community/CommunityIdentity";
 import { CommunityBrandingEditor } from "@/components/community/CommunityBrandingEditor";
 import { WorkspaceProductComposer } from "@/components/commerce/WorkspaceProductComposer";
@@ -156,14 +157,17 @@ type CommunityWorkspaceData = {
 const tabs = [
   { id: "overview", label: "Overview", icon: Sparkles },
   { id: "content", label: "Content", icon: MessageCircle },
-  { id: "members", label: "Members & access", icon: UsersRound },
-  { id: "settings", label: "Settings", icon: Settings2 },
 ] as const;
 
 function CommunityWorkspace() {
   const search = Route.useSearch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"general" | "members">("general");
+  const [brandingField, setBrandingField] = useState<"avatar" | "cover" | null>(null);
+  const legacySettings = search.tab === "members" || search.tab === "settings";
+  const pageTab = search.tab === "content" ? "content" : "overview";
   const [composer, setComposer] = useState<{
     kind: "paid_community" | "membership";
     productId?: string;
@@ -194,11 +198,14 @@ function CommunityWorkspace() {
       to: "/community",
       search: { tab: search.tab, community: productId },
     });
-  const selectTab = (tab: (typeof tabs)[number]["id"]) =>
-    void navigate({
-      to: "/community",
-      search: { tab, community: data.selected?.id },
-    });
+  const selectTab = (tab: "overview" | "content" | "members" | "settings") => {
+    if (tab === "members" || tab === "settings") {
+      setSettingsSection(tab === "members" ? "members" : "general");
+      setSettingsOpen(true);
+      return;
+    }
+    void navigate({ to: "/community", search: { tab, community: data.selected?.id } });
+  };
 
   return (
     <main className={`relative overflow-x-clip ${micro.shell}`}>
@@ -235,10 +242,13 @@ function CommunityWorkspace() {
               selected={data.selected}
               creatorUsername={data.creatorUsername}
               onSelect={selectProduct}
+              onSettings={() => selectTab("settings")}
+              onEditAvatar={data.locked ? undefined : () => setBrandingField("avatar")}
+              onEditCover={data.locked ? undefined : () => setBrandingField("cover")}
             />
             <MicroAppTabs
               tabs={tabs}
-              value={search.tab}
+              value={pageTab}
               onChange={selectTab}
               ariaLabel="Community section"
               className="mt-5"
@@ -262,10 +272,10 @@ function CommunityWorkspace() {
               </section>
             )}
 
-            <MicroAppTabMotion tabKey={search.tab}>
-              {search.tab === "overview" ? (
+            <MicroAppTabMotion tabKey={pageTab}>
+              {pageTab === "overview" ? (
                 <Overview data={data} onOpenTab={selectTab} />
-              ) : search.tab === "content" ? (
+              ) : (
                 <Content
                   key={data.selected.id}
                   product={data.selected}
@@ -274,30 +284,103 @@ function CommunityWorkspace() {
                   locked={data.locked}
                   refresh={refresh}
                 />
-              ) : search.tab === "members" ? (
-                <Members
-                  product={data.selected}
-                  members={data.members}
-                  locked={data.locked}
-                  refresh={refresh}
-                />
-              ) : (
-                <CommunitySettings
-                  onEdit={() =>
-                    setComposer({ kind: data.selected!.kind, productId: data.selected!.id })
-                  }
-                  product={data.selected}
-                  locked={data.locked}
-                  refresh={refresh}
-                  onDeleted={() =>
-                    void navigate({
-                      to: "/community",
-                      search: { tab: "overview", community: undefined },
-                    })
-                  }
-                />
               )}
             </MicroAppTabMotion>
+            <Dialog
+              open={settingsOpen || legacySettings}
+              onOpenChange={(open) => {
+                setSettingsOpen(open);
+                if (!open && legacySettings) selectTab("overview");
+              }}
+            >
+              <DialogContent
+                className="max-w-5xl rounded-[28px] bg-white"
+                aria-describedby={undefined}
+              >
+                <DialogTitle className="pr-10 font-display text-2xl">
+                  Community settings
+                </DialogTitle>
+                <MicroAppTabs
+                  tabs={[
+                    { id: "general", label: "General", icon: Settings2 },
+                    { id: "members", label: "Members & access", icon: UsersRound },
+                  ]}
+                  value={
+                    legacySettings && !settingsOpen
+                      ? search.tab === "members"
+                        ? "members"
+                        : "general"
+                      : settingsSection
+                  }
+                  onChange={(section) => {
+                    setSettingsSection(section);
+                    setSettingsOpen(true);
+                  }}
+                  ariaLabel="Community settings section"
+                />
+                {(
+                  legacySettings && !settingsOpen
+                    ? search.tab === "members"
+                    : settingsSection === "members"
+                ) ? (
+                  <Members
+                    key={data.selected.id}
+                    product={data.selected}
+                    members={data.members}
+                    locked={data.locked}
+                    refresh={refresh}
+                  />
+                ) : (
+                  <CommunitySettings
+                    key={data.selected.id}
+                    onEdit={() => {
+                      setSettingsOpen(false);
+                      if (legacySettings) selectTab("overview");
+                      setComposer({ kind: data.selected!.kind, productId: data.selected!.id });
+                    }}
+                    product={data.selected}
+                    locked={data.locked}
+                    refresh={refresh}
+                    onDeleted={() => {
+                      setSettingsOpen(false);
+                      void navigate({
+                        to: "/community",
+                        search: { tab: "overview", community: undefined },
+                      });
+                    }}
+                  />
+                )}
+              </DialogContent>
+            </Dialog>
+            <Dialog
+              open={!!brandingField}
+              onOpenChange={(open) => {
+                if (!open) setBrandingField(null);
+              }}
+            >
+              <DialogContent
+                className="max-w-2xl rounded-[28px] bg-white"
+                aria-describedby={undefined}
+              >
+                <DialogTitle className="pr-10 font-display text-2xl">
+                  {brandingField === "avatar"
+                    ? "Edit community profile picture"
+                    : "Edit community cover"}
+                </DialogTitle>
+                {brandingField && (
+                  <CommunityBrandingEditor
+                    key={`${data.selected.id}:${brandingField}`}
+                    product={data.selected}
+                    locked={data.locked}
+                    field={brandingField}
+                    onSaved={async () => {
+                      await refresh();
+                      setBrandingField(null);
+                    }}
+                  />
+                )}
+              </DialogContent>
+            </Dialog>
           </>
         )}
       </div>
@@ -346,7 +429,13 @@ function CommunityTopbar({
   selected,
   creatorUsername,
   onSelect,
+  onSettings,
+  onEditAvatar,
+  onEditCover,
 }: {
+  onSettings: () => void;
+  onEditAvatar?: () => void;
+  onEditCover?: () => void;
   products: CommunityProduct[];
   selected: CommunityProduct;
   creatorUsername: string;
@@ -364,6 +453,8 @@ function CommunityTopbar({
   return (
     <CommunityIdentity
       product={selected}
+      onEditAvatar={onEditAvatar}
+      onEditCover={onEditCover}
       subtitle={
         <span className="inline-flex items-center gap-2">
           <span
@@ -390,6 +481,15 @@ function CommunityTopbar({
           )}
           <button type="button" onClick={() => void copyLink()} className={micro.btnOutline}>
             <Copy className="size-4" /> Copy link
+          </button>
+          <button
+            type="button"
+            onClick={onSettings}
+            aria-label="Community settings"
+            title="Community settings"
+            className={`${micro.btnOutline} size-10 !px-0`}
+          >
+            <Settings2 className="size-4" />
           </button>
           <a
             href={publicProductPath(creatorUsername, selected.public_slug)}
@@ -512,30 +612,17 @@ function Content({
       queryClient.invalidateQueries({ queryKey: ["community-channel-feed", product.id] }),
     ]);
   };
-  const [body, setBody] = useState("");
-  const [pinned, setPinned] = useState(false);
-  const [resourceLabel, setResourceLabel] = useState("");
-  const [resourceUrl, setResourceUrl] = useState("");
   const [commentBodies, setCommentBodies] = useState<Record<string, string>>({});
   const publish = useMutation({
-    mutationFn: () =>
+    mutationFn: (draft: {
+      body: string;
+      pinned: boolean;
+      resources: Array<{ label: string; url: string }>;
+    }) =>
       createCreatorCommunityPost({
-        data: {
-          productId: product.id,
-          channelId: channel?.id,
-          body,
-          pinned,
-          resources:
-            resourceLabel.trim() && resourceUrl.trim()
-              ? [{ label: resourceLabel, url: resourceUrl }]
-              : [],
-        },
+        data: { productId: product.id, channelId: channel?.id, ...draft },
       }),
     onSuccess: async () => {
-      setBody("");
-      setPinned(false);
-      setResourceLabel("");
-      setResourceUrl("");
       await refresh();
       toast.success("Update published");
     },
@@ -653,72 +740,15 @@ function Content({
           }}
         />
       )}
-      <MicroAppPanel>
-        <div className="flex items-center gap-3">
-          <span className={`${micro.iconWellMint} size-10`}>
-            <Send className="size-4" />
-          </span>
-          <div>
-            <h2 className="font-ui-display text-2xl">New update</h2>
-            <p className={micro.mutedXs}>Publish to {channel?.name || "the selected channel"}.</p>
-          </div>
-        </div>
-        <textarea
-          value={body}
-          onChange={(event) => setBody(event.target.value)}
-          disabled={publishingLocked}
-          placeholder="Share an update, resource, prompt, or announcement…"
-          className={`${inputClass} mt-5 min-h-44 resize-y`}
-          maxLength={10_000}
-        />
-        <label className={`mt-3 flex items-center gap-3 px-3 py-3 text-sm ${micro.soft}`}>
-          <input
-            type="checkbox"
-            checked={pinned}
-            onChange={(event) => setPinned(event.target.checked)}
-            disabled={publishingLocked}
-            className="size-4 accent-current"
-          />
-          Pin this update to the top
-        </label>
-        <div className={`mt-3 p-3 ${micro.soft}`}>
-          <div className="flex items-center gap-2 text-xs font-semibold">
-            <Link2 className="size-3.5" /> Optional resource
-          </div>
-          <div className="mt-2 grid gap-2">
-            <input
-              value={resourceLabel}
-              onChange={(event) => setResourceLabel(event.target.value)}
-              placeholder="Resource label"
-              maxLength={80}
-              disabled={publishingLocked}
-              className={inputClass}
-            />
-            <input
-              type="url"
-              value={resourceUrl}
-              onChange={(event) => setResourceUrl(event.target.value)}
-              placeholder="https://…"
-              maxLength={2_000}
-              disabled={publishingLocked}
-              className={inputClass}
-            />
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => publish.mutate()}
-          disabled={publishingLocked || !body.trim() || publish.isPending}
-          className={`${micro.btnPrimary} mt-4 w-full`}
-        >
-          {publish.isPending ? (
-            <LoaderCircle className="size-4 animate-spin" />
-          ) : (
-            <Send className="size-4" />
-          )}
-          Publish update
-        </button>
-      </MicroAppPanel>
+      <CommunityPostComposer
+        product={product}
+        channelName={channel?.name}
+        disabled={publishingLocked}
+        publishing={publish.isPending}
+        onPublish={async (draft) => {
+          await publish.mutateAsync(draft);
+        }}
+      />
       <MicroAppPanel>
         <SectionTitle title="Member feed" copy={`${posts.length} published posts`} />
         <div className="mt-5 space-y-3">

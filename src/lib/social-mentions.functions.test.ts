@@ -194,6 +194,21 @@ describe("mention account lookup", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("suggests matching managed Pages when public Page search is blocked", async () => {
+    useProvider("facebook");
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      String(input).includes("/me/accounts?")
+        ? json({
+            data: [
+              { id: "777", name: "Acme Labs" },
+              { id: "888", name: "Elsewhere" },
+            ],
+          })
+        : new Response(null, { status: 403 }),
+    );
+    const result = await searchSocialMentionsForUser(userId, { connectionId, query: "Acme" });
+    expect(result.items.map((x) => x.id)).toEqual(["777"]);
+  });
   it("uses the person's encrypted Facebook token to find taggable Pages", async () => {
     useProvider("facebook");
     vi.mocked(fetch).mockResolvedValue(json({ data: [{ id: "123", name: "Acme" }] }));
@@ -327,7 +342,10 @@ describe("mention account lookup", () => {
 it("shows public search availability even when native authorization is missing", async () => {
   useProvider("linkedin");
   vi.mocked(accessTokenForConnection).mockRejectedValueOnce(new Error("missing token"));
-  vi.mocked(searchBrightDataMentionProfiles).mockResolvedValueOnce({ items: [], detail: "Public account search is unavailable (HTTP 402)." });
+  vi.mocked(searchBrightDataMentionProfiles).mockResolvedValueOnce({
+    items: [],
+    detail: "Public account search is unavailable (HTTP 402).",
+  });
   const result = await searchSocialMentionsForUser(userId, { connectionId, query: "microsoft" });
   expect(result.detail).toContain("HTTP 402");
 });

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter, useRouterState } from "@tanstack/react-router";
+import { useRouterState } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -294,7 +294,6 @@ function HeyGenApproval({ jobId, workspaceId }: { jobId: string; workspaceId: st
 }
 
 export function ExternalToolSettings() {
-  const router = useRouter();
   const queryClient = useQueryClient();
   const search = useRouterState({ select: (state) => state.location.search }) as Record<
     string,
@@ -322,7 +321,7 @@ export function ExternalToolSettings() {
     onSuccess: async () => {
       await queryClient.cancelQueries();
       queryClient.clear();
-      await router.invalidate();
+      window.location.reload();
     },
   });
   if (!settings.data?.enabled || !workspaceId) return null;

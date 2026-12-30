@@ -1,3 +1,4 @@
+import { subjects } from "./discover-interest";
 import { isTrustedBrainItem } from "./content-brain";
 import type { CreatorDiscoverContext } from "./content-discovery.functions";
 import { sourceCreator } from "./content-source-media";
@@ -36,6 +37,10 @@ const TOPICS = [
   {
     name: "business growth",
     pattern: /\b(business|sales|marketing|customers?|revenue|offers?|distribution|acquisition)\b/i,
+  },
+  {
+    name: "self-growth",
+    pattern: subjects.growth,
   },
   {
     name: "productivity",
@@ -121,6 +126,34 @@ const REFERENCES = [
     platform: "X",
     topics: ["writing", "productivity"],
     description: "Storytelling, clear frameworks, and lessons on personal growth.",
+  },
+  {
+    name: "Dan Koe",
+    handle: "DanKoeTalks",
+    platform: "YouTube",
+    topics: ["self-growth", "productivity"],
+    description: "Deep work, writing and personal systems.",
+  },
+  {
+    name: "Jeff Su",
+    handle: "JeffSu",
+    platform: "YouTube",
+    topics: ["productivity", "AI"],
+    description: "Practical AI workflows and time management.",
+  },
+  {
+    name: "Matt D’Avella",
+    handle: "MattDAvella",
+    platform: "YouTube",
+    topics: ["self-growth", "productivity"],
+    description: "Personal experiments in habit formation and creative work.",
+  },
+  {
+    name: "Nate Herk",
+    handle: "nateherk",
+    platform: "YouTube",
+    topics: ["AI", "productivity"],
+    description: "Building automations and AI agents.",
   },
   {
     name: "Ali Abdaal",
@@ -462,7 +495,9 @@ export function suggestDiscoverCreators(
         creatorMatchesSource(follow, { authorUrl: creator.profileUrl }),
       ),
   );
-  const combined = [...researched, ...references, ...linked].sort((a, b) => b.score - a.score);
+  const combined = [...researched, ...references, ...linked]
+    .filter((c) => !["Reddit", "Hacker News"].includes(c.platform))
+    .sort((a, b) => b.score - a.score);
   return combined
     .filter(
       (creator, index) =>

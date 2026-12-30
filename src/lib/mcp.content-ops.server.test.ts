@@ -13,6 +13,7 @@ vi.mock("@/integrations/supabase/client.server", () => ({
 }));
 vi.mock("./content-access.server", () => ({
   requireContentWorkspace: mocks.requireContentWorkspace,
+  requireCreatorMemory: (id: string) => mocks.requireContentWorkspace(id, "discover"),
 }));
 vi.mock("./content-agent-identity.server", () => ({
   listContentAgentThreadsForWorkspace: mocks.listContentAgentThreadsForWorkspace,
@@ -125,7 +126,7 @@ describe("Content MCP ownership", () => {
     await expect(
       manageMcpContentBrain(userId, { action: "lock_item", id: itemId, locked: true }),
     ).rejects.toThrow("could not be changed");
-    expect(mocks.requireContentWorkspace).toHaveBeenCalledWith(userId);
+    expect(mocks.requireContentWorkspace).toHaveBeenCalledWith(userId, "discover");
     expect(row.conditions).toContainEqual(["id", itemId]);
     expect(row.conditions).toContainEqual(["user_id", userId]);
   });

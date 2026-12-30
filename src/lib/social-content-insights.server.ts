@@ -1,4 +1,5 @@
-import { reserveXRead, xBackgroundReadsEnabled } from "./provider-budget.server";
+import { fetchTwitterApiIoTimeline, twitterApiIoEnabled } from "./twitterapi-io.server";
+import { reserveXAnalyticsRead, xAnalyticsReadsEnabled } from "./provider-budget.server";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Provider payloads are normalized here. */
 import { readResponseText } from "./request-security.server";
 import { socialApiErrorMessage, socialApiPayloadHasError } from "./social-provider-response";
@@ -212,7 +213,7 @@ async function providerJson(
   token: string,
   options: { method?: "GET" | "POST"; body?: unknown; headers?: Record<string, string> } = {},
 ) {
-  await reserveXRead(url);
+  await reserveXAnalyticsRead(url);
   const response = await fetch(url, {
     method: options.method || "GET",
     headers: {
@@ -297,7 +298,15 @@ function metricMap(payload: any) {
 }
 
 const INSTAGRAM_PAGE_SIZE = 6;
-const INSTAGRAM_POST_METRICS = ["views", "reach", "total_interactions", "saved", "shares"];
+const INSTAGRAM_POST_METRICS = [
+  "views",
+  "reach",
+  "total_interactions",
+  "saved",
+  "shares",
+  "likes",
+  "comments",
+];
 const INSTAGRAM_REEL_METRICS = [
   "reels_skip_rate",
   "ig_reels_avg_watch_time",
@@ -312,19 +321,22 @@ async function graphPostMetrics(
 ) {
   const read = (metrics: string[]) =>
     providerJson(`${endpoint}?metric=${metrics.join(",")}`, token);
-  const [base, extra] = await Promise.all([
-    read(required).catch(unavailableItemInsights),
-    optional.length ? read(optional).catch(unavailableItemInsights) : null,
-  ]);
-  const baseMetrics = metricMap(base);
-  // Some older media rejects a metric combination. Keep every supported metric.
-  if (!required.some((key) => baseMetrics.has(key))) {
-    const entries = await Promise.all(
-      required.map((metric) => read([metric]).catch(unavailableItemInsights).then(metricMap)),
-    );
-    for (const entry of entries) for (const [key, value] of entry) baseMetrics.set(key, value);
-  }
-  return new Map([...baseMetrics, ...metricMap(extra)]);
+  const readGroup = async (names: string[]) => {
+    if (!names.length) return new Map<string, number | null>();
+    const metrics = metricMap(await read(names).catch(unavailableItemInsights));
+    // An unsupported optional metric must not discard supported watch metrics.
+    // Only retry names omitted by the group, once each; auth/rate errors propagate.
+    const missing = names.filter((name) => !metrics.has(name));
+    if (names.length > 1 && missing.length) {
+      const individual = await Promise.all(
+        missing.map((name) => read([name]).catch(unavailableItemInsights).then(metricMap)),
+      );
+      for (const entry of individual) for (const [key, value] of entry) metrics.set(key, value);
+    }
+    return metrics;
+  };
+  const [base, extra] = await Promise.all([readGroup(required), readGroup(optional)]);
+  return new Map([...base, ...extra]);
 }
 
 function seconds(milliseconds: number | null | undefined) {
@@ -338,10 +350,12 @@ async function fetchInstagram(
 ): Promise<ProviderPage> {
   const version = process.env.META_GRAPH_API_VERSION?.trim() || "v25.0";
   const owner = state.source === "me";
+  const facebookLogin = connection.scopes?.includes("instagram_manage_insights") === true;
+  const graphHost = facebookLogin ? "graph.facebook.com" : "graph.instagram.com";
   const url = new URL(
     owner
-      ? `https://graph.instagram.com/${version}/me/media`
-      : `https://graph.instagram.com/${version}/${encodeURIComponent(connection.provider_user_id)}/media`,
+      ? `https://${graphHost}/${version}/me/media`
+      : `https://${graphHost}/${version}/${encodeURIComponent(connection.provider_user_id)}/media`,
   );
   url.searchParams.set(
     "fields",
@@ -351,7 +365,7 @@ async function fetchInstagram(
   let page = await graphPage(url, token, typeof state.after === "string" ? state.after : undefined);
   let source = owner ? "me" : "account";
   if (!page.items.length && !state.after && !owner) {
-    const fallbackUrl = new URL(`https://graph.instagram.com/${version}/me/media`);
+    const fallbackUrl = new URL(`https://${graphHost}/${version}/me/media`);
     fallbackUrl.search = url.search;
     page = await graphPage(fallbackUrl, token);
     source = "me";
@@ -359,21 +373,37 @@ async function fetchInstagram(
   const media = page.items.slice(0, INSTAGRAM_PAGE_SIZE);
   const items = await mapInBatches(media, 6, async (item: any): Promise<ProviderContentInsight> => {
     const reel = String(item.media_product_type).toUpperCase() === "REELS";
-    const metrics = await graphPostMetrics(
-      `https://graph.instagram.com/${version}/${encodeURIComponent(item.id)}/insights`,
-      token,
-      INSTAGRAM_POST_METRICS,
-      reel ? INSTAGRAM_REEL_METRICS : ["follows", "profile_visits"],
-    );
+    const endpoint = `https://${graphHost}/${version}/${encodeURIComponent(item.id)}/insights`;
+    const [nativeMetrics, crosspostMetrics] = await Promise.all([
+      graphPostMetrics(
+        endpoint,
+        token,
+        INSTAGRAM_POST_METRICS,
+        reel ? INSTAGRAM_REEL_METRICS : ["follows", "profile_visits", "profile_activity"],
+      ),
+      // Crossposting is optional. Keep its unsupported-metric responses separate
+      // from native watch time so ordinary Reels need fewer fallback requests.
+      graphPostMetrics(
+        endpoint,
+        token,
+        [],
+        [
+          "facebook_views",
+          ...(reel ? ["crossposted_views"] : []),
+          ...(facebookLogin ? ["total_views", "total_likes", "total_comments"] : []),
+        ],
+      ),
+    ]);
+    const metrics = new Map([...nativeMetrics, ...crosspostMetrics]);
     // Reposts were introduced independently of the legacy media metrics.
     const reposts = metricMap(
       await providerJson(
-        `https://graph.instagram.com/${version}/${encodeURIComponent(item.id)}/insights?metric=reposts`,
+        `https://${graphHost}/${version}/${encodeURIComponent(item.id)}/insights?metric=reposts`,
         token,
       ).catch(unavailableItemInsights),
     ).get("reposts");
-    const likes = count(item.like_count) ?? metrics.get("likes") ?? null;
-    const comments = count(item.comments_count) ?? metrics.get("comments") ?? null;
+    const likes = metrics.get("likes") ?? count(item.like_count) ?? null;
+    const comments = metrics.get("comments") ?? count(item.comments_count) ?? null;
     const shares = metrics.get("shares") ?? null;
     const saves = metrics.get("saved") ?? null;
     const kind = String(item.media_type || "").toUpperCase();
@@ -404,6 +434,12 @@ async function fetchInstagram(
         reposts,
         follows: metrics.get("follows"),
         profileVisits: metrics.get("profile_visits"),
+        profileActivity: metrics.get("profile_activity"),
+        facebookViews: metrics.get("facebook_views"),
+        crosspostedViews: metrics.get("crossposted_views"),
+        totalViews: metrics.get("total_views"),
+        totalLikes: metrics.get("total_likes"),
+        totalComments: metrics.get("total_comments"),
         skipRate: metrics.get("reels_skip_rate"),
         averageWatchSeconds: seconds(metrics.get("ig_reels_avg_watch_time")),
         watchSeconds: seconds(metrics.get("ig_reels_video_view_total_time")),
@@ -663,11 +699,13 @@ async function fetchTwitter(
   token: string,
   state: CursorState,
 ): Promise<ProviderPage> {
-  if (!xBackgroundReadsEnabled()) return { items: [], nextState: null };
-  // X bills post reads by returned post. Preserve the newest indexed ID across
-  // pages so routine refreshes fetch new posts instead of rereading the archive.
-  const sinceId =
-    typeof state.sinceId === "string"
+  if (!xAnalyticsReadsEnabled()) return { items: [], nextState: null };
+  // Refresh metrics on the most recent page, even when no new post was published.
+  // Using since_id on daily refreshes left likes/views on existing posts frozen.
+  // Initial imports retain their baseline and the four-page archive bound.
+  const sinceId = connection.initialImportComplete
+    ? ""
+    : typeof state.sinceId === "string"
       ? state.sinceId
       : typeof connection.latestIndexedPostId === "string"
         ? connection.latestIndexedPostId
@@ -676,7 +714,7 @@ async function fetchTwitter(
   const url = new URL(
     `https://api.x.com/2/users/${encodeURIComponent(connection.provider_user_id)}/tweets`,
   );
-  url.searchParams.set("max_results", "25");
+  url.searchParams.set("max_results", connection.initialImportComplete ? "10" : "25");
   url.searchParams.set("exclude", "retweets,replies");
   url.searchParams.set("tweet.fields", "created_at,public_metrics,attachments");
   url.searchParams.set("expansions", "attachments.media_keys");
@@ -687,7 +725,12 @@ async function fetchTwitter(
   if (/^\d{1,30}$/.test(sinceId)) url.searchParams.set("since_id", sinceId);
   if (typeof state.paginationToken === "string")
     url.searchParams.set("pagination_token", state.paginationToken);
-  const payload = await providerJson(url, token);
+  const payload = twitterApiIoEnabled()
+    ? await fetchTwitterApiIoTimeline(
+        connection.provider_user_id,
+        typeof state.ioCursor === "string" ? state.ioCursor : undefined,
+      )
+    : await providerJson(url, token);
   const source = Array.isArray(payload.data) ? payload.data.slice(0, 25) : [];
   const media = new Map<string, any>(
     (Array.isArray(payload.includes?.media) ? payload.includes.media : []).map((item: any) => [
@@ -753,11 +796,14 @@ async function fetchTwitter(
   });
   const next = typeof payload.meta?.next_token === "string" ? payload.meta.next_token : null;
   // A bounded first import protects a new workspace with a very large archive.
-  // The daily refresh uses since_id and the same cap to bound worst-case spend.
+  // Subsequent refreshes are limited to one page by fetchSocialContentInsightsPage.
   return {
     items,
-    nextState:
-      next && pageNumber < 3
+    nextState: twitterApiIoEnabled()
+      ? next
+        ? { ioCursor: next }
+        : null
+      : next && pageNumber < 3
         ? { paginationToken: next, sinceId, pageNumber: pageNumber + 1 }
         : null,
   };
@@ -1023,7 +1069,11 @@ export async function fetchSocialContentInsightsPage(
   const provider = connection.provider as SocialProvider;
   const state = decodeCursor(provider, cursor);
   const completedPages = Number.isSafeInteger(state.budgetPage) ? Number(state.budgetPage) : 0;
-  const pageLimit = connection.initialImportComplete ? 1 : 5;
+  const pageLimit = connection.initialImportComplete
+    ? 1
+    : provider === "twitter" && twitterApiIoEnabled()
+      ? 2
+      : 5;
   if (completedPages >= pageLimit) return { content: [], nextCursor: null };
   let page: ProviderPage = { items: [], nextState: null };
   if (provider === "instagram") page = await fetchInstagram(connection, token, state);

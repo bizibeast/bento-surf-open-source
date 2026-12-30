@@ -1,6 +1,6 @@
 import {
-  minimumPlanForEntitlement,
-  PAID_PLAN_IDS,
+  OFFERED_PLAN_IDS,
+  planHasEntitlement,
   planName,
   type EntitlementKey,
   type PaidPlanId,
@@ -16,13 +16,13 @@ export type ShowcaseItem = {
 
 /** Plans that include an entitlement, lowest first. */
 export function plansIncluding(entitlement: EntitlementKey): PaidPlanId[] {
-  const minimum = minimumPlanForEntitlement(entitlement) as PaidPlanId;
-  return PAID_PLAN_IDS.slice(PAID_PLAN_IDS.indexOf(minimum));
+  return OFFERED_PLAN_IDS.filter((plan) => planHasEntitlement(plan, entitlement));
 }
 
 /** "Creator+ only" or "Included with Creator and Creator+". Never implies a lower plan. */
 export function planAvailabilityLabel(entitlement: EntitlementKey) {
   const plans = plansIncluding(entitlement).map((plan) => planName(plan));
+  if (plans.length === 0) return "Use your own AI on Creator";
   if (plans.length === 1) return `Included with ${plans[0]} only`;
   return `Included with ${plans.slice(0, -1).join(", ")} and ${plans[plans.length - 1]}`;
 }
@@ -42,7 +42,7 @@ export function showcaseItems(brainChapters: number): ShowcaseItem[] {
     {
       id: "ai",
       title: "Benny with your own AI",
-      body: "Use your own model and API key on Creator. Creator+ includes Bento-managed AI and routines within usage limits. You review content before publishing.",
+      body: "Connect ChatGPT or Claude through MCP, or use your own API key in Benny. Bento remembers your voice and saves drafts for your review.",
       entitlement: "bennyByok",
     },
     {

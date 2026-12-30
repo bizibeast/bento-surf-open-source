@@ -1,3 +1,4 @@
+import { InstagramDmDeliverySettings } from "@/components/InstagramDmDeliverySettings";
 import {
   AutoDmCopySuggestButton,
   AutoDmMessageVariantsEditor,
@@ -209,7 +210,7 @@ function InstagramAutoDmPage() {
     (event: InstagramDmActivity) => event.status === "sent",
   ).length;
   const activeCount = (data?.automations || []).filter(
-    (automation: InstagramDmAutomation) => automation.enabled,
+    (automation: InstagramDmAutomation) => automation.enabled && automation.connectionReady,
   ).length;
   const setTab = (nextTab: (typeof instagramAutoDmTabs)[number]["id"]) =>
     void navigate({
@@ -803,6 +804,10 @@ function InstagramAutoDmPage() {
                               )}
                             </div>
                           </div>
+                          <InstagramDmDeliverySettings
+                            connectionId={connection.id}
+                            status={connection.deliveryStatus}
+                          />
                         </div>
                       ))}
                       <SettingsIntegrationsLink
@@ -1655,7 +1660,8 @@ function AutomationEditor({
               <div className="rounded-2xl border border-border/70 bg-card p-4">
                 <p className="text-sm font-semibold">First private message</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Every comment automation starts with one Send it action. There is no second tap.
+                  Ask for confirmation first. The guide is sent after YES or the configured
+                  confirmation reply.
                 </p>
                 <div className="mt-4 space-y-3">
                   <Field label="Opening message">
@@ -1689,7 +1695,7 @@ function AutomationEditor({
                         setDraft({ ...draft, confirmationButtonLabel: event.target.value })
                       }
                       className={inputClass}
-                      placeholder="Send it"
+                      placeholder={autoDmDefaults.confirmationButtonLabel}
                     />
                   </Field>
                 </div>
@@ -1702,7 +1708,8 @@ function AutomationEditor({
                   <div>
                     <p className="text-sm font-semibold">Check they follow you</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Checked immediately after Send it. Non-followers can retry up to three times.
+                      Checked immediately after confirmation. Non-followers can retry up to three
+                      times.
                     </p>
                   </div>
                   <Switch
@@ -1794,7 +1801,7 @@ function AutomationEditor({
                             "Thanks for reaching out! I have it ready for you."
                           : draft.openingMessage,
                         confirmationButtonLabel: emailCaptureEnabled
-                          ? draft.confirmationButtonLabel || "Send it"
+                          ? draft.confirmationButtonLabel || autoDmDefaults.confirmationButtonLabel
                           : draft.confirmationButtonLabel,
                         emailPromptMessage: emailCaptureEnabled
                           ? draft.emailPromptMessage ||
@@ -2040,7 +2047,7 @@ function AutomationRow({
         </div>
         <Switch
           checked={automation.enabled}
-          disabled={busy || !automation.connectionReady}
+          disabled={busy}
           onCheckedChange={onToggle}
           aria-label={automation.enabled ? "Disable automation" : "Enable automation"}
         />
@@ -2054,9 +2061,9 @@ function AutomationRow({
               ? automation.enabled
                 ? "Live · official Meta connection verified"
                 : "Paused · official Meta connection verified"
-              : automation.connectionNeedsReconnect
-                ? "Reconnect required"
-                : "Meta preflight required"}
+              : automation.enabled
+                ? "On · waiting for connection"
+                : "Off · connection unavailable"}
           </p>
           {automation.connectionReady && verifiedLabel ? (
             <p className="mt-0.5 text-[11px] text-muted-foreground">

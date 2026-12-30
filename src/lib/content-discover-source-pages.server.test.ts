@@ -254,3 +254,28 @@ it("continues Hacker News pages without falling back to social or first-page res
   expect(search).not.toHaveBeenCalled();
   expect(youtube).not.toHaveBeenCalled();
 });
+
+it("paginates native Reddit search without a SERP reservation, preserving a failed token", async () => {
+  const reddit = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [post("first", "Reddit")], nextAfter: "t3_abc" })
+    .mockRejectedValueOnce(new Error("temporarily unavailable"))
+    .mockResolvedValueOnce({ items: [post("next", "Reddit")], nextAfter: null });
+  const search = vi.fn();
+  const request = { ...input, platform: "Reddit" };
+  const first = await fetchDiscoverSourcePage(request, { reddit, search, now });
+  await expect(
+    fetchDiscoverSourcePage({ ...request, cursor: first.nextCursor }, { reddit, search, now }),
+  ).rejects.toThrow("temporarily unavailable");
+  const second = await fetchDiscoverSourcePage(
+    { ...request, cursor: first.nextCursor },
+    { reddit, search, now },
+  );
+  expect(second.hasMore).toBe(false);
+  expect(reddit.mock.calls.map(([, options]) => options.after)).toEqual([
+    undefined,
+    "t3_abc",
+    "t3_abc",
+  ]);
+  expect(search).not.toHaveBeenCalled();
+});

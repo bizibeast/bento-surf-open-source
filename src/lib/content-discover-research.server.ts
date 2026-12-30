@@ -9,10 +9,9 @@ import type {
   SuggestedDiscoverCreator,
 } from "./content-discover-personalization";
 import { normalizeDiscoverCreator } from "./content-discover-creators";
-import {
-  fetchDiscoverCreatorProfiles,
-  type DiscoverProfileSearchResult,
-} from "./content-social-search.server";
+import { type DiscoverProfileSearchResult } from "./content-social-search.server";
+
+import { freeFirstCreatorProfiles } from "./content-discover-free-search.server";
 
 const topic = z
   .string()
@@ -109,7 +108,7 @@ Topics must reflect actual context, not a fixed category list. Include useful sy
     );
     return result.value;
   },
-  searchProfiles: ({ signal, ...input }) => fetchDiscoverCreatorProfiles(input, { signal }),
+  searchProfiles: ({ signal, ...input }) => freeFirstCreatorProfiles(input, { signal }),
 };
 
 function withinResearchBudget<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {

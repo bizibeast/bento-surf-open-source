@@ -233,43 +233,33 @@ describe("paid plan changes", () => {
       metadata: { auth_user_id: "owner", billing_catalog: "2026-10" },
     });
     Object.assign(handlerMocks.subscription, { plan_id: "store", status: "trialing" });
-    await changeMyPlan({ data: { plan: "creator_plus" } });
+    await changeMyPlan({ data: { plan: "creator" } });
     expect(handlerMocks.changePlan).toHaveBeenCalledWith(
       "sub_123",
       expect.objectContaining({
-        product_id: "managed-monthly",
+        product_id: "creator-new-monthly",
         effective_at: "next_billing_date",
         proration_billing_mode: "full_immediately",
         metadata: expect.objectContaining({
           auth_user_id: "owner",
-          billing_catalog: "2026-11-managed",
+          billing_catalog: "2026-10",
         }),
       }),
     );
   });
 
-  it("moves an explicitly selected Creator+ monthly contract to Creator+", async () => {
-    handlerMocks.retrieve.mockResolvedValue({
-      product_id: "plus-monthly",
-      payment_frequency_interval: "Month",
-    });
+  it("rejects moving a legacy contract onto the retired managed product", async () => {
     Object.assign(handlerMocks.subscription, { plan_id: "creator_plus" });
-    await changeMyPlan({ data: { plan: "creator_plus" } });
-    expect(handlerMocks.changePlan).toHaveBeenCalledWith(
-      "sub_123",
-      expect.objectContaining({
-        product_id: "managed-monthly",
-        effective_at: "immediately",
-        proration_billing_mode: "prorated_immediately",
-        on_payment_failure: "prevent_change",
-      }),
+    await expect(changeMyPlan({ data: { plan: "creator_plus" } })).rejects.toThrow(
+      "Creator+ is retired",
     );
+    expect(handlerMocks.changePlan).not.toHaveBeenCalled();
+    expect(handlerMocks.productRetrieve).not.toHaveBeenCalled();
   });
-
   it("keeps the launch flag independent from a legacy contract", async () => {
     process.env.BENTO_FULLY_MANAGED_CHECKOUT_ENABLED = "false";
     await expect(changeMyPlan({ data: { plan: "creator_plus" } })).rejects.toThrow(
-      "Creator+ checkout is currently unavailable",
+      "Creator+ is retired",
     );
     expect(handlerMocks.changePlan).not.toHaveBeenCalled();
     await changeMyPlan({ data: { plan: "store" } });
@@ -288,7 +278,7 @@ describe("paid plan changes", () => {
       price: { type: "recurring_price", price: 4900 },
     });
     await expect(changeMyPlan({ data: { plan: "creator_plus" } })).rejects.toThrow(
-      "Creator+ checkout could not be verified",
+      "Creator+ is retired",
     );
     expect(handlerMocks.changePlan).not.toHaveBeenCalled();
   });

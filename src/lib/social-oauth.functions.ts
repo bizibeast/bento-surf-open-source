@@ -1,3 +1,6 @@
+import { consumeSocialOAuthState, selectConnectedWorkspace } from "./social-oauth-state.server";
+import { withProviderBudgetWorkspace } from "./provider-budget.server";
+import { disconnectedSocialConnection } from "./social-connection-disconnect.server";
 import { reserveXRead } from "./provider-budget.server";
 /* eslint-disable @typescript-eslint/no-explicit-any -- Provider payloads are intentionally normalized at the boundary. */
 import { createServerFn } from "@tanstack/react-start";
@@ -67,6 +70,7 @@ const SOCIAL_PROVIDER_SCOPES: Record<GenericProvider, readonly string[]> = {
   ],
   youtube: [
     "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
   ],
@@ -211,6 +215,8 @@ export function authorizationUrl(
   state: string,
   challenge: string,
   instagramAudio = false,
+  discover = false,
+  manageMeta = false,
 ) {
   const redirect = socialProviderRedirectUri(provider);
   const definitions: Record<
@@ -219,14 +225,29 @@ export function authorizationUrl(
   > = {
     facebook: {
       base: "https://www.facebook.com/v25.0/dialog/oauth",
-      scope: (instagramAudio ? INSTAGRAM_AUDIO_PERMISSIONS : SOCIAL_PROVIDER_SCOPES.facebook).join(
-        ",",
-      ),
-      params: instagramAudio ? { auth_type: "rerequest" } : undefined,
+      scope: (instagramAudio
+        ? INSTAGRAM_AUDIO_PERMISSIONS
+        : discover
+          ? [
+              ...SOCIAL_PROVIDER_SCOPES.facebook,
+              "instagram_basic",
+              ...(manageMeta ? ["instagram_manage_contents"] : []),
+            ]
+          : SOCIAL_PROVIDER_SCOPES.facebook
+      ).join(","),
+      params: { auth_type: "rerequest" },
     },
     threads: {
       base: "https://www.threads.net/oauth/authorize",
-      scope: socialProviderRequestedScopes("threads").join(","),
+      scope: [
+        ...new Set([
+          ...socialProviderRequestedScopes("threads"),
+          ...(discover ? ["threads_keyword_search", "threads_profile_discovery"] : []),
+          ...(manageMeta
+            ? ["threads_read_replies", "threads_manage_replies", "threads_delete"]
+            : []),
+        ]),
+      ].join(","),
     },
     tiktok: {
       base: "https://www.tiktok.com/v2/auth/authorize/",
@@ -271,13 +292,33 @@ export const beginSocialConnection = createServerFn({ method: "POST" })
     z
       .object({
         provider: z.enum(genericProviders as [GenericProvider, ...GenericProvider[]]),
+        discover: z.boolean().optional(),
+        manageMeta: z.boolean().optional(),
+        reconnectFacebookId: z.string().uuid().optional(),
         instagramAudioConnectionId: z.string().uuid().optional(),
         postId: z.string().uuid().optional(),
       })
+      .refine(
+        (input) =>
+          !input.reconnectFacebookId ||
+          (input.provider === "facebook" && !input.instagramAudioConnectionId),
+      )
       .refine((input) => !input.instagramAudioConnectionId || input.provider === "facebook")
       .parse(input),
   )
   .handler(async ({ context, data }) => {
+    if (data.manageMeta)
+      await requirePlanEntitlement(context.userId, "postScheduler", "Scheduler access required.");
+    if (data.discover || data.manageMeta) {
+      const { canUseMetaDiscover } = await import("./meta-discover-access.server");
+      if (
+        !canUseMetaDiscover(context.authUserId, context.userId) ||
+        data.reconnectFacebookId ||
+        data.instagramAudioConnectionId ||
+        !["facebook", "threads"].includes(data.provider)
+      )
+        throw new Error("Discover authorization is unavailable.");
+    }
     if (data.instagramAudioConnectionId) {
       await requirePlanEntitlement(
         context.userId,
@@ -308,6 +349,12 @@ export const beginSocialConnection = createServerFn({ method: "POST" })
       provider: data.provider,
       code_verifier: verifier,
       redirect_uri: socialProviderRedirectUri(data.provider),
+      ...((data.discover || data.manageMeta) && {
+        metadata: { discover: true, manageMeta: Boolean(data.manageMeta) },
+      }),
+      ...(data.reconnectFacebookId && {
+        metadata: { reconnectFacebookId: data.reconnectFacebookId },
+      }),
       ...(data.instagramAudioConnectionId && {
         metadata: {
           instagramAudioConnectionId: data.instagramAudioConnectionId,
@@ -323,6 +370,8 @@ export const beginSocialConnection = createServerFn({ method: "POST" })
         state,
         challenge,
         Boolean(data.instagramAudioConnectionId),
+        data.discover || data.manageMeta,
+        data.manageMeta,
       ),
     };
   });
@@ -563,173 +612,213 @@ export const completeSocialConnection = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ context, data }) => {
-    await requireCreatorSocialConnection(context.userId, data.provider);
     await enforceRequestRateLimit(
       "EXPENSIVE_API_RATE_LIMITER",
       "social-oauth-complete",
-      context.userId,
+      context.authUserId,
     );
     const db = supabaseAdmin as any;
-    const { data: state } = await db
-      .from("social_oauth_states")
-      .select("*")
-      .eq("id", data.state)
-      .eq("provider", data.provider)
-      .maybeSingle();
-    await db.from("social_oauth_states").delete().eq("id", data.state);
-    if (
-      !state ||
-      state.user_id !== context.userId ||
-      new Date(state.expires_at).getTime() <= Date.now()
-    ) {
-      throw new Error("This connection link expired. Please start again.");
-    }
-    assertSocialOAuthRedirectMatchesEnvironment(data.provider, state.redirect_uri);
-    const exchangedTokens = await exchangeCode(
-      data.provider,
-      data.code,
-      state.code_verifier || "",
-      state.redirect_uri,
-    );
-    const tokens = await durableConnectionTokens(data.provider, exchangedTokens);
-    const accessToken = tokens.access_token;
-    if (!accessToken) throw new Error("The social network did not return an access token.");
-    const audioConnection =
-      data.provider === "facebook" && state.metadata?.instagramAudioConnectionId;
-    if (typeof audioConnection === "string") {
-      await requirePlanEntitlement(
-        context.userId,
-        "postScheduler",
-        "Upgrade to schedule Instagram Reels.",
+    const state = await consumeSocialOAuthState(context.authUserId, data.state, data.provider);
+    const userId = state.user_id;
+    return withProviderBudgetWorkspace(userId, async () => {
+      await requireCreatorSocialConnection(userId, data.provider);
+      if (!state.redirect_uri) throw new Error("This connection link expired. Please start again.");
+      assertSocialOAuthRedirectMatchesEnvironment(data.provider, state.redirect_uri);
+      const exchangedTokens = await exchangeCode(
+        data.provider,
+        data.code,
+        state.code_verifier || "",
+        state.redirect_uri,
       );
-      await saveInstagramAudioAuthorization({
-        userId: context.userId,
-        connectionId: audioConnection,
-        token: accessToken,
-        expiresIn: Number(tokens.expires_in || 0),
-      });
-      return {
-        connected: 1,
-        skipped: 0,
-        instagramAudio: true as const,
-        postId: state.metadata?.postId as string | undefined,
-      };
-    }
-    const discoveredAccounts = await socialAccountProfiles(data.provider, accessToken);
-    if (!discoveredAccounts.length) throw new Error("No publishable account was found.");
-    const { data: existingConnections, error: existingError } = await db
-      .from("social_connections")
-      .select("provider_user_id,refresh_token,metadata")
-      .eq("user_id", context.userId)
-      .eq("provider", data.provider)
-      .limit(SOCIAL_CONNECTION_LIST_LIMIT);
-    if (existingError) throw new Error("The connected accounts could not be checked.");
-    const accounts = socialAccountsWithinLimit(
-      (existingConnections || []).map((connection: any) => String(connection.provider_user_id)),
-      discoveredAccounts,
-    );
-    if (!accounts.length) throw new Error("No publishable account was found.");
-    const expiresIn = Number(tokens.expires_in || tokens.data?.expires_in || 0);
-    const refreshToken = tokens.refresh_token || tokens.data?.refresh_token || null;
-    const scopes = normalizedSocialConnectionScopes(data.provider, tokens.scope);
-    const { data: savedConnections, error } = await db
-      .from("social_connections")
-      .upsert(
-        await Promise.all(
-          accounts.map(async (account: any) => {
-            const providerUserId = String(account.id);
-            return {
-              user_id: context.userId,
-              provider: data.provider,
-              provider_user_id: providerUserId,
-              provider_handle: String(account.handle || account.id)
-                .toLowerCase()
-                .slice(0, 100),
-              provider_display_name: String(account.name || account.handle || account.id).slice(
-                0,
-                200,
-              ),
-              provider_avatar_url: await durableSocialAvatarUrl({
-                userId: context.userId,
+      const tokens = await durableConnectionTokens(data.provider, exchangedTokens);
+      const accessToken = tokens.access_token;
+      if (!accessToken) throw new Error("The social network did not return an access token.");
+      const audioConnection =
+        data.provider === "facebook" && state.metadata?.instagramAudioConnectionId;
+      if (typeof audioConnection === "string") {
+        await requirePlanEntitlement(
+          userId,
+          "postScheduler",
+          "Upgrade to schedule Instagram Reels.",
+        );
+        await saveInstagramAudioAuthorization({
+          userId: userId,
+          connectionId: audioConnection,
+          token: accessToken,
+          expiresIn: Number(tokens.expires_in || 0),
+        });
+        await selectConnectedWorkspace(userId);
+        return {
+          workspaceId: userId,
+          authUserId: context.authUserId,
+          connected: 1,
+          skipped: 0,
+          instagramAudio: true as const,
+          postId: state.metadata?.postId as string | undefined,
+        };
+      }
+      if (state.metadata?.discover) {
+        const { canUseMetaDiscover } = await import("./meta-discover-access.server");
+        if (!canUseMetaDiscover(context.authUserId, userId))
+          throw new Error("Discover authorization is unavailable.");
+      }
+      let discoveredAccounts = await socialAccountProfiles(data.provider, accessToken);
+      // Meta can return multiple managed Pages in any order. Never replace a
+      // Page during renewal, even if consent was granted for another Page.
+      if (data.provider === "facebook" && state.metadata?.reconnectFacebookId) {
+        const { data: current, error } = await db
+          .from("social_connections")
+          .select("provider_user_id")
+          .eq("id", state.metadata.reconnectFacebookId)
+          .eq("user_id", userId)
+          .eq("provider", "facebook")
+          .eq("status", "active")
+          .maybeSingle();
+        if (error || !current)
+          throw new Error("Facebook connection changed. Refresh and try again.");
+        discoveredAccounts = discoveredAccounts.filter(
+          (page: { id: string; token?: string }) =>
+            page.id === current.provider_user_id && page.token,
+        );
+        if (!discoveredAccounts.length)
+          throw new Error(
+            "Facebook did not grant access to this Page. Edit access in Facebook and select the same Page you manage.",
+          );
+      }
+      if (!discoveredAccounts.length) throw new Error("No publishable account was found.");
+      const { data: existingConnections, error: existingError } = await db
+        .from("social_connections")
+        .select("provider_user_id,refresh_token,metadata")
+        .eq("user_id", userId)
+        .eq("provider", data.provider)
+        .neq("status", "revoked")
+        .limit(SOCIAL_CONNECTION_LIST_LIMIT);
+      if (existingError) throw new Error("The connected accounts could not be checked.");
+      const accounts = socialAccountsWithinLimit(
+        (existingConnections || []).map((connection: any) => String(connection.provider_user_id)),
+        discoveredAccounts,
+      );
+      if (!accounts.length) throw new Error("No publishable account was found.");
+      const expiresIn = Number(tokens.expires_in || tokens.data?.expires_in || 0);
+      const refreshToken = tokens.refresh_token || tokens.data?.refresh_token || null;
+      let scopes = normalizedSocialConnectionScopes(data.provider, tokens.scope);
+      if (
+        state.metadata?.discover &&
+        (data.provider === "threads" || data.provider === "facebook")
+      ) {
+        const { grantedDiscoveryScopes } = await import("./meta-grants.server");
+        const granted = await grantedDiscoveryScopes(
+          data.provider,
+          accessToken,
+          credentials(data.provider),
+          String(accounts[0].id),
+        );
+        if (granted !== null) scopes = granted;
+        else if (!tokens.scope) scopes = [];
+      }
+      const { data: savedConnections, error } = await db
+        .from("social_connections")
+        .upsert(
+          await Promise.all(
+            accounts.map(async (account: any) => {
+              const providerUserId = String(account.id);
+              return {
+                user_id: userId,
                 provider: data.provider,
-                providerUserId,
-                value: account.avatar,
-              }),
-              access_token: await encryptServerSecret(account.token, "social"),
-              ...(data.provider === "facebook"
-                ? { facebook_user_access_token: await encryptServerSecret(accessToken, "social") }
-                : {}),
-              refresh_token: refreshToken
-                ? await encryptServerSecret(refreshToken, "social")
-                : // Google can omit refresh_token on repeat consent for the same grant.
-                  data.provider === "youtube"
-                  ? existingConnections?.find(
-                      (existing: any) => existing.provider_user_id === providerUserId,
-                    )?.refresh_token || null
-                  : null,
-              token_expires_at:
-                data.provider === "facebook"
-                  ? null
-                  : expiresIn
-                    ? new Date(Date.now() + expiresIn * 1_000).toISOString()
+                provider_user_id: providerUserId,
+                provider_handle: String(account.handle || account.id)
+                  .toLowerCase()
+                  .slice(0, 100),
+                provider_display_name: String(account.name || account.handle || account.id).slice(
+                  0,
+                  200,
+                ),
+                provider_avatar_url: await durableSocialAvatarUrl({
+                  userId: userId,
+                  provider: data.provider,
+                  providerUserId,
+                  value: account.avatar,
+                }),
+                access_token: await encryptServerSecret(account.token, "social"),
+                ...(data.provider === "facebook"
+                  ? { facebook_user_access_token: await encryptServerSecret(accessToken, "social") }
+                  : {}),
+                refresh_token: refreshToken
+                  ? await encryptServerSecret(refreshToken, "social")
+                  : // Google can omit refresh_token on repeat consent for the same grant.
+                    data.provider === "youtube"
+                    ? existingConnections?.find(
+                        (existing: any) => existing.provider_user_id === providerUserId,
+                      )?.refresh_token || null
                     : null,
-              scopes,
-              ...(account.profile || (data.provider === "twitter" && account.xCapabilities)
-                ? {
-                    metadata: {
-                      ...(existingConnections?.find(
-                        (existing: any) => String(existing.provider_user_id) === account.id,
-                      )?.metadata || {}),
-                      ...(account.profile ? { profile: account.profile } : {}),
-                      ...(data.provider === "twitter" && account.xCapabilities
-                        ? xCapabilitiesMetadata(account.xCapabilities)
-                        : {}),
-                    },
-                  }
-                : {}),
-              status: "active",
-              last_error: null,
-              reauth_required: false,
-              provider_error_code: null,
-              connection_health: BASIC_AUTO_DM_PROVIDERS.has(data.provider)
-                ? "verifying"
-                : "healthy",
-              last_verified_at: BASIC_AUTO_DM_PROVIDERS.has(data.provider)
-                ? null
-                : new Date().toISOString(),
-              last_health_check_at: null,
-              token_refresh_lease_id: null,
-              token_refresh_lease_until: null,
-              ...(data.provider === "twitter"
-                ? {
-                    twitter_webhook_check_after: new Date().toISOString(),
-                    twitter_webhook_check_lease_until: null,
-                    webhook_fields: [],
-                  }
-                : {}),
-            };
-          }),
-        ),
-        { onConflict: "user_id,provider,provider_user_id" },
-      )
-      .select("id");
-    if (error) {
-      throw new Error("The connected account could not be saved.");
-    }
-    for (const connection of savedConnections || []) {
-      await queueInitialSocialInsightsImport(context.userId, String(connection.id)).catch(
-        (importError) =>
+                token_expires_at:
+                  data.provider === "facebook"
+                    ? null
+                    : expiresIn
+                      ? new Date(Date.now() + expiresIn * 1_000).toISOString()
+                      : null,
+                scopes,
+                ...(account.profile || (data.provider === "twitter" && account.xCapabilities)
+                  ? {
+                      metadata: {
+                        ...(existingConnections?.find(
+                          (existing: any) => String(existing.provider_user_id) === account.id,
+                        )?.metadata || {}),
+                        ...(account.profile ? { profile: account.profile } : {}),
+                        ...(data.provider === "twitter" && account.xCapabilities
+                          ? xCapabilitiesMetadata(account.xCapabilities)
+                          : {}),
+                      },
+                    }
+                  : {}),
+                status: "active",
+                last_error: null,
+                reauth_required: false,
+                provider_error_code: null,
+                connection_health: BASIC_AUTO_DM_PROVIDERS.has(data.provider)
+                  ? "verifying"
+                  : "healthy",
+                last_verified_at: BASIC_AUTO_DM_PROVIDERS.has(data.provider)
+                  ? null
+                  : new Date().toISOString(),
+                last_health_check_at: null,
+                token_refresh_lease_id: null,
+                token_refresh_lease_until: null,
+                ...(data.provider === "twitter"
+                  ? {
+                      twitter_webhook_check_after: new Date().toISOString(),
+                      twitter_webhook_check_lease_until: null,
+                      webhook_fields: [],
+                    }
+                  : {}),
+              };
+            }),
+          ),
+          { onConflict: "user_id,provider,provider_user_id" },
+        )
+        .select("id");
+      if (error) {
+        throw new Error("The connected account could not be saved.");
+      }
+      for (const connection of savedConnections || []) {
+        await queueInitialSocialInsightsImport(userId, String(connection.id)).catch((importError) =>
           console.warn("Social account connected, but its initial Insights import was deferred.", {
             connectionId: connection.id,
             error: importError instanceof Error ? importError.message : "Initial import failed",
           }),
-      );
-    }
-    return {
-      connected: accounts.length,
-      skipped: discoveredAccounts.length - accounts.length,
-      instagramAudio: false as const,
-    };
+        );
+      }
+      await selectConnectedWorkspace(userId);
+      return {
+        workspaceId: userId,
+        authUserId: context.authUserId,
+        connected: accounts.length,
+        skipped: discoveredAccounts.length - accounts.length,
+        instagramAudio: false as const,
+        discover: state.metadata?.discover === true,
+        manageMeta: state.metadata?.manageMeta === true,
+      };
+    });
   });
 
 export const disconnectSocialConnection = createServerFn({ method: "POST" })
@@ -738,10 +827,15 @@ export const disconnectSocialConnection = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { error } = await (supabaseAdmin as any)
       .from("social_connections")
-      .delete()
+      .update(disconnectedSocialConnection)
       .eq("id", data.id)
-      .eq("user_id", context.userId);
-    if (error) throw new Error("The account could not be disconnected.");
+      .eq("user_id", context.userId)
+      .select("id")
+      .single();
+    if (error)
+      throw new Error(
+        "Could not disconnect this account. Check the selected workspace and try again.",
+      );
     return { ok: true };
   });
 import { configuredAppOrigin } from "@/lib/application-urls";

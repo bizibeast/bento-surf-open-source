@@ -29,10 +29,12 @@ Use `list_workspaces` and pass the chosen `workspaceId` to a runner when the use
 - `get_content_discover`, `manage_content_discover`: inspect recommendations and preferences or open a creator recommendation; refresh, load more, set feedback, save/unsave items, or track/untrack creators.
 - `list_social_posts`: stored Scheduler posts with full captions/media, platform/date/status filters, stable cursors and provenance.
 - `get_social_post`: full owned Scheduler post, all destination overrides, remote IDs/URLs, errors/retries, exact matching stored metrics and paginated publish attempts.
+- `get_publishing_permissions`: current owner-set social scheduling/publishing consent for one workspace. `always_allow` grants standing permission within the owner’s requested goals; `ask` requires the user’s request. Recheck before each autonomous action. The permission can only be changed in Bento → MCP.
 - `create_social_post`: create or edit a draft, schedule, or publish to connected accounts. Pass complete uploaded media objects in `media`, not file IDs. Use `providerSettings` for YouTube title, description, privacy, format, and thumbnail; Instagram Trial Reels and scheduled Auto DM; TikTok privacy, interactions, and photo music; and X repost timing.
 - `get_scheduler_workspace`, `manage_scheduler`: inspect posting times and lifecycle state, then save posting times or reschedule, move to draft, duplicate, cancel, or delete owned posts.
 - `get_auto_dm_delay` / `set_auto_dm_delay`: read or set the workspace-wide delay before automated replies on Instagram, Facebook and X, including scheduled-post automations. Allowed seconds: 30, 60 (default), 120, 180. Related public replies and opening DMs use the same event delay; each incoming workflow response waits again.
 - `list_auto_dm_automations`: Instagram, Facebook, or X automations and connection health.
+- `get_instagram_dm_hourly_limit` / `set_instagram_dm_hourly_limit`: available on both `/mcp` and `/chatgpt/mcp`. First use `list_workspaces` and `list_social_accounts` to select the workspace and Instagram `connectionId`. Read with `{connectionId, workspaceId?}`; set with `{connectionId, hourlyLimit, workspaceId?}`. The limit is an integer from 2 to 250 (default 20), shared by every existing and future automation on that account, including public replies. Reads return `hourlyLimit`, `usedThisHour`, `queued`, and `nextAttemptAt`. Excess messages queue within their permitted delivery window; increasing the cap can release queued messages on the next worker run. This is a Bento product control, not a Meta-approved safe quota.
 - `save_auto_dm_automation`: create or update an automation using the platform's native validation.
 - `set_auto_dm_enabled`: pause or enable one owned automation.
 - `delete_auto_dm_automation`: permanently delete one owned automation.
@@ -311,6 +313,38 @@ can select that uploaded URL, retain the current image or clear it; they cannot
 attach an arbitrary image. Actions retain the browser's membership and channel
 permissions, request interaction confirmation, and finish after visible state
 updates. No member token or private storage key is required as a tool argument.
+
+## Draft from creator memory and performance
+
+Both the Claude `/mcp` catalog and ChatGPT `/chatgpt/mcp` catalog support
+`read_brain_documents`, `list_social_performance` and `draft_social_post`.
+Choose the workspace with `list_workspaces`; pass that `workspaceId` on all reads
+and writes. Creator includes these stored reads and draft saves without managed inference.
+
+Read the Brain overview, then full confirmed voice/examples by document ID.
+`read_brain_documents` accepts `source: "brain_items"` (default) or
+`source: "brain_sources"`, `id`, `query`, `limit` (at most 25), and `cursor`.
+`list_social_performance` accepts `collection: "social_posts"` (default),
+`"social_accounts"` or `"social_history"`, plus `range`, `provider`, `connectionId`,
+`contentType`, `dateFrom`, `dateTo`, `id`, `cursor` and `limit`.
+Follow returned pagination within a bounded sample; fetch a caption/document by ID
+when `contentTruncated` is true. Explain metric freshness and coverage; missing
+metrics are unknown, and a page of records is not a best-performing ranking.
+
+Write using your own model, then save each distinct post/script with
+`draft_social_post`: `body`, optional `title`, `contentKind: "post" | "script"`,
+`connectionIds`, owned `media` and optional platform settings. Assign a stable
+`clientRequestId` per piece and reuse it with identical content after a timeout.
+An edited payload needs a new key; editing an existing draft uses its saved post ID.
+Optional `evidence` contains `brainDocumentIds`, `brainSourceIds` and
+`analyticsPostIds`, all from the selected workspace. Bento stores source timestamps.
+
+Text-only Instagram scripts need no active account or media. This write does not
+schedule, publish, refresh providers or run a model. Return the saved ID and
+`reviewUrl`. On a retry, check returned `status`: a creator may have edited,
+scheduled or published the post since the original save. Publishing readiness and
+approval are handled separately. A connected assistant subscription does not pay
+for Bento backend inference or automatically enable recurring runs.
 
 ## Pay what you want Store offers
 

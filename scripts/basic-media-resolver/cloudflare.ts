@@ -2,6 +2,7 @@ import { Container } from "@cloudflare/containers";
 import { readBoundedBytes } from "../../src/lib/media-stream";
 
 import { nextAttempt, nextTransfer, TRANSFER_BLOCK_BYTES, type Attempts } from "./limits";
+import { MediaExecutionGate } from "./execution-gate";
 import serviceSource from "./service.py";
 const MAX_BYTES = 5 * 1024 ** 3;
 
@@ -48,7 +49,7 @@ export class BasicMedia extends Container<ServiceEnv> {
       "runpy.run_path(str(script),run_name='__main__')",
     ].join(";"),
   ];
-  private busy = false;
+  private execution = new MediaExecutionGate();
   private internalToken: string | null = null;
 
   private async reserve() {
@@ -79,21 +80,27 @@ export class BasicMedia extends Container<ServiceEnv> {
         transfer: (await this.ctx.storage.get<Attempts>("transfer")) ?? null,
       });
     if (request.method === "POST" && path === "/restart") {
-      if (this.busy) return json({ code: "error.api.basic_media.busy" }, 429);
-      await this.restart();
-      return json({ ok: true });
+      return (await this.restart(request.signal))
+        ? json({ ok: true })
+        : json({ code: "error.api.basic_media.busy" }, 429);
     }
     const resolve = request.method === "POST" && path === "/resolve";
     const stats = request.method === "POST" && path === "/stats";
     const stream = request.method === "GET" && /^\/stream\/[a-f0-9]{32}$/u.test(path);
     if (!resolve && !stream && !stats) return json({ code: "not_found" }, 404);
-    if (this.busy) return json({ code: "error.api.basic_media.busy" }, 429);
-    this.busy = true;
+    // Queue time counts toward the existing deadline. Only admitted work spends
+    // an attempt, and metadata/restarts cannot join the download queue.
+    const signal = AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(stats ? 43_000 : resolve ? 48_000 : 30 * 60_000),
+    ]);
+    const release = await this.execution.acquire(signal, !stats);
+    if (!release) return json({ code: "error.api.basic_media.busy" }, 429);
     let streaming = false;
     const heartbeat = setInterval(() => this.renewActivityTimeout(), 30_000);
     try {
       if (!(await this.reserve())) return json({ code: "error.api.basic_media.limit" }, 429);
-      if (stats) {
+      if (resolve || stats) {
         const revision = Array.from(
           new Uint8Array(
             await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serviceSource)),
@@ -137,10 +144,6 @@ export class BasicMedia extends Container<ServiceEnv> {
       headers.set("authorization", `Bearer ${this.internalToken}`);
       const body = resolve || stats ? await readBoundedBytes(request, 4096) : undefined;
       if (body) headers.set("content-length", String(body.byteLength));
-      const signal = AbortSignal.any([
-        request.signal,
-        AbortSignal.timeout(stats ? 43_000 : resolve ? 48_000 : 30 * 60_000),
-      ]);
       const forwarded = new Request(request.url, {
         method: request.method,
         headers,
@@ -182,7 +185,7 @@ export class BasicMedia extends Container<ServiceEnv> {
           .catch(() => undefined)
           .finally(() => {
             clearInterval(heartbeat);
-            this.busy = false;
+            release();
           }),
       );
       return new Response(bounded.readable, { status: response.status, headers: response.headers });
@@ -197,21 +200,23 @@ export class BasicMedia extends Container<ServiceEnv> {
     } finally {
       if (!streaming) {
         clearInterval(heartbeat);
-        this.busy = false;
+        release();
       }
     }
   }
 
   /** Explicit credential rotation invalidates jobs; ordinary stop events must not race a new job. */
-  async restart() {
-    this.busy = true;
+  async restart(signal = new AbortController().signal) {
+    const release = await this.execution.acquire(signal, false);
+    if (!release) return false;
     try {
       await this.destroy();
       await this.ctx.storage.delete("containerToken");
       this.internalToken = null;
       this.envVars = {};
+      return true;
     } finally {
-      this.busy = false;
+      release();
     }
   }
 

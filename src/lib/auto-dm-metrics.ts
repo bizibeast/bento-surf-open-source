@@ -1,4 +1,5 @@
 export type AutoDmMetrics = {
+  clicks?: number;
   matched: number;
   sent: number;
   failed: number;

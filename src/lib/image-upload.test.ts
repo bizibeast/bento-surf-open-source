@@ -57,7 +57,20 @@ describe("optimizeImageUpload", () => {
     expect(decoder).not.toHaveBeenCalled();
   });
 
-  it("encodes a still image as WebP and scales it to the kind maximum", async () => {
+  it.each(["image", "cover"] as const)(
+    "preserves JPEG bytes and filename for %s uploads even when WebP encoding is available",
+    async (kind) => {
+      mockEncoder(new Blob(["converted"], { type: "image/webp" }));
+      const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3])], "photo.jpeg", {
+        type: "image/jpeg",
+      });
+
+      await expect(optimizeImageUpload(file, kind)).resolves.toBe(file);
+      expect(createImageBitmap).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps avatar optimization and WebP resizing for other still formats", async () => {
     const canvas = mockEncoder(new Blob([new Uint8Array([1, 2, 3])], { type: "image/webp" }));
     vi.mocked(createImageBitmap).mockResolvedValue({
       width: 4_000,
@@ -74,7 +87,10 @@ describe("optimizeImageUpload", () => {
     expect(canvas.width).toBe(512);
     expect(canvas.height).toBe(256);
 
-    const block = await optimizeImageUpload(file, "image");
+    const block = await optimizeImageUpload(
+      new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "photo.png", { type: "image/png" }),
+      "image",
+    );
     expect(canvas.width).toBe(2_000);
     expect(canvas.height).toBe(1_000);
     expect(block).not.toBe(file);
@@ -82,8 +98,8 @@ describe("optimizeImageUpload", () => {
 
   it("returns the original file when WebP encoding is unavailable", async () => {
     mockEncoder(null);
-    const file = new File([new Uint8Array([0xff, 0xd8, 0xff])], "photo.jpg", {
-      type: "image/jpeg",
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "photo.png", {
+      type: "image/png",
     });
     await expect(optimizeImageUpload(file, "image")).resolves.toBe(file);
   });

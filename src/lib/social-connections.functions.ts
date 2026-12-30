@@ -1,3 +1,6 @@
+import { consumeSocialOAuthState, selectConnectedWorkspace } from "./social-oauth-state.server";
+import { withProviderBudgetWorkspace } from "./provider-budget.server";
+import { disconnectedSocialConnection } from "./social-connection-disconnect.server";
 import { requireOnboardingPreview } from "./onboarding/session.server";
 import { SOCIAL_CONNECTION_LIST_LIMIT } from "./large-table-columns";
 import { hasPlanEntitlement } from "./plan.server";
@@ -283,6 +286,7 @@ async function listConnections(userId: string) {
     )
     .eq("user_id", userId)
     .eq("provider", "instagram")
+    .order("status", { ascending: true })
     .order("created_at", { ascending: true })
     .limit(SOCIAL_CONNECTION_LIST_LIMIT);
   if (error) throw new Error("Unable to read Instagram connections.");
@@ -345,246 +349,252 @@ export const completeInstagramConnection = createServerFn({ method: "POST" })
       await enforceRequestRateLimit(
         "EXPENSIVE_API_RATE_LIMITER",
         "instagram-connect-complete",
-        context.userId,
+        context.authUserId,
       );
       completionStage = "configuration";
       const { appId, appSecret } = metaConfig();
       const nowIso = new Date().toISOString();
       completionStage = "oauth_state";
-      const { data: oauthState, error: stateError } = await supabaseAdmin
-        .from("social_oauth_states")
-        .delete()
-        .eq("id", data.state)
-        .eq("provider", "instagram")
-        .eq("user_id", context.userId)
-        .gt("expires_at", nowIso)
-        .select("id, user_id, expires_at, metadata")
-        .maybeSingle();
-      if (stateError || !oauthState) {
-        throw new Error("This Instagram connection link expired. Please start again.");
-      }
-      const oauthMetadata =
-        oauthState.metadata &&
-        typeof oauthState.metadata === "object" &&
-        !Array.isArray(oauthState.metadata)
-          ? oauthState.metadata
-          : {};
-      if (
-        instagramConnectionIntentSchema.catch("scheduler").parse(oauthMetadata.intent) ===
-        "scheduler"
-      ) {
-        if (!(await hasPlanEntitlement(context.userId, "socialConnections"))) {
-          await requireOnboardingPreview(context.userId);
+      const oauthState = await consumeSocialOAuthState(context.authUserId, data.state, "instagram");
+      const userId = oauthState.user_id;
+      return withProviderBudgetWorkspace(userId, async () => {
+        const oauthMetadata =
+          oauthState.metadata &&
+          typeof oauthState.metadata === "object" &&
+          !Array.isArray(oauthState.metadata)
+            ? oauthState.metadata
+            : {};
+        if (
+          instagramConnectionIntentSchema.catch("scheduler").parse(oauthMetadata.intent) ===
+          "scheduler"
+        ) {
+          if (!(await hasPlanEntitlement(userId, "socialConnections"))) {
+            await requireOnboardingPreview(userId);
+          }
         }
-      }
-      const requestedScopes = z
-        .array(z.string().min(1).max(100))
-        .max(10)
-        .parse(
-          Array.isArray(oauthMetadata.requested_scopes)
-            ? oauthMetadata.requested_scopes
-            : instagramConnectionScopes(),
-        );
+        const requestedScopes = z
+          .array(z.string().min(1).max(100))
+          .max(10)
+          .parse(
+            Array.isArray(oauthMetadata.requested_scopes)
+              ? oauthMetadata.requested_scopes
+              : instagramConnectionScopes(),
+          );
 
-      completionStage = "short_token_exchange";
-      const shortToken = await metaForm(
-        "https://api.instagram.com/oauth/access_token",
-        {
-          client_id: appId,
-          client_secret: appSecret,
-          grant_type: "authorization_code",
-          redirect_uri: instagramRedirectUri(),
-          code: data.code,
-        },
-        "short_token_exchange",
-        "Instagram did not return an access token. Please reconnect and try again.",
-      );
-      if (!shortToken.access_token) {
-        throw new Error("Instagram did not return an access token. Please try again.");
-      }
-      const grantedScopes = shortToken.permissions ?? [];
-      const missingScopes = missingInstagramConnectionScopes(grantedScopes, requestedScopes);
-      if (missingScopes.length > 0) {
-        throw new Error(instagramPermissionFailureMessage(requestedScopes));
-      }
-
-      completionStage = "long_token_exchange";
-      const longUrl = new URL("https://graph.instagram.com/access_token");
-      longUrl.searchParams.set("grant_type", "ig_exchange_token");
-      longUrl.searchParams.set("client_secret", appSecret);
-      longUrl.searchParams.set("access_token", shortToken.access_token);
-      const longToken = await metaJson(
-        longUrl,
-        "long_token_exchange",
-        "Instagram did not return a long-lived access token. Please reconnect and try again.",
-      );
-      if (!longToken.access_token) {
-        throw new Error("Instagram did not return a long-lived access token. Please try again.");
-      }
-
-      completionStage = "account_profile";
-      const account = await fetchInstagramAccountProfile(longToken.access_token);
-      const accountId = String(account.id || shortToken.user_id || "");
-      const handle = String(account.username || "").toLowerCase();
-      if (!accountId || !handle) throw new Error("Instagram did not return an account profile.");
-
-      completionStage = "permission_verification";
-
-      completionStage = "account_ownership";
-      const { data: existingOwner, error: ownerError } = await supabaseAdmin
-        .from("social_connections")
-        .select("user_id")
-        .eq("provider", "instagram")
-        .eq("provider_user_id", accountId)
-        .neq("user_id", context.userId)
-        .maybeSingle();
-      if (ownerError) throw new Error("Unable to verify this Instagram account.");
-      if (existingOwner) {
-        throw new Error(
-          "This Instagram account is already connected to another Bento workspace. Disconnect it there first.",
-        );
-      }
-
-      completionStage = "token_encryption";
-      const encryptedAccessToken = await encryptServerSecret(longToken.access_token, "social");
-      const providerAvatarUrl = await durableSocialAvatarUrl({
-        userId: context.userId,
-        provider: "instagram",
-        providerUserId: accountId,
-        value: account.profilePictureUrl,
-      });
-      completionStage = "connection_storage";
-      const { data: savedConnection, error } = await supabaseAdmin
-        .from("social_connections")
-        .upsert(
+        completionStage = "short_token_exchange";
+        const shortToken = await metaForm(
+          "https://api.instagram.com/oauth/access_token",
           {
-            user_id: context.userId,
-            provider: "instagram",
-            provider_user_id: accountId,
-            provider_handle: handle,
-            access_token: encryptedAccessToken,
-            comment_reconcile_permanent_failures: 0,
-            comment_reconcile_next_check_at: null,
-            comment_reconcile_paused_at: null,
-            comment_reconcile_last_provider_code: null,
-            last_comment_reconcile_error: null,
-            token_expires_at: longToken.expires_in
-              ? new Date(Date.now() + longToken.expires_in * 1_000).toISOString()
-              : null,
-            scopes: grantedScopes,
-            status: "active",
-            connection_health: missingScopes.length > 0 ? "action_required" : "verifying",
-            webhook_fields: [],
-            last_verified_at: null,
-            last_health_check_at: missingScopes.length > 0 ? nowIso : null,
-            reauth_required: missingScopes.length > 0,
-            provider_error_code: null,
-            provider_display_name: handle,
-            provider_avatar_url: providerAvatarUrl,
-            last_error:
-              missingScopes.length > 0
-                ? "Instagram did not grant every permission this feature needs."
-                : null,
-            metadata: {
-              connection_intent:
-                typeof oauthMetadata.intent === "string" ? oauthMetadata.intent : "auto_dm",
-              requested_scopes: requestedScopes,
-            },
-          } as never,
-          { onConflict: "user_id,provider,provider_user_id" },
-        )
-        .select("id")
-        .maybeSingle();
-      if (error) {
-        console.warn("Instagram connection storage failed", {
-          code: error.code,
-          message: error.message,
-        });
-        // The ownership read above makes the common case friendly, while the
-        // partial unique index remains the final authority if two Bento users
-        // race to connect the same Instagram account. Surface the same safe
-        // recovery path instead of leaking a generic persistence failure.
-        if (error.code === "23505") {
+            client_id: appId,
+            client_secret: appSecret,
+            grant_type: "authorization_code",
+            redirect_uri: instagramRedirectUri(),
+            code: data.code,
+          },
+          "short_token_exchange",
+          "Instagram did not return an access token. Please reconnect and try again.",
+        );
+        if (!shortToken.access_token) {
+          throw new Error("Instagram did not return an access token. Please try again.");
+        }
+        const grantedScopes = shortToken.permissions ?? [];
+        const missingScopes = missingInstagramConnectionScopes(grantedScopes, requestedScopes);
+        if (missingScopes.length > 0) {
+          throw new Error(instagramPermissionFailureMessage(requestedScopes));
+        }
+
+        completionStage = "long_token_exchange";
+        const longUrl = new URL("https://graph.instagram.com/access_token");
+        longUrl.searchParams.set("grant_type", "ig_exchange_token");
+        longUrl.searchParams.set("client_secret", appSecret);
+        longUrl.searchParams.set("access_token", shortToken.access_token);
+        const longToken = await metaJson(
+          longUrl,
+          "long_token_exchange",
+          "Instagram did not return a long-lived access token. Please reconnect and try again.",
+        );
+        if (!longToken.access_token) {
+          throw new Error("Instagram did not return a long-lived access token. Please try again.");
+        }
+
+        completionStage = "account_profile";
+        const account = await fetchInstagramAccountProfile(longToken.access_token);
+        const accountId = String(account.id || shortToken.user_id || "");
+        const handle = String(account.username || "").toLowerCase();
+        if (!accountId || !handle) throw new Error("Instagram did not return an account profile.");
+
+        completionStage = "permission_verification";
+
+        completionStage = "account_ownership";
+        const { data: existingOwner, error: ownerError } = await supabaseAdmin
+          .from("social_connections")
+          .select("user_id")
+          .eq("provider", "instagram")
+          .eq("provider_user_id", accountId)
+          .neq("user_id", userId)
+          .neq("status", "revoked")
+          .maybeSingle();
+        if (ownerError) throw new Error("Unable to verify this Instagram account.");
+        if (existingOwner) {
           throw new Error(
             "This Instagram account is already connected to another Bento workspace. Disconnect it there first.",
           );
         }
-        throw new Error("Unable to save the Instagram connection.");
-      }
-      if (missingScopes.length > 0) {
-        throw new Error(instagramPermissionFailureMessage(requestedScopes));
-      }
-      try {
-        completionStage = "webhook_subscription";
-        const verification = await subscribeInstagramAccountWebhooks(
-          accountId,
-          longToken.access_token,
-        );
-        const { error: healthError } = await supabaseAdmin
-          .from("social_connections" as never)
-          .update({
-            scopes: grantedScopes,
-            connection_health: "healthy",
-            webhook_fields: verification.fields,
-            last_verified_at: nowIso,
-            last_health_check_at: nowIso,
-            reauth_required: false,
-            provider_error_code: null,
-            last_error: null,
-            metadata: {
-              connection_intent:
-                typeof oauthMetadata.intent === "string" ? oauthMetadata.intent : "auto_dm",
-              requested_scopes: requestedScopes,
-              auto_dm_webhooks_subscribed_at: new Date().toISOString(),
-            },
-          } as never)
-          .eq("user_id", context.userId)
-          .eq("provider", "instagram")
-          .eq("provider_user_id", accountId);
-        if (healthError) {
-          throw new Error("Instagram connected, but Bento could not save the verified state.");
-        }
-      } catch (subscriptionError) {
-        console.warn("Instagram connected, but webhook verification failed", {
-          accountId,
-          error:
-            subscriptionError instanceof Error
-              ? subscriptionError.message
-              : "Webhook subscription failed",
+
+        completionStage = "token_encryption";
+        const encryptedAccessToken = await encryptServerSecret(longToken.access_token, "social");
+        const providerAvatarUrl = await durableSocialAvatarUrl({
+          userId: userId,
+          provider: "instagram",
+          providerUserId: accountId,
+          value: account.profilePictureUrl,
         });
-        await supabaseAdmin
-          .from("social_connections" as never)
-          .update({
-            scopes: instagramMetaErrorNeedsReauth(subscriptionError) ? [] : grantedScopes,
-            connection_health: "action_required",
-            webhook_fields: [],
-            last_verified_at: null,
-            last_health_check_at: new Date().toISOString(),
-            reauth_required: instagramMetaErrorNeedsReauth(subscriptionError),
-            provider_error_code:
-              subscriptionError instanceof MetaDeliveryError ? subscriptionError.code : null,
-            last_error: "Instagram permissions or webhooks could not be verified.",
-          } as never)
-          .eq("user_id", context.userId)
-          .eq("provider", "instagram")
-          .eq("provider_user_id", accountId);
-        throw new Error(
-          instagramMetaErrorNeedsReauth(subscriptionError)
-            ? "Instagram did not grant the permissions Bento needs. Reconnect and approve comments and messages."
-            : "Instagram connected, but Meta did not confirm the Auto-DM webhook setup. Try Repair connection.",
-        );
-      }
-      completionStage = "connection_list";
-      if (savedConnection?.id) {
-        await queueInitialSocialInsightsImport(context.userId, String(savedConnection.id)).catch(
-          (importError) =>
-            console.warn("Instagram connected, but its initial Insights import was deferred.", {
-              connectionId: savedConnection.id,
-              error: importError instanceof Error ? importError.message : "Initial import failed",
-            }),
-        );
-      }
-      return { ok: true as const, connections: await listConnections(context.userId) };
+        completionStage = "connection_storage";
+        const { data: savedConnection, error } = await supabaseAdmin
+          .from("social_connections")
+          .upsert(
+            {
+              user_id: userId,
+              provider: "instagram",
+              provider_user_id: accountId,
+              provider_handle: handle,
+              access_token: encryptedAccessToken,
+              comment_reconcile_permanent_failures: 0,
+              comment_reconcile_next_check_at: null,
+              comment_reconcile_paused_at: null,
+              comment_reconcile_last_provider_code: null,
+              last_comment_reconcile_error: null,
+              token_expires_at: longToken.expires_in
+                ? new Date(Date.now() + longToken.expires_in * 1_000).toISOString()
+                : null,
+              scopes: grantedScopes,
+              status: "active",
+              token_refresh_lease_id: null,
+              token_refresh_lease_until: null,
+              connection_health: missingScopes.length > 0 ? "action_required" : "verifying",
+              webhook_fields: [],
+              last_verified_at: null,
+              last_health_check_at: missingScopes.length > 0 ? nowIso : null,
+              reauth_required: missingScopes.length > 0,
+              provider_error_code: null,
+              provider_display_name: handle,
+              provider_avatar_url: providerAvatarUrl,
+              last_error:
+                missingScopes.length > 0
+                  ? "Instagram did not grant every permission this feature needs."
+                  : null,
+              metadata: {
+                connection_intent:
+                  typeof oauthMetadata.intent === "string" ? oauthMetadata.intent : "auto_dm",
+                requested_scopes: requestedScopes,
+              },
+            } as never,
+            { onConflict: "user_id,provider,provider_user_id" },
+          )
+          .select("id")
+          .maybeSingle();
+        if (error) {
+          console.warn("Instagram connection storage failed", {
+            code: error.code,
+            message: error.message,
+          });
+          // The ownership read above makes the common case friendly, while the
+          // partial unique index remains the final authority if two Bento users
+          // race to connect the same Instagram account. Surface the same safe
+          // recovery path instead of leaking a generic persistence failure.
+          if (error.code === "23505") {
+            throw new Error(
+              "This Instagram account is already connected to another Bento workspace. Disconnect it there first.",
+            );
+          }
+          throw new Error("Unable to save the Instagram connection.");
+        }
+        if (missingScopes.length > 0) {
+          throw new Error(instagramPermissionFailureMessage(requestedScopes));
+        }
+        try {
+          completionStage = "webhook_subscription";
+          const verification = await subscribeInstagramAccountWebhooks(
+            accountId,
+            longToken.access_token,
+          );
+          const { error: healthError } = await supabaseAdmin
+            .from("social_connections" as never)
+            .update({
+              scopes: grantedScopes,
+              connection_health: "healthy",
+              webhook_fields: verification.fields,
+              last_verified_at: nowIso,
+              last_health_check_at: nowIso,
+              reauth_required: false,
+              provider_error_code: null,
+              last_error: null,
+              metadata: {
+                connection_intent:
+                  typeof oauthMetadata.intent === "string" ? oauthMetadata.intent : "auto_dm",
+                requested_scopes: requestedScopes,
+                auto_dm_webhooks_subscribed_at: new Date().toISOString(),
+              },
+            } as never)
+            .eq("user_id", userId)
+            .eq("provider", "instagram")
+            .eq("provider_user_id", accountId)
+            .eq("status", "active")
+            .eq("access_token", encryptedAccessToken);
+          if (healthError) {
+            throw new Error("Instagram connected, but Bento could not save the verified state.");
+          }
+        } catch (subscriptionError) {
+          console.warn("Instagram connected, but webhook verification failed", {
+            accountId,
+            error:
+              subscriptionError instanceof Error
+                ? subscriptionError.message
+                : "Webhook subscription failed",
+          });
+          await supabaseAdmin
+            .from("social_connections" as never)
+            .update({
+              scopes: instagramMetaErrorNeedsReauth(subscriptionError) ? [] : grantedScopes,
+              connection_health: "action_required",
+              webhook_fields: [],
+              last_verified_at: null,
+              last_health_check_at: new Date().toISOString(),
+              reauth_required: instagramMetaErrorNeedsReauth(subscriptionError),
+              provider_error_code:
+                subscriptionError instanceof MetaDeliveryError ? subscriptionError.code : null,
+              last_error: "Instagram permissions or webhooks could not be verified.",
+            } as never)
+            .eq("user_id", userId)
+            .eq("provider", "instagram")
+            .eq("provider_user_id", accountId)
+            .eq("status", "active")
+            .eq("access_token", encryptedAccessToken);
+          throw new Error(
+            instagramMetaErrorNeedsReauth(subscriptionError)
+              ? "Instagram did not grant the permissions Bento needs. Reconnect and approve comments and messages."
+              : "Instagram connected, but Meta did not confirm the Auto-DM webhook setup. Try Repair connection.",
+          );
+        }
+        completionStage = "connection_list";
+        if (savedConnection?.id) {
+          await queueInitialSocialInsightsImport(userId, String(savedConnection.id)).catch(
+            (importError) =>
+              console.warn("Instagram connected, but its initial Insights import was deferred.", {
+                connectionId: savedConnection.id,
+                error: importError instanceof Error ? importError.message : "Initial import failed",
+              }),
+          );
+        }
+        const connections = await listConnections(userId);
+        await selectConnectedWorkspace(userId);
+        return {
+          ok: true as const,
+          connections,
+          workspaceId: userId,
+          authUserId: context.authUserId,
+        };
+      });
     })().catch((error: unknown) => {
       console.warn("Instagram OAuth completion failed", {
         stage: completionStage,
@@ -623,19 +633,21 @@ export const disconnectInstagram = createServerFn({ method: "POST" })
         );
       } catch (error) {
         // Local disconnect must still succeed for revoked/expired tokens. The
-        // provider will no longer be usable after the encrypted token is deleted.
+        // provider will no longer be usable after the saved credentials are cleared.
         console.warn("Instagram webhook unsubscribe failed during disconnect", {
           connectionId: data.id,
           code: error instanceof MetaDeliveryError ? error.code : undefined,
         });
       }
     }
+    if (!connection) return { ok: true };
     const { error } = await supabaseAdmin
       .from("social_connections")
-      .delete()
+      .update(disconnectedSocialConnection as never)
       .eq("id", data.id)
       .eq("user_id", context.userId)
-      .eq("provider", "instagram");
+      .eq("provider", "instagram")
+      .eq("access_token", connection.access_token);
     if (error) throw new Error("Unable to disconnect Instagram.");
     return { ok: true };
   });

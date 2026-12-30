@@ -1,6 +1,7 @@
+import { fetchTwitterApiIoProfile, twitterApiIoEnabled } from "./twitterapi-io.server";
 import {
-  reserveXRead,
-  xBackgroundReadsEnabled,
+  reserveXAnalyticsRead,
+  xAnalyticsReadsEnabled,
   ProviderBudgetError,
   withProviderBudgetWorkspace,
 } from "./provider-budget.server";
@@ -40,6 +41,8 @@ import {
 } from "./social-insights-metrics";
 import type { SocialProvider } from "./social-scheduler";
 import { contentMediaSources } from "./content-media";
+import { hasInstagramInsights, instagramGraphHost } from "./instagram-profile-insights";
+import { fetchInstagramProfileMetrics } from "./instagram-profile-insights.server";
 import { nextLocalRefreshAt } from "./timezones";
 import {
   durableSocialInsightThumbnailUrl,
@@ -84,6 +87,7 @@ export type SocialAnalyticsAccount = {
   nextRefreshAt?: string | null;
   initialImportActive?: boolean;
   archivePending?: boolean;
+  refreshPaused?: boolean;
   refreshing: boolean;
   refreshStartedAt: string | null;
 };
@@ -549,7 +553,7 @@ async function providerJson(
   token: string,
   extraHeaders: Record<string, string> = {},
 ) {
-  await reserveXRead(url);
+  await reserveXAnalyticsRead(url);
   const response = await fetch(url, {
     headers: {
       Accept: "application/json",
@@ -650,7 +654,7 @@ export async function fetchProviderAnalytics(
 
   if (provider === "instagram") {
     const profileUrl = new URL(
-      `https://graph.instagram.com/${process.env.META_GRAPH_API_VERSION?.trim() || "v25.0"}/${encodeURIComponent(connection.provider_user_id)}`,
+      `https://${instagramGraphHost(connection.scopes)}/${process.env.META_GRAPH_API_VERSION?.trim() || "v25.0"}/${encodeURIComponent(connection.provider_user_id)}`,
     );
     profileUrl.searchParams.set("fields", "followers_count,media_count");
     const [profile, insightResult] = await Promise.all([
@@ -660,6 +664,7 @@ export async function fetchProviderAnalytics(
           accountId: connection.provider_user_id,
           apiVersion: process.env.META_GRAPH_API_VERSION?.trim() || "v25.0",
           rangeDays: 30,
+          host: instagramGraphHost(connection.scopes),
         }),
         token,
       ).catch(optionalProviderAnalytics),
@@ -812,15 +817,14 @@ export async function fetchProviderAnalytics(
   }
 
   if (provider === "twitter") {
-    if (!xBackgroundReadsEnabled())
+    if (!xAnalyticsReadsEnabled())
       return unavailable(
         "Automatic paid X reads are paused by the workspace cost policy. Previously imported content remains available.",
       );
-    const data = await providerJson(
-      "https://api.x.com/2/users/me?user.fields=public_metrics",
-      token,
-    );
-    const metrics = data.data?.public_metrics || {};
+    const metrics = twitterApiIoEnabled()
+      ? await fetchTwitterApiIoProfile(connection.provider_user_id)
+      : (await providerJson("https://api.x.com/2/users/me?user.fields=public_metrics", token)).data
+          ?.public_metrics || {};
     return {
       followers: socialAnalyticsNumber(metrics.followers_count),
       following: socialAnalyticsNumber(metrics.following_count),
@@ -829,7 +833,9 @@ export async function fetchProviderAnalytics(
       reach: null,
       engagements: null,
       status: "partial",
-      note: "X profile totals from the official API.",
+      note: twitterApiIoEnabled()
+        ? "X public profile totals via TwitterAPI.io. Post metrics are cached; private reach and click analytics are unavailable."
+        : "X profile totals from the official API.",
     };
   }
 
@@ -905,6 +911,7 @@ export function socialAnalyticsAvatarUrl(
 
 export function snapshotRow(row: any, connectionAvatarUrl?: string | null): SocialAnalyticsAccount {
   const refreshing = socialInsightsLeaseIsActive(row);
+  const refreshPaused = row.provider === "twitter" && !xAnalyticsReadsEnabled();
   return {
     connectionId: row.connection_id,
     ...(row.period_metrics && { periodMetrics: row.period_metrics }),
@@ -919,14 +926,17 @@ export function snapshotRow(row: any, connectionAvatarUrl?: string | null): Soci
     reach: socialAnalyticsNumber(row.reach),
     engagements: socialAnalyticsNumber(row.engagements),
     status: row.status,
-    note: row.note || null,
+    note: refreshPaused
+      ? "X analytics refresh is paused. Previously imported data is still available."
+      : row.note || null,
     fetchedAt: row.fetched_at,
     lastUpdatedAt: row.fetched_at,
     nextRefreshAt: row.next_refresh_at || null,
-    initialImportActive: refreshing && !row.history_imported_at,
     ...(row.content_archive_cursor && { archivePending: true }),
-    refreshing,
-    refreshStartedAt: refreshing ? row.refresh_started_at : null,
+    initialImportActive: !refreshPaused && refreshing && !row.history_imported_at,
+    refreshPaused,
+    refreshing: !refreshPaused && refreshing,
+    refreshStartedAt: !refreshPaused && refreshing ? row.refresh_started_at : null,
   };
 }
 
@@ -1001,83 +1011,34 @@ function metaPeriodMetrics(
 async function fetchProviderPeriodMetrics(
   connection: any,
   token: string,
+  cachedBreakdowns?: unknown,
 ): Promise<SocialAccountPeriods> {
-  const scopes = new Set<string>(connection.scopes || []);
-  const instagram =
-    connection.provider === "instagram" && scopes.has("instagram_business_manage_insights");
-  const threads = connection.provider === "threads" && scopes.has("threads_manage_insights");
-  if (!instagram && !threads) return {};
-  const accountId = encodeURIComponent(connection.provider_user_id);
-  const version = process.env.META_GRAPH_API_VERSION?.trim() || "v25.0";
-  const endpoint = instagram
-    ? `https://graph.instagram.com/${version}/${accountId}/insights`
-    : `https://graph.threads.net/v1.0/${accountId}/threads_insights`;
-  const end = new Date();
-  end.setUTCHours(0, 0, 0, 0);
-  const instagramFields = {
-    views: "views",
-    reach: "reach",
-    accounts_engaged: "engagedAccounts",
-    total_interactions: "engagements",
-    likes: "likes",
-    comments: "comments",
-    shares: "shares",
-    saves: "saves",
-    profile_links_taps: "clicks",
-    reposts: "reposts",
-  } as const;
-  const threadsFields = {
+  if (connection.provider === "instagram" && hasInstagramInsights(connection.scopes))
+    return fetchInstagramProfileMetrics(connection, token, providerJson, cachedBreakdowns);
+  if (connection.provider !== "threads" || !connection.scopes?.includes("threads_manage_insights"))
+    return {};
+  const endpoint = `https://graph.threads.net/v1.0/${encodeURIComponent(connection.provider_user_id)}/threads_insights`;
+  const fields = {
     likes: "likes",
     replies: "comments",
     reposts: "reposts",
     quotes: "quotes",
     clicks: "clicks",
   } as const;
-  const fields = instagram ? instagramFields : threadsFields;
-  const fetchRange = async (days: number, offset = 0) => {
-    const until = Math.floor(end.getTime() / 1000) - offset * 86400;
-    const read = (metric: string, breakdown?: string) => {
-      const url = new URL(endpoint);
-      url.searchParams.set("metric", metric);
-      url.searchParams.set("since", String(until - days * 86400));
-      url.searchParams.set("until", String(until));
-      if (instagram) {
-        url.searchParams.set("period", "day");
-        url.searchParams.set("metric_type", "total_value");
-      }
-      if (breakdown) url.searchParams.set("breakdown", breakdown);
-      return providerJson(url, token).catch(optionalProviderAnalytics);
-    };
-    const [activity, follows, reposts] = await Promise.all([
-      read(
-        Object.keys(fields)
-          .filter((key) => !instagram || key !== "reposts")
-          .join(","),
-      ),
-      instagram ? read("follows_and_unfollows", "follow_type") : null,
-      instagram ? read("reposts") : null,
-    ]);
-    return {
-      ...metaPeriodMetrics(activity, fields),
-      ...metaPeriodMetrics(follows, fields),
-      ...metaPeriodMetrics(reposts, fields),
-    };
-  };
-  const [week, month, quarterOrPreviousMonth, yearOrOlderMonth] = await Promise.all([
-    fetchRange(7),
-    fetchRange(30),
-    instagram ? fetchRange(30, 30) : fetchRange(90),
-    instagram ? fetchRange(30, 60) : fetchRange(366),
-  ]);
-  if (!instagram) return { 7: week, 30: month, 90: quarterOrPreviousMonth, 366: yearOrOlderMonth };
-  const quarter: SocialDetailMetrics = {};
-  for (const key of Object.keys(month) as SocialDetailMetric[]) {
-    if (key === "reach" || key === "engagedAccounts") continue;
-    const values = [month[key], quarterOrPreviousMonth[key], yearOrOlderMonth[key]];
-    if (values.every((value) => value !== undefined))
-      quarter[key] = values.reduce<number>((total, value) => total + (value ?? 0), 0);
+  const end = new Date();
+  end.setUTCHours(0, 0, 0, 0);
+  const periods: SocialAccountPeriods = {};
+  for (const days of [7, 30, 90, 366] as const) {
+    const url = new URL(endpoint);
+    url.searchParams.set("metric", Object.keys(fields).join(","));
+    url.searchParams.set("since", String(end.getTime() / 1000 - days * 86400));
+    url.searchParams.set("until", String(end.getTime() / 1000));
+    periods[days] = metaPeriodMetrics(
+      await providerJson(url, token).catch(optionalProviderAnalytics),
+      fields,
+    );
   }
-  return { 7: week, 30: month, 90: quarter };
+  return periods;
 }
 
 async function fetchProviderDailyHistory(
@@ -1124,7 +1085,7 @@ async function fetchProviderDailyHistory(
     }
     return points.sort((left, right) => left.capturedAt.localeCompare(right.capturedAt));
   }
-  if (connection.provider === "instagram" && scopes.has("instagram_business_manage_insights")) {
+  if (connection.provider === "instagram" && hasInstagramInsights(connection.scopes)) {
     const points: DailyPerformancePoint[] = [];
     let cursor = end;
     for (let chunk = 0; chunk < 3; chunk += 1) {
@@ -1133,7 +1094,7 @@ async function fetchProviderDailyHistory(
       const payloads = await Promise.all(
         INSTAGRAM_DAILY_INSIGHT_METRICS.map(async (metric) => {
           const url = new URL(
-            `https://graph.instagram.com/${process.env.META_GRAPH_API_VERSION?.trim() || "v25.0"}/${encodeURIComponent(connection.provider_user_id)}/insights`,
+            `https://${instagramGraphHost(connection.scopes)}/${process.env.META_GRAPH_API_VERSION?.trim() || "v25.0"}/${encodeURIComponent(connection.provider_user_id)}/insights`,
           );
           url.searchParams.set("metric", metric);
           url.searchParams.set("period", "day");
@@ -1299,8 +1260,10 @@ async function releaseUnqueuedSocialInsightsJob(message: NormalizedSocialInsight
 async function dispatchSocialInsightsMessage(
   message: NormalizedSocialInsightsBackfillMessage,
   queue?: SocialInsightsQueue,
+  delaySeconds = 0,
 ) {
-  if (queue) await queue.send(message, { contentType: "json" });
+  if (queue)
+    await queue.send(message, { contentType: "json", ...(delaySeconds ? { delaySeconds } : {}) });
   else await processSocialInsightsBackfillMessage(message);
 }
 
@@ -1368,9 +1331,10 @@ async function makeSocialInsightsCheckpointStale(message: NormalizedSocialInsigh
 async function dispatchSocialInsightsSuccessor(
   message: NormalizedSocialInsightsBackfillMessage,
   queue?: SocialInsightsQueue,
+  delaySeconds = 0,
 ) {
   try {
-    await dispatchSocialInsightsMessage(message, queue);
+    await dispatchSocialInsightsMessage(message, queue, delaySeconds);
   } catch (error) {
     await makeSocialInsightsCheckpointStale(message);
     throw error;
@@ -1448,7 +1412,10 @@ async function processSocialInsightsAccountStage(
   queue?: SocialInsightsQueue,
 ) {
   const db = supabaseAdmin as any;
-  const token = await accessTokenForConnection(connection);
+  const token =
+    connection.provider === "twitter" && twitterApiIoEnabled()
+      ? ""
+      : await accessTokenForConnection(connection);
   const analytics = await fetchProviderAnalytics(connection, token).catch((error) => {
     if (!isSocialInsightsCapabilityError(error)) throw error;
     return unavailable(
@@ -1466,7 +1433,20 @@ async function processSocialInsightsAccountStage(
       error instanceof Error ? error.message : "Historical account analytics could not import.",
     );
   }
-  const periodMetrics = await fetchProviderPeriodMetrics(connection, token).catch((error) => {
+  const cached =
+    connection.provider === "instagram"
+      ? await db
+          .from("social_analytics_snapshots")
+          .select("period_metrics")
+          .eq("connection_id", connection.id)
+          .eq("user_id", message.userId)
+          .maybeSingle()
+      : null;
+  const periodMetrics = await fetchProviderPeriodMetrics(
+    connection,
+    token,
+    cached?.data?.period_metrics?.breakdowns,
+  ).catch((error) => {
     warnings.push(
       error instanceof Error ? error.message : "Account period totals could not import.",
     );
@@ -1534,7 +1514,11 @@ async function processSocialInsightsAccountStage(
   }
   const successor = { ...message, stage: "content" as const, cursor: null };
   if (!(await advanceSocialInsightsCheckpoint(message, processingAt, successor))) return;
-  await dispatchSocialInsightsSuccessor(successor, queue);
+  await dispatchSocialInsightsSuccessor(
+    successor,
+    queue,
+    connection.provider === "twitter" && twitterApiIoEnabled() ? 6 : 0,
+  );
 }
 
 async function processSocialInsightsContentStage(
@@ -1558,9 +1542,9 @@ async function processSocialInsightsContentStage(
     latestIndexedPostId = latest.data?.remote_post_id || null;
   }
   const archivedAt = Date.parse(connection.contentArchiveCompletedAt || "");
-  const trackArchive = ["instagram", "facebook", "threads", "tiktok", "youtube"].includes(
-    connection.provider,
-  );
+  const trackArchive =
+    (connection.provider === "twitter" && twitterApiIoEnabled()) ||
+    ["instagram", "facebook", "threads", "tiktok", "youtube"].includes(connection.provider);
   const archiveDue =
     trackArchive &&
     (!Number.isFinite(archivedAt) ||
@@ -1569,7 +1553,9 @@ async function processSocialInsightsContentStage(
     trackArchive
       ? { ...connection, initialImportComplete: !message.cursor }
       : { ...connection, latestIndexedPostId },
-    await accessTokenForConnection(connection),
+    connection.provider === "twitter" && twitterApiIoEnabled()
+      ? ""
+      : await accessTokenForConnection(connection),
     message.cursor,
     trackArchive,
   ).catch((error) => {
@@ -1591,7 +1577,11 @@ async function processSocialInsightsContentStage(
   if (nextCursor && nextCursor !== message.cursor) {
     const successor = { ...message, cursor: nextCursor };
     if (!(await advanceSocialInsightsCheckpoint(message, processingAt, successor))) return;
-    await dispatchSocialInsightsSuccessor(successor, queue);
+    await dispatchSocialInsightsSuccessor(
+      successor,
+      queue,
+      connection.provider === "twitter" && twitterApiIoEnabled() ? 6 : 0,
+    );
     return;
   }
   const completedAt = new Date();
@@ -1650,23 +1640,37 @@ async function queueSocialInsightsBackfill(userId: string, force: boolean) {
         .eq("user_id", userId),
     ]);
   if (connectionError || snapshotError) throw new Error("Social analytics import could not start.");
-  const targets = socialInsightsBackfillTargets(connections || [], snapshots || [], { force, now });
-  if (!targets.length) return false;
+  if (!connections?.length) return "no_accounts" as const;
+  const enabled = connections.filter(
+    (connection: any) => connection.provider !== "twitter" || xAnalyticsReadsEnabled(),
+  );
+  if (!enabled.length) return "paused" as const;
+  const active = (snapshots || []).some((snapshot: SocialInsightsSnapshotLease) =>
+    socialInsightsLeaseIsActive(snapshot, now),
+  );
+  const targets = socialInsightsBackfillTargets(enabled, snapshots || [], { force, now });
+  if (!targets.length) return active ? ("in_progress" as const) : ("cooldown" as const);
   const messages = await claimSocialInsightsJobs(targets, snapshots || [], now);
-  if (!messages.length) return false;
+  if (!messages.length) return "in_progress" as const;
   const queue = (
     globalThis.__env__ as
       (Env & { SOCIAL_INSIGHTS_QUEUE?: Queue<SocialInsightsBackfillMessage> }) | undefined
   )?.SOCIAL_INSIGHTS_QUEUE;
+  const errors: unknown[] = [];
   for (const message of messages) {
     try {
       await dispatchSocialInsightsMessage(message, queue);
     } catch (error) {
-      await releaseUnqueuedSocialInsightsJob(message);
-      throw error;
+      errors.push(error);
+      try {
+        await releaseUnqueuedSocialInsightsJob(message);
+      } catch (releaseError) {
+        errors.push(releaseError);
+      }
     }
   }
-  return true;
+  if (errors.length) throw errors[0];
+  return "started" as const;
 }
 
 type InitialSocialInsightsDependencies = {
@@ -1765,8 +1769,29 @@ export async function processSocialInsightsBackfillMessage(
   queue?: SocialInsightsQueue,
 ) {
   const message = normalizeSocialInsightsBackfillMessage(input);
-  if (!planHasEntitlement(await getPlan(message.userId), "socialAnalytics")) return;
   const db = supabaseAdmin as any;
+  if (!planHasEntitlement(await getPlan(message.userId), "socialAnalytics")) {
+    // An acknowledged job must not retain its lease forever. Otherwise expired
+    // trials repeatedly occupy the stale-recovery batch and starve paying users.
+    let deferred = db
+      .from("social_analytics_snapshots")
+      .update({
+        refresh_job_id: null,
+        refresh_stage: null,
+        refresh_cursor: null,
+        refresh_processing_at: null,
+        refresh_started_at: null,
+        next_refresh_at: new Date(Date.now() + SOCIAL_INSIGHTS_REFRESH_INTERVAL_MS).toISOString(),
+      })
+      .eq("connection_id", message.connectionId)
+      .eq("user_id", message.userId)
+      .eq("refresh_job_id", message.jobId)
+      .eq("refresh_stage", message.stage);
+    deferred = withSocialInsightsCursor(deferred, message.cursor);
+    const result = await deferred;
+    if (result.error) throw new Error("Social analytics refresh could not be deferred.");
+    return;
+  }
   const [{ data: connection, error }, { data: initialSnapshot, error: snapshotError }] =
     await Promise.all([
       db
@@ -1835,7 +1860,7 @@ export async function processSocialInsightsBackfillMessage(
   if (!socialInsightsCheckpointMatches(checkpoint, message)) return;
   const processingAt = await claimSocialInsightsCheckpoint(message);
   if (!processingAt) return;
-  if (connection.provider === "twitter" && !xBackgroundReadsEnabled()) {
+  if (connection.provider === "twitter" && !xAnalyticsReadsEnabled()) {
     const paused = await db
       .from("social_analytics_snapshots")
       .update({
@@ -1888,9 +1913,11 @@ export async function failSocialInsightsBackfillMessage(
       status: capabilityLimited ? "partial" : "error",
       note: capabilityLimited
         ? "Account insights are ready. This platform did not provide access to older post insights."
-        : error instanceof ProviderError && error.status === 401
-          ? "Social insights could not authenticate with this provider. Publishing access may still work."
-          : "Historical insights could not import. Reconnect the account or try refreshing again.",
+        : error instanceof ProviderBudgetError
+          ? "Analytics refresh reached its usage limit or its budget is unavailable. Previously imported data is still available."
+          : error instanceof ProviderError && error.status === 401
+            ? "Social insights could not authenticate with this provider. Publishing access may still work."
+            : "Historical insights could not import. Reconnect the account or try refreshing again.",
       refresh_job_id: null,
       refresh_stage: null,
       refresh_cursor: null,
@@ -1936,6 +1963,7 @@ export async function requeueStaleSocialInsightsBackfills(queue?: SocialInsights
     )
     .not("refresh_started_at", "is", null)
     .lte("refresh_started_at", new Date(now.getTime() - SOCIAL_INSIGHTS_LEASE_MS).toISOString())
+    .order("refresh_started_at", { ascending: true })
     .limit(25);
   if (error) throw new Error("Stale social analytics imports could not be loaded.");
   if (!snapshots?.length) return { queued: 0 };
@@ -2023,6 +2051,7 @@ export async function enqueueDueSocialInsightsRefreshes(
   if (!queue) return { queued: 0 };
   const claims = await dependencies.claim();
   let queued = 0;
+  const errors: unknown[] = [];
   for (const claim of claims) {
     const message: NormalizedSocialInsightsBackfillMessage = {
       kind: "social_insights_backfill",
@@ -2037,10 +2066,15 @@ export async function enqueueDueSocialInsightsRefreshes(
       await queue.send(message, { contentType: "json" });
       queued += 1;
     } catch (error) {
-      await dependencies.release(claim);
-      throw error;
+      errors.push(error);
+      try {
+        await dependencies.release(claim);
+      } catch (releaseError) {
+        errors.push(releaseError);
+      }
     }
   }
+  if (errors.length) throw errors[0];
   return { queued };
 }
 
@@ -2243,8 +2277,8 @@ export const refreshSocialAnalytics = createServerFn({ method: "POST" })
       "social-analytics-refresh",
       context.userId,
     );
-    await queueSocialInsightsBackfill(context.userId, true);
-    return loadSocialAnalytics(context.userId, true);
+    const refreshOutcome = await queueSocialInsightsBackfill(context.userId, true);
+    return { ...(await loadSocialAnalytics(context.userId, true)), refreshOutcome };
   });
 
 export const getSocialInsightMedia = createServerFn({ method: "GET" })

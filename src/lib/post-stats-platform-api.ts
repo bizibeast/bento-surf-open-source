@@ -232,6 +232,75 @@ export async function readOwnedInstagramPost(
   return result;
 }
 
+export async function resolveFacebookPageId(handle: string, token: string, options: Options = {}) {
+  if (/^\d{1,30}$/.test(handle)) return handle;
+  if (!/^[a-z0-9.]{1,80}$/i.test(handle)) return null;
+  const url = new URL(`https://graph.facebook.com/${metaVersion(options.metaVersion)}/${handle}`);
+  url.searchParams.set("fields", "id,username");
+  const page = await reader(token, options)(url);
+  return typeof page.username === "string" &&
+    page.username.toLowerCase() === handle.toLowerCase() &&
+    typeof page.id === "string" &&
+    /^\d{1,30}$/.test(page.id)
+    ? page.id
+    : null;
+}
+
+/** Resolve a published Page post by the two numeric IDs present in its permalink. */
+export async function readFacebookPagePost(
+  sourceUrl: string,
+  pageId: string,
+  postId: string,
+  token: string,
+  options: Options = {},
+) {
+  if (!/^\d{1,30}$/.test(pageId) || !/^\d{1,30}$/.test(postId)) return null;
+  const id = pageId + "_" + postId;
+  const url = new URL(`https://graph.facebook.com/${metaVersion(options.metaVersion)}/${id}`);
+  url.searchParams.set(
+    "fields",
+    "id,from,is_published,permalink_url,reactions.type(LIKE).limit(0).summary(true).as(post_likes),comments.limit(0).summary(true),shares",
+  );
+  const data = await reader(token, options)(url);
+  const permalink = normalizePublicPostUrl(data.permalink_url);
+  if (
+    data.id !== id ||
+    object(data.from).id !== pageId ||
+    data.is_published !== true ||
+    permalink?.platform !== "Facebook" ||
+    identity(sourceUrl) !== "facebook:" + postId
+  )
+    return null;
+  // Meta can return an opaque public permalink for the verified numeric Graph object.
+  if (
+    identity(permalink.url) !== identity(sourceUrl) &&
+    !/^\/[\w.]+\/posts\/pfbid[A-Za-z0-9]+$/.test(new URL(permalink.url).pathname)
+  )
+    return null;
+  const result: PlatformPostStats = { counts: {}, evidence: {} };
+  for (const [metric, value, definition] of [
+    [
+      "likes",
+      object(object(data.post_likes).summary).total_count,
+      "Like reactions reported for this published Page post.",
+    ],
+    [
+      "comments",
+      object(object(data.comments).summary).total_count,
+      "Comments reported for this published Page post.",
+    ],
+    ["shares", object(data.shares).count, "Shares reported for this published Page post."],
+  ] as const)
+    add(result, metric, value, {
+      kind: "platform_api",
+      label: "Facebook public Page",
+      precision: "reported",
+      visibility: "public",
+      definition,
+    });
+  return result;
+}
+
 export async function readInstagramBusinessDiscoveryPost(
   sourceUrl: string,
   handle: string,

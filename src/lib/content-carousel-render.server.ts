@@ -6,6 +6,24 @@ import { carouselSvg } from "./content-carousel-layout";
 let initialized: Promise<void> | undefined;
 let font: ReturnType<typeof parse> | undefined;
 
+export async function rasterizeCreativeSvg(svg: string, fontBuffers: Uint8Array[]) {
+  initialized ??= initWasm(wasm);
+  await initialized;
+  const renderer = new Resvg(svg, {
+    font: { fontBuffers, defaultFontFamily: "Inter", loadSystemFonts: false },
+  });
+  try {
+    const image = renderer.render();
+    try {
+      return image.asPng().slice();
+    } finally {
+      image.free();
+    }
+  } finally {
+    renderer.free();
+  }
+}
+
 export async function renderAgentCarouselSlide(
   input: Omit<Parameters<typeof carouselSvg>[0], "font">,
 ) {

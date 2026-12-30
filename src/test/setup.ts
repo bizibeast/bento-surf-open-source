@@ -9,5 +9,7 @@ vi.mock("@/lib/provider-budget.server", async (original) => ({
   reserveAiProviderUsage: vi.fn().mockResolvedValue(undefined),
   settleProviderUsage: vi.fn().mockResolvedValue(true),
   reserveXRead: vi.fn().mockResolvedValue(undefined),
+  reserveXAnalyticsRead: vi.fn().mockResolvedValue(undefined),
   xBackgroundReadsEnabled: vi.fn().mockReturnValue(true),
+  xAnalyticsReadsEnabled: vi.fn().mockReturnValue(true),
 }));

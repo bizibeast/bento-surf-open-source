@@ -17,7 +17,7 @@ describe("Instagram Auto-DM activity", () => {
     );
 
     expect(query).toContain(
-      "error_code.in.(recipient_preference_updated,recipient_opted_out,recipient_cooldown,account_budget,account_paused,recipient_missing)",
+      "error_code.in.(recipient_preference_updated,recipient_opted_out,recipient_cooldown,account_budget,account_paused,recipient_missing,delivery_window_expired)",
     );
     expect(query.indexOf(".or(")).toBeLessThan(query.indexOf(".limit(50)"));
   });

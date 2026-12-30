@@ -34,10 +34,7 @@ export const Route = createFileRoute("/signup")({
     utm_campaign?: string;
     utm_content?: string;
   } => ({
-    plan:
-      search.plan === "store" || search.plan === "creator" || search.plan === "creator_plus"
-        ? search.plan
-        : undefined,
+    plan: search.plan === "store" || search.plan === "creator" ? search.plan : undefined,
     period: search.period === "yearly" ? "yearly" : "monthly",
     utm_source: typeof search.utm_source === "string" ? search.utm_source : undefined,
     utm_medium: typeof search.utm_medium === "string" ? search.utm_medium : undefined,

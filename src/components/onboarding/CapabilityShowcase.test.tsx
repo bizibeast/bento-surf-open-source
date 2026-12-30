@@ -20,8 +20,8 @@ it("shows the five capabilities with honest plan labels and trial copy", () => {
   expect(screen.getByText(/chapters you just reviewed/)).toBeVisible();
   // Creator uses its own AI; managed AI and routines remain a Creator+ capability.
   expect(screen.queryByText("Included with Creator+ only")).not.toBeInTheDocument();
-  expect(screen.getByText("Included with Store, Creator and Creator+")).toBeVisible();
-  expect(screen.getAllByText("Included with Creator and Creator+")).toHaveLength(4);
+  expect(screen.getByText("Included with Store and Creator")).toBeVisible();
+  expect(screen.getAllByText("Included with Creator only")).toHaveLength(4);
   expect(screen.getByText(/Your trial includes only the plan you pick/)).toHaveTextContent(
     "Card, UPI or wallet required.",
   );

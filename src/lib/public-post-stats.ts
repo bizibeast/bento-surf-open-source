@@ -74,6 +74,7 @@ export const platformPostMetrics: Record<PublicPostPlatform, readonly PublicPost
 /** Only supported post URLs. No arbitrary-site fetches, credentials or query forwarding. */
 export function normalizePublicPostUrl(
   value: unknown,
+  { keepMetaOwner = false }: { keepMetaOwner?: boolean } = {},
 ): { platform: PublicPostPlatform; url: string; short: boolean } | null {
   const url = parsePublicHttpUrl(typeof value === "string" ? value.trim() : value, {
     requireHttps: true,
@@ -100,7 +101,7 @@ export function normalizePublicPostUrl(
   }
   if (host === "instagram.com") {
     const post = path.match(/^\/(?:[A-Za-z0-9._]{1,30}\/)?(p|reels?)\/([\w-]+)$/);
-    if (post) return make("Instagram", `/${post[1]}/${post[2]}`);
+    if (post) return make("Instagram", keepMetaOwner ? path : `/${post[1]}/${post[2]}`);
   }
   if (host === "tiktok.com" && /^\/@[\w.]+\/(?:video|photo)\/\d+$/.test(path))
     return make("TikTok", path);
@@ -118,8 +119,14 @@ export function normalizePublicPostUrl(
   if (host === "facebook.com") {
     if (/^\/(?:[\w.]+\/(?:posts|videos)|reel)\/[\w-]+$/.test(path)) return make("Facebook", path);
     const id = url.searchParams.get(path === "/watch" ? "v" : "story_fbid");
-    if (["/watch", "/permalink.php", "/story.php"].includes(path) && id && /^\d+$/.test(id))
-      return make("Facebook", path, `?${path === "/watch" ? "v" : "story_fbid"}=${id}`);
+    if (["/watch", "/permalink.php", "/story.php"].includes(path) && id && /^\d+$/.test(id)) {
+      const page = keepMetaOwner && path !== "/watch" ? url.searchParams.get("id") : null;
+      return make(
+        "Facebook",
+        path,
+        `?${path === "/watch" ? "v" : "story_fbid"}=${id}${page && /^\d+$/.test(page) ? "&id=" + page : ""}`,
+      );
+    }
   }
   if (host === "reddit.com" && /^\/(?:r\/[\w]+\/)?comments\/[a-z0-9]+(?:\/[^/]+)?$/i.test(path))
     return make("Reddit", path);

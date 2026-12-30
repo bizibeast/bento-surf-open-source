@@ -24,7 +24,13 @@ export function FacebookAutoDmConnect({
   const queryClient = useQueryClient();
   const needsReconnect = connections.some((connection) => !connection.canAutomate);
   const connect = useMutation({
-    mutationFn: () => beginSocialConnection({ data: { provider: "facebook" } }),
+    mutationFn: () =>
+      beginSocialConnection({
+        data: {
+          provider: "facebook",
+          reconnectFacebookId: needsReconnect ? connections[0]?.id : undefined,
+        },
+      }),
     onSuccess: ({ url }) => {
       window.sessionStorage.setItem(
         "facebookConnectionReturnTo",
@@ -100,7 +106,7 @@ export function FacebookAutoDmConnect({
               onClick={() => {
                 if (
                   window.confirm(
-                    `Disconnect ${connection.displayName}? Its automations and scheduled Facebook posts will stop using this Page.`,
+                    `Disconnect ${connection.displayName}? Its saved automations will remain visible. Auto DMs and scheduled Facebook posts will stop using this Page.`,
                   )
                 ) {
                   disconnect.mutate(connection.id);

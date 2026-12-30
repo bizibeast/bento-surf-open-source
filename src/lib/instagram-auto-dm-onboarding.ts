@@ -47,8 +47,8 @@ const instagramAutoDmStarterTemplateList: InstagramAutoDmStarterTemplate[] = [
   {
     id: "comment-link",
     eyebrow: "Most popular",
-    name: "Send a link from comments",
-    description: "When someone comments “link”, let them tap Send it once, then DM them.",
+    name: "Offer a guide from comments",
+    description: "When someone comments “link”, ask them to reply YES before sending the guide.",
     outcome: "Turns public interest into a private conversation.",
     emoji: "🔗",
     draft: {
@@ -67,7 +67,7 @@ const instagramAutoDmStarterTemplateList: InstagramAutoDmStarterTemplate[] = [
       emailCaptureEnabled: false,
       emailPromptMessage: autoDmDefaults.emailPromptMessage,
       emailMarketingConsentEnabled: false,
-      followGateEnabled: true,
+      followGateEnabled: false,
       followPromptMessage: autoDmDefaults.followPromptMessage,
       followMaxRechecks: 3,
       followFailAction: "send_anyway",

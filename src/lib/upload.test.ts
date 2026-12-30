@@ -3,19 +3,52 @@ vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
       getSession: async () => ({
-        data: { session: { access_token: "test-upload-token" } },
+        data: { session: { access_token: "test-upload-token", user: { id: "login" } } },
         error: null,
       }),
     },
   },
 }));
 import { uploadFileResult } from "./upload";
+import { clearBrowserWorkspace, rememberBrowserWorkspace } from "./browser-workspace-selection";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearBrowserWorkspace();
+});
 const video = () => new File([new Uint8Array(9 * 1024 ** 2)], "camera.mp4", { type: "video/mp4" });
 const key = "users/user/video/camera-mpu-9437184.mp4";
 
 describe("multipart media upload recovery", () => {
+  it("keeps every multipart request in the workspace where the upload started", async () => {
+    rememberBrowserWorkspace("login", "original-workspace");
+    const headers: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      headers.push(new Headers(init.headers).get("x-bento-workspace-id")!);
+      const parsed = new URL(url, "https://bento.surf");
+      if (parsed.searchParams.get("action") === "mpu-create") {
+        rememberBrowserWorkspace("login", "another-workspace");
+        return Response.json({
+          key,
+          uploadId: "upload",
+          publicUrl: "https://bento.surf/cdn/video.mp4",
+        });
+      }
+      if (parsed.searchParams.get("action") === "mpu-uploadpart")
+        return Response.json({
+          partNumber: Number(parsed.searchParams.get("partNumber")),
+          etag: "part",
+        });
+      return Response.json({
+        key,
+        publicUrl: "https://bento.surf/cdn/video.mp4",
+        size: 9 * 1024 ** 2,
+      });
+    });
+    await uploadFileResult(video(), "video", { optimize: false });
+    expect(headers).toEqual(Array(4).fill("original-workspace"));
+  });
+
   it("accepts private Agent uploads without requiring a public URL", async () => {
     const privateKey = "private/users/user/agent/brief.txt";
     vi.stubGlobal("fetch", async () =>

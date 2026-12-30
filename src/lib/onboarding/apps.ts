@@ -471,8 +471,14 @@ export const APP_GUIDES: AppGuide[] = [
 ];
 export function appGuideForLocation(
   pathname: string,
-  search: { tab?: unknown; routines?: unknown },
+  search: { tab?: unknown; routines?: unknown; project?: unknown },
 ) {
+  // Studio and Planner explain their own starting points; Discover setup does not apply.
+  if (
+    pathname === "/content" &&
+    ((search.tab === "studio" && !search.project) || search.tab === "planner")
+  )
+    return undefined;
   if (pathname === "/content")
     return APP_GUIDES.find(
       (app) =>

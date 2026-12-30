@@ -28,12 +28,12 @@ it("accepts 29:59 and rejects 30:01 and future timestamps", () => {
   rememberCheckoutForRecovery(input, now + 1);
   expect(readRecoverableCheckout({ now, hasAccess: false })).toBeNull();
 });
-it("does not recover a Creator Plus checkout into a different monthly offer", () => {
+it("does not recover historical or retired managed checkouts", () => {
   const prior = { ...input, plan: "creator_plus", period: "monthly", startedAt: now } as const;
   localStorage.setItem(CHECKOUT_RECOVERY_KEY, JSON.stringify(prior));
   expect(readRecoverableCheckout({ now, hasAccess: false })).toBeNull();
   rememberCheckoutForRecovery(prior, now);
-  expect(readRecoverableCheckout({ now, hasAccess: false })).toMatchObject(prior);
+  expect(readRecoverableCheckout({ now, hasAccess: false })).toBeNull();
 });
 it("dismisses and clears records with access", () => {
   rememberCheckoutForRecovery(input, now);

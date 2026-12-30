@@ -148,6 +148,8 @@ it("requests a full platform quota inside an explicit recency window", async () 
     { fetcher, reserve: async () => true, env: { BRIGHT_DATA_API_KEY: "test" } },
   );
   const target = new URL(JSON.parse(fetcher.mock.calls[0][1].body).url);
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).not.toHaveProperty("data_format");
+  expect(target.searchParams.get("brd_json")).toBe("1");
   expect(target.searchParams.get("tbs")).toBe("qdr:w");
   expect(target.searchParams.get("num")).toBe("20");
   expect(target.searchParams.get("lr")).toBe("lang_en");
@@ -401,4 +403,26 @@ it("honors terminal pagination and only infers continuation from a full unannota
       10,
     ),
   ).toBe(20);
+});
+
+it("keeps mobile, creator-prefixed, and photo permalinks scoped to real posts", () => {
+  const urls = [
+    "https://www.instagram.com/chef/reels/Abcd123/",
+    "https://m.tiktok.com/@chef/photo/7550000000000000000",
+    "https://m.facebook.com/chef/videos/123456",
+    "https://www.threads.com/t/Abcd123",
+    "https://instagram.com/chef/",
+  ];
+  const items = socialSearchItems(
+    { organic: urls.map((link) => ({ link, title: "Growing basil" })) },
+    "2026-10-10T00:00:00Z",
+  );
+  expect(items.map((item) => item.platform)).toEqual([
+    "Instagram",
+    "TikTok",
+    "Facebook",
+    "Threads",
+  ]);
+  expect(items[0].canonicalUrl).toBe("https://www.instagram.com/reel/Abcd123");
+  expect(items[1].publishedAt).toBeTruthy();
 });

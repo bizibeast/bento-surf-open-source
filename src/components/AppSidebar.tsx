@@ -16,6 +16,7 @@ import {
   MessageCircleMore,
   MessagesSquare,
   PanelsTopLeft,
+  Palette,
   Store,
   TrendingUp,
   UsersRound,
@@ -47,7 +48,7 @@ type AppNavItem = {
     | "/earn";
   icon: LucideIcon;
   description: string;
-  contentTab?: "agent" | "brain" | "discover" | "studio";
+  contentTab?: "agent" | "brain" | "discover" | "studio" | "planner";
   routines?: boolean;
 };
 
@@ -64,6 +65,20 @@ export const APP_NAV_GROUPS: ReadonlyArray<AppNavGroup> = [
     label: "Create",
     icon: PanelsTopLeft,
     items: [
+      {
+        label: "Studio",
+        to: "/content",
+        icon: Palette,
+        description: "Carousels, thumbnails and video",
+        contentTab: "studio",
+      },
+      {
+        label: "Content Planner",
+        to: "/content",
+        icon: CalendarDays,
+        description: "Ideas, drafts and your publishing calendar",
+        contentTab: "planner",
+      },
       {
         label: "Benny",
         to: "/content",
@@ -283,7 +298,7 @@ function SidebarPanel({
       group.items.some((item) => isNavItemActive(pathname, search, item)),
     )?.label ?? null;
   const [openGroups, setOpenGroups] = useState<ReadonlySet<AppNavGroup["label"]>>(
-    () => new Set(activeGroup ? [activeGroup] : []),
+    () => new Set(["Create", ...(activeGroup ? [activeGroup] : [])]),
   );
 
   useEffect(() => {
@@ -399,7 +414,7 @@ function isNavItemActive(pathname: string, search: SidebarSearch | undefined, it
     const tab = typeof search?.tab === "string" ? search.tab : "discover";
     return (
       pathname === "/content" &&
-      (item.contentTab === "agent" ? tab !== "discover" : tab === item.contentTab)
+      (item.contentTab === "agent" ? tab === "agent" || tab === "brain" : tab === item.contentTab)
     );
   }
   return item.to === "/auto-dms" || item.to === "/email-marketing"

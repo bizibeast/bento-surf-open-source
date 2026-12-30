@@ -48,7 +48,7 @@ export function normalizeDiscoverCreator(value: string) {
     platform = "TikTok";
   } else {
     throw new Error(
-      "Use a Facebook, Reddit, Instagram, X, Threads, LinkedIn, YouTube or TikTok profile URL.",
+      "Use a Facebook, Instagram, X, Threads, LinkedIn, YouTube or TikTok profile URL.",
     );
   }
   const canonicalHost =

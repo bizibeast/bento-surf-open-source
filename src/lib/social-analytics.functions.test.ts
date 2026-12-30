@@ -54,6 +54,7 @@ vi.mock("./plan.server", () => ({ getPlan: mocks.getPlan }));
 
 import {
   failSocialInsightsBackfillMessage,
+  processSocialInsightsBackfillMessage,
   setPublicSocialInsights,
 } from "./social-analytics.functions";
 import { ProviderError } from "./social-publisher.server";
@@ -85,6 +86,26 @@ it("preserves the Insights plan gate", async () => {
   mocks.getPlan.mockResolvedValue("free");
   await expect(setPublicSocialInsights({ data: { enabled: true } })).rejects.toThrow("Upgrade");
   expect(mocks.sync).not.toHaveBeenCalled();
+});
+
+it("releases a refresh lease when the workspace no longer has analytics access", async () => {
+  mocks.getPlan.mockResolvedValue("free");
+  await processSocialInsightsBackfillMessage({
+    kind: "social_insights_backfill",
+    userId: "owner",
+    connectionId: "connection",
+    jobId: "job",
+    stage: "content",
+  });
+  expect(mocks.from).toHaveBeenCalledTimes(1);
+  expect(mocks.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      refresh_job_id: null,
+      refresh_started_at: null,
+      next_refresh_at: expect.any(String),
+    }),
+  );
+  expect(mocks.update.mock.calls[0][0]).not.toHaveProperty("fetched_at");
 });
 
 it.each(["account", "content"] as const)(

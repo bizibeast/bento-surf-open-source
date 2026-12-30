@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock("./plan.server", () => ({ getPlan: mocks.getPlan, requirePlanEntitlement: mocks.access }));
-vi.mock("./content-access.server", () => ({ requireContentWorkspace: mocks.access }));
+vi.mock("./content-access.server", () => ({
+  requireContentWorkspace: mocks.access,
+  requireCreatorMemory: (id: string) => mocks.access(id, "discover"),
+}));
 vi.mock("./request-security.server", async (original) => ({
   ...(await original<typeof import("./request-security.server")>()),
   enforceRequestRateLimit: mocks.rate,
@@ -319,15 +322,28 @@ describe("stored MCP workspace data", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-16T12:00:00Z"));
     rows.social_analytics_snapshots = [
-      { user_id: owner, connection_id: id(1), fetched_at: "2026-10-16T00:00:00Z", followers: 123 },
+      {
+        user_id: owner,
+        connection_id: id(1),
+        fetched_at: "2026-10-16T00:00:00Z",
+        followers: 123,
+        period_metrics: { 7: { storyReplies: 4, profileLinkTaps: 2 } },
+      },
     ];
     rows.social_content_insights = [
-      { user_id: owner, id: id(1), published_at: "2026-10-16T10:00:00Z" },
+      {
+        user_id: owner,
+        id: id(1),
+        published_at: "2026-10-16T10:00:00Z",
+        detail_metrics: { skipRate: 0, averageWatchSeconds: 4.465, watchSeconds: 1844.07 },
+      },
       { user_id: owner, id: id(2), published_at: "2025-01-01T00:00:00Z" },
     ];
     const result = await getAnalyticsWorkspace(context, { range: "7d" });
     expect(result.socialSnapshots).toHaveLength(1);
     expect(result.socialContent).toHaveLength(1);
+    expect(result.socialSnapshots[0]).toHaveProperty("period_metrics.7.storyReplies", 4);
+    expect(result.socialContent[0]).toHaveProperty("detail_metrics.averageWatchSeconds", 4.465);
     expect(calls.find((call) => call.table === "social_analytics_snapshots")?.order).toBe(
       "fetched_at",
     );
@@ -409,4 +425,12 @@ describe("imported social analytics filters", () => {
     }
     expect(mocks.from).not.toHaveBeenCalled();
   });
+});
+
+it("does not return the default brand's site rollup for a selected secondary workspace", async () => {
+  const result = await getAnalyticsWorkspace(context, { range: "7d", includeSite: false });
+  expect(result.site).toBeNull();
+  expect(result.siteNote).toContain("selected workspace");
+  expect(rpc).not.toHaveBeenCalledWith("get_creator_analytics", expect.anything());
+  expect(fetch).not.toHaveBeenCalled();
 });

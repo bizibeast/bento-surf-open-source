@@ -13,11 +13,14 @@ describe("carousel export background fidelity", () => {
     const node = document.createElement("div");
     node.style.backgroundColor = color;
     document.body.appendChild(node);
-    const blob = new Blob(["jpeg"], { type: "image/jpeg" });
     vi.mocked(toJpeg).mockResolvedValue("data:image/jpeg;base64,AA==");
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ blob: async () => blob }));
+    const fetch = vi.fn().mockRejectedValue(new Error("Blocked by connect-src"));
+    vi.stubGlobal("fetch", fetch);
     try {
-      expect(await renderCarouselImage(node)).toBe(blob);
+      const blob = await renderCarouselImage(node);
+      expect(blob.type).toBe("image/jpeg");
+      expect(blob.size).toBe(1);
+      expect(fetch).not.toHaveBeenCalled();
       expect(toJpeg).toHaveBeenLastCalledWith(
         node,
         expect.objectContaining({ backgroundColor: expected }),

@@ -1,3 +1,4 @@
+import { rememberBrowserWorkspace } from "@/lib/browser-workspace-selection";
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { CheckCircle2, LoaderCircle, XCircle } from "lucide-react";
@@ -53,6 +54,7 @@ function InstagramCallback() {
           setMessage(result.failureMessage);
           return;
         }
+        rememberBrowserWorkspace(result.authUserId, result.workspaceId);
         if (window.sessionStorage.getItem("bentoOnboardingSocialReturn")) {
           window.sessionStorage.removeItem("bentoOnboardingSocialReturn");
           void navigate({ to: "/onboarding", replace: true });

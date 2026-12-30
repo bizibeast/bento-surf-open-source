@@ -3,6 +3,7 @@ import { SOCIAL_PROVIDERS, type SocialProvider } from "./social-scheduler";
 import { isValidTimeZone } from "./timezones";
 import { parsePublicHttpUrl } from "./safe-url";
 import { isTrustedBrainItem, type BrainEvidenceReceipt } from "./content-brain-evidence";
+import type { PlannerDetails } from "./content-planner";
 export { isTrustedBrainItem } from "./content-brain-evidence";
 
 export const STRATEGY_PLATFORMS = [
@@ -91,6 +92,7 @@ export type ContentProfile = z.infer<typeof contentProfileSchema>;
 export type BrainItemInput = z.infer<typeof brainItemInputSchema>;
 
 export type BrainItem = BrainItemInput & {
+  planner?: PlannerDetails;
   id: string;
   sourceUrl: string | null;
   sourceRef: string | null;
@@ -402,6 +404,7 @@ export function brainItemFromRow(row: {
   updated_at: string;
   tags?: string[];
   evidence_verification?: BrainEvidenceReceipt | null;
+  planner?: PlannerDetails;
 }): BrainItem {
   return {
     id: row.id,
@@ -420,6 +423,7 @@ export function brainItemFromRow(row: {
     updatedAt: row.updated_at,
     tags: row.tags || [],
     evidenceVerification: row.evidence_verification || null,
+    ...(row.planner ? { planner: row.planner } : {}),
   };
 }
 

@@ -138,7 +138,7 @@ describe("X webhook verification", () => {
   it("confirms an existing subscription without any paid identity or history probes", async () => {
     const fetch = responses({ data: validWebhook }, { data: { data: { subscribed: true } } });
     await expect(verifyTwitterAutoDmConnection(connection())).resolves.toMatchObject({
-      fields: ["direct_messages", "mentions"],
+      fields: ["direct_messages", "mentions", "replies", "likes", "retweets"],
     });
     expect(fetch.mock.calls.map((c) => c[0])).toEqual([
       "https://api.x.com/2/webhooks",
@@ -238,7 +238,7 @@ describe("X webhook verification", () => {
       { data: { data: { subscribed: true } } },
     );
     await expect(verifyTwitterAutoDmConnection(connection())).resolves.toMatchObject({
-      fields: ["direct_messages", "mentions"],
+      fields: ["direct_messages", "mentions", "replies", "likes", "retweets"],
     });
     expect(fetch.mock.calls[2]).toEqual([
       expect.stringContaining("/subscriptions/all"),
@@ -288,5 +288,46 @@ describe("X webhook verification", () => {
       code: "webhook_check_busy",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("X Activity selective triggers and delivery receipts", () => {
+  it("recognizes replies separately and rejects outbound-only like subscriptions", async () => {
+    responses(
+      { data: validWebhook },
+      { data: { data: { subscribed: false } } },
+      {
+        data: {
+          data: [
+            { webhook_id: "987", filter: { user_id: "123" }, event_type: "dm.received" },
+            { webhook_id: "987", filter: { user_id: "123" }, event_type: "post.mention.create" },
+            { webhook_id: "987", filter: { user_id: "123" }, event_type: "post.reply.create" },
+            {
+              webhook_id: "987",
+              filter: { user_id: "123", direction: "outbound" },
+              event_type: "like.create",
+            },
+          ],
+        },
+      },
+    );
+    await expect(verifyTwitterAutoDmConnection(connection())).resolves.toMatchObject({
+      fields: ["direct_messages", "mentions", "replies"],
+    });
+  });
+  it("does not report delivery without an X message receipt", async () => {
+    responses({ data: {} });
+    await expect(sendTwitterDm(connection(), "recipient", "Hello")).rejects.toMatchObject({
+      code: "delivery_outcome_unknown",
+      retryable: false,
+    });
+  });
+  it("does not automatically retry ambiguous network failures after sending", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network lost")));
+    await expect(sendTwitterDm(connection(), "recipient", "Hello")).rejects.toMatchObject({
+      code: "delivery_outcome_unknown",
+      retryable: false,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

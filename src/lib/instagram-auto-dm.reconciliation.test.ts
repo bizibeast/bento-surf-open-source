@@ -47,10 +47,11 @@ vi.mock("@/integrations/supabase/client.server", () => ({
       ),
       update: vi.fn((values: Record<string, unknown>) => {
         const chain: Record<string, unknown> = {};
-        chain.eq = vi.fn(async () => {
+        chain.eq = vi.fn(() => chain);
+        chain.then = (resolve: (value: { error: typeof mocks.updateError }) => unknown) => {
           mocks.updates.push({ table, values });
-          return { error: mocks.updateError };
-        });
+          return Promise.resolve({ error: mocks.updateError }).then(resolve);
+        };
         return chain;
       }),
     })),
@@ -326,9 +327,7 @@ describe("Instagram missed-comment reconciliation", () => {
       }),
     });
     // A non-auth rejection must not disable the account's Auto-DMs.
-    expect(
-      mocks.updates.some((update: any) => update.values?.reauth_required === true),
-    ).toBe(false);
+    expect(mocks.updates.some((update) => update.values.reauth_required === true)).toBe(false);
     expect(mocks.captureServerEvent).toHaveBeenCalledWith(
       "user-1",
       "instagram_comment_reconcile_paused",

@@ -1391,7 +1391,7 @@ async function runContentAgentTurnScoped(
   const prompt = buildContentAgentInput({
     userText:
       context.threadKind === "agent"
-        ? `${text}\nThis is the named head-of-content conversation. Use real app tools to prepare requested posts, editable carousels and Reel projects where supported. Study requested references using the reference-analysis tools and verified evidence. Managed Reel production requires Creator+ allowance and separate cost/preview approval; Creator uses their own external execution environment for video editing. Never infer video content from a URL alone. Existing uploaded videos can be scheduled through app tools after review.`
+        ? `${text}\nThis is the named head-of-content conversation. Use real app tools to prepare requested posts, editable carousels and Reel projects where supported. Study requested references using the reference-analysis tools and verified evidence. Managed Reel production requires Creator+ allowance and separate cost/preview approval; Creator uses their own external execution environment for video editing. Never infer video content from a URL alone. For source-video edits, thumbnails and simple carousels, read get_creative_workflow and use the shared creative projects. A saved timeline is not an export; only claim finished files after actual rendering and attach_creative_outputs. Existing uploaded videos can be scheduled through app tools after review.`
         : text,
     brain: input.byokTransport
       ? context.brain

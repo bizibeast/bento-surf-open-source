@@ -22,7 +22,7 @@ import {
 import type { OnboardingEvidence } from "@/lib/onboarding/evidence";
 import { safeMediaUrl } from "@/lib/safe-url";
 import {
-  PAID_PLAN_IDS,
+  OFFERED_PLAN_IDS,
   newPlanPrice,
   planName,
   type BillingPeriod,
@@ -588,7 +588,7 @@ export function OnboardingPlanChoices({
         </div>
       </div>
       <div className="ob-plan-choices" aria-label="All Bento plans">
-        {PAID_PLAN_IDS.map((value) => (
+        {OFFERED_PLAN_IDS.map((value) => (
           <button
             key={value}
             type="button"

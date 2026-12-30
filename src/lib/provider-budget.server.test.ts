@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.unmock("./provider-budget.server");
+const budgetRpc = vi.hoisted(() => vi.fn());
+vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: { rpc: budgetRpc } }));
 import {
   aiReservationMicrousd,
   ProviderBudgetError,
@@ -9,8 +11,10 @@ import {
   withManagedProviderBudget,
   settleProviderUsage,
   reserveXRead,
+  reserveXAnalyticsRead,
   withProviderBudgetWorkspace,
   xBackgroundReadsEnabled,
+  xAnalyticsReadsEnabled,
 } from "./provider-budget.server";
 
 describe("provider cost reservations", () => {
@@ -276,5 +280,50 @@ describe("provider cost reservations", () => {
       reserveXRead("https://api.x.com/2/users/1/tweets?max_results=100"),
     ).rejects.toBeInstanceOf(ProviderBudgetError);
     await expect(reserveXRead("https://api.linkedin.com/rest/posts")).resolves.toBeUndefined();
+  });
+
+  it("allows analytics through its own capped pool while other paid X reads stay off", async () => {
+    vi.stubEnv("X_PAID_READS_ENABLED", "false");
+    vi.stubEnv("X_ANALYTICS_READS_ENABLED", "true");
+    budgetRpc.mockReset().mockResolvedValue({ data: true, error: null });
+    expect(xAnalyticsReadsEnabled()).toBe(true);
+    expect(xBackgroundReadsEnabled()).toBe(false);
+    await withProviderBudgetWorkspace("workspace", async () => {
+      await reserveXAnalyticsRead("https://api.x.com/2/users/me?user.fields=public_metrics");
+      await reserveXAnalyticsRead(
+        "https://api.x.com/2/users/123/tweets?max_results=25&expansions=attachments.media_keys",
+      );
+    });
+    expect(budgetRpc.mock.calls).toEqual([
+      [
+        "reserve_provider_usage",
+        { p_resource: "x_analytics_read_units", p_units: 1, p_workspace_id: "workspace" },
+      ],
+      [
+        "reserve_provider_usage",
+        { p_resource: "x_analytics_read_units", p_units: 125, p_workspace_id: "workspace" },
+      ],
+    ]);
+    await expect(reserveXRead("https://api.x.com/2/users/123/mentions")).rejects.toBeInstanceOf(
+      ProviderBudgetError,
+    );
+    await expect(
+      reserveXAnalyticsRead("https://api.x.com/2/users/123/mentions"),
+    ).rejects.toBeInstanceOf(ProviderBudgetError);
+    expect(budgetRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed when the analytics pool is disabled, exhausted, or unavailable", async () => {
+    vi.stubEnv("X_ANALYTICS_READS_ENABLED", "true");
+    for (const response of [
+      { data: false, error: null },
+      { data: null, error: new Error("database unavailable") },
+    ]) {
+      budgetRpc.mockReset().mockResolvedValue(response);
+      await expect(
+        reserveXAnalyticsRead("https://api.x.com/2/users/123/tweets?max_results=25"),
+      ).rejects.toMatchObject({ resource: "x_analytics_read_units" });
+      expect(budgetRpc).toHaveBeenCalledTimes(1);
+    }
   });
 });

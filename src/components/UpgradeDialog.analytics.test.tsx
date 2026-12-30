@@ -73,7 +73,7 @@ it("does not count a failed checkout as started", async () => {
 });
 
 const recovery = {
-  plan: "creator_plus",
+  plan: "creator",
   period: "monthly",
   trial: true,
   surface: "onboarding_trial_step",
@@ -85,7 +85,7 @@ it("retries the recorded checkout and tracks recovery", async () => {
   const banner = screen.getByRole("status");
   expect(banner.textContent).toContain("Checkout didn't finish");
   expect(banner.textContent).toContain(
-    "Pick up your Creator+ trial where you left off. UPI, cards and wallets are accepted.",
+    "Pick up your Creator trial where you left off. UPI, cards and wallets are accepted.",
   );
   expect(banner.textContent).not.toContain(String.fromCharCode(0x2014));
   fireEvent.click(screen.getByRole("button", { name: "Monthly" }));
@@ -93,13 +93,13 @@ it("retries the recorded checkout and tracks recovery", async () => {
   fireEvent.click(retry);
   await waitFor(() =>
     expect(createCheckout).toHaveBeenCalledWith({
-      data: expect.objectContaining({ plan: "creator_plus", period: "monthly" }),
+      data: expect.objectContaining({ plan: "creator", period: "monthly" }),
     }),
   );
   expect(captureProductEvent).toHaveBeenCalledWith(
     "checkout_recovery_retry_clicked",
     expect.objectContaining({
-      plan: "creator_plus",
+      plan: "creator",
       billing_interval: "monthly",
       surface: "upgrade_dialog",
       original_surface: "onboarding_trial_step",
@@ -107,7 +107,7 @@ it("retries the recorded checkout and tracks recovery", async () => {
   );
   expect(captureProductEvent).toHaveBeenCalledWith(
     "checkout_recovery_banner_shown",
-    expect.objectContaining({ plan: "creator_plus" }),
+    expect.objectContaining({ plan: "creator" }),
   );
 });
 it("persists dismissal and tracks it", async () => {
@@ -120,7 +120,7 @@ it("persists dismissal and tracks it", async () => {
   );
   expect(captureProductEvent).toHaveBeenCalledWith(
     "checkout_recovery_banner_dismissed",
-    expect.objectContaining({ plan: "creator_plus" }),
+    expect.objectContaining({ plan: "creator" }),
   );
 });
 it("hides recovery for an active offer", async () => {
@@ -130,4 +130,16 @@ it("hides recovery for an active offer", async () => {
   await screen.findByRole("button", { name: "Choose my plan in Billing" });
   expect(screen.queryByText("Checkout didn't finish")).toBeNull();
   expect(localStorage.getItem(CHECKOUT_RECOVERY_KEY)).toBeNull();
+});
+
+it("does not recover a retired managed checkout even with a stale enabled offer", async () => {
+  rememberCheckoutForRecovery({ ...recovery, plan: "creator_plus" });
+  render(<UpgradeDialog trigger={null} open />);
+  await screen.findByRole("button", { name: "Start 3-day Store trial" });
+  expect(screen.queryByRole("button", { name: "Try checkout again" })).toBeNull();
+  expect(screen.queryByText("Creator+")).toBeNull();
+  expect(captureProductEvent).not.toHaveBeenCalledWith(
+    "checkout_recovery_banner_shown",
+    expect.anything(),
+  );
 });

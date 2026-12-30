@@ -222,3 +222,43 @@ describe("social provider credential readiness", () => {
     ).toThrow("different Bento environment");
   });
 });
+
+it.each([
+  ["facebook", "instagram_basic"],
+  ["threads", "threads_keyword_search"],
+] as const)("adds %s discovery only on explicit authorization", (provider, scope) => {
+  const scopes = (discover: boolean) =>
+    new URL(authorizationUrl(provider, "app", "state", "challenge", false, discover)).searchParams
+      .get("scope")
+      ?.split(",");
+  expect(scopes(false)).not.toContain(scope);
+  expect(scopes(true)).toContain(scope);
+});
+it("requests profile discovery once even when already enabled", () => {
+  setEnvironment("THREADS_PROFILE_DISCOVERY_APPROVED", "true");
+  const url = new URL(authorizationUrl("threads", "app", "state", "challenge", false, true));
+  expect(
+    url.searchParams
+      .get("scope")
+      ?.split(",")
+      .filter((x) => x === "threads_profile_discovery"),
+  ).toHaveLength(1);
+});
+it("keeps deletion and moderation out of ordinary connections and read-only discovery", () => {
+  for (const [provider, permissions] of [
+    ["facebook", ["instagram_manage_contents"]],
+    ["threads", ["threads_manage_replies", "threads_read_replies", "threads_delete"]],
+  ] as const) {
+    const scopes = (discovery: boolean, manage: boolean) =>
+      new URL(
+        authorizationUrl(provider, "app", "state", "challenge", false, discovery, manage),
+      ).searchParams
+        .get("scope")
+        ?.split(",");
+    for (const scope of permissions) {
+      expect(scopes(false, false)).not.toContain(scope);
+      expect(scopes(true, false)).not.toContain(scope);
+      expect(scopes(true, true)).toContain(scope);
+    }
+  }
+});

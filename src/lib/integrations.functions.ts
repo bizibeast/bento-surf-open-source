@@ -26,6 +26,7 @@ export const getIntegrationOverview = createServerFn({ method: "GET" })
           "id,provider,provider_handle,provider_display_name,provider_avatar_url,status,scopes,reauth_required,last_error",
         )
         .eq("user_id", context.userId)
+        .order("status", { ascending: true })
         .order("created_at", { ascending: true })
         .limit(SOCIAL_CONNECTION_LIST_LIMIT),
       db

@@ -73,6 +73,14 @@ separate resource budgets. The native adapters now allow source videos up to 24
 hours rather than rejecting everything over 25 minutes. Provider/platform limits
 can still be stricter.
 
+YouTube CDN transfers use 8 MiB byte ranges instead of one large request. A stalled
+or truncated response resumes at the last written byte, with at most two retries
+per input and the same aggregate byte limit and 25-minute deadline. Response ranges
+and total lengths must agree before FFmpeg receives a completed input. Expired URLs,
+authorization failures and rate limits are not retried. Download preparation, like
+metadata extraction, refreshes an idle container when the packaged service changes;
+stream requests keep their existing job and do not restart the container.
+
 Only public YouTube metadata is accepted, including when cookies authenticate the
 extractor: private, unlisted, age-restricted and live material is rejected. Source
 and CDN hosts, redirects, IDs, types and output signatures are validated. FFmpeg
@@ -82,7 +90,13 @@ Download links sign job ID, filename and expiry for 90 seconds. HEAD requests do
 not start another render/transfer. Cookie and downloaded media files never enter
 Git; no media is written to shared storage.
 
-The single Durable Object serializes execution and persists limits across restarts:
+The single Durable Object serializes execution and persists limits across restarts.
+Download preparation and transfer may wait up to ten seconds behind active work,
+with at most two queued requests. Queue time counts toward the operation deadline;
+cancelled, timed-out and overflow requests do not consume attempts or transfer
+reservations. Metadata and restarts still fail fast while the slot is occupied.
+The slot remains held until a stream completes or is cancelled. Once admitted,
+every operation still checks the same persisted spending limits:
 50 attempts/day and 250/month, counting failures and stream replays. Transfer blocks
 are reserved before egress: 25 GiB/day and 100 GiB/month, rounded up in 64 MiB blocks.
 These are staging service spending controls, not smaller per-file limits. Public

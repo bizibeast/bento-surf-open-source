@@ -68,3 +68,45 @@ describe("Discover freshness and curation", () => {
     expect(curateDiscoverPosts([oldPopular, fresh], now)[0]).toBe(fresh);
   });
 });
+it("spaces out near-identical launch posts across authors", () => {
+  const now = new Date("2026-10-11T12:00:00Z");
+  const a = post("a", {
+    title: "Anthropic releases a programming language for developers",
+    author: "a",
+    relevanceScore: 75,
+  });
+  const b = post("b", {
+    title: "Anthropic just dropped a new programming language for developers",
+    author: "b",
+    relevanceScore: 74,
+  });
+  const c = post("c", { title: "How to edit short films", author: "c", relevanceScore: 63 });
+  expect(curateDiscoverPosts([a, b, c], now)).toEqual([a, c, b]);
+});
+
+it("brings distinct teachers and practical interests into the opening cards", () => {
+  const people = [
+    ["Ali Abdaal", "How to get more done", "UCoOae5nYA7VqaXzerajD0lg"],
+    ["Dan Koe", "Habits that changed my life", "UCWXYDYv5STLk-zoxMP2I1Lw"],
+    ["Jeff Su", "AI workflows", "UCwAnu01qlnVg1Ai2AbtTMaA"],
+  ].map(([author, title, id]) =>
+    post(id, {
+      author,
+      title,
+      authorUrl: "https://www.youtube.com/channel/" + id,
+      relevanceScore: 75,
+    }),
+  );
+  const repeated = Array.from({ length: 6 }, (_, i) =>
+    post("brand" + i, { author: "Brand", title: "AI product release", relevanceScore: 140 }),
+  );
+  const results = curateDiscoverPosts([...repeated, ...people], now, [
+    "ai",
+    "productivity",
+    "growth",
+  ]);
+  expect(new Set(results.slice(0, 3).map((p) => p.author))).toEqual(
+    new Set(people.map((p) => p.author)),
+  );
+  expect(results).toHaveLength(9);
+});

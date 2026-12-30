@@ -45,12 +45,28 @@ vi.mock("@/integrations/supabase/client.server", () => ({
               : [],
         ),
       ),
-      update: vi.fn((values: Record<string, unknown>) => ({
-        eq: vi.fn(async (_column: string, id: string) => {
-          mocks.updates.push({ table, id, values });
-          return { error: null };
-        }),
-      })),
+      update: vi.fn((values: Record<string, unknown>) => {
+        let id = "";
+        const filters: Record<string, unknown> = {};
+        const chain = {
+          eq: vi.fn((column: string, value: string) => {
+            if (column === "id") id = value;
+            filters[column] = value;
+            return chain;
+          }),
+          then: (resolve: (value: { error: null }) => unknown) => {
+            if (
+              table !== "social_connections" ||
+              mocks.connections.some((row) =>
+                Object.entries(filters).every(([column, value]) => row[column] === value),
+              )
+            )
+              mocks.updates.push({ table, id, values });
+            return Promise.resolve({ error: null }).then(resolve);
+          },
+        };
+        return chain;
+      }),
     })),
   },
 }));
@@ -183,6 +199,51 @@ describe("Facebook Auto-DM queue worker", () => {
     });
     vi.stubGlobal("fetch", mocks.fetch);
     vi.stubEnv("META_FACEBOOK_APP_SECRET", "worker-test-secret");
+  });
+
+  it("does not send an enabled rule until its connection is ready", async () => {
+    mocks.connections.push(
+      connection("connection-b", { reauth_required: true, connection_health: "action_required" }),
+    );
+    mocks.automations.push(automation("automation-b", { enabled: true }));
+    await processFacebookDmQueueMessage({ kind: "facebook_dm_event", event: event() });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.claimMetaDmSend).not.toHaveBeenCalled();
+    expect(mocks.updates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          values: expect.objectContaining({
+            status: "ignored",
+            error_code: "connection_not_ready",
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it.each([200, 190])(
+    "only invalidates the account for a confirmed auth rejection (%s)",
+    async (code) => {
+      vi.stubEnv("APP_ENV", "production");
+      mocks.connections.push(connection());
+      mocks.automations.push(automation());
+      mocks.fetch.mockResolvedValueOnce(Response.json({ error: { code } }, { status: 400 }));
+      await processFacebookDmQueueMessage({ kind: "facebook_dm_event", event: event() });
+      const authUpdates = mocks.updates.filter((row) => row.table === "social_connections");
+      expect(authUpdates).toHaveLength(code === 190 ? 1 : 0);
+    },
+  );
+
+  it("does not invalidate a newly reconnected account after an older send fails", async () => {
+    vi.stubEnv("APP_ENV", "production");
+    mocks.connections.push(connection());
+    mocks.automations.push(automation());
+    mocks.fetch.mockImplementationOnce(async () => {
+      mocks.connections[0] = { ...mocks.connections[0], access_token: "new-oauth-token" };
+      return Response.json({ error: { code: 190 } }, { status: 400 });
+    });
+    await processFacebookDmQueueMessage({ kind: "facebook_dm_event", event: event() });
+    expect(mocks.updates.filter((row) => row.table === "social_connections")).toEqual([]);
   });
 
   afterEach(() => {

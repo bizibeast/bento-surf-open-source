@@ -9,6 +9,10 @@ export type ContentSourceMedia = {
   height?: number | null;
 };
 export type ContentSourcePresentation = {
+  instagramTopHashtag?: string;
+  instagramRecentHashtag?: string;
+  threadsTopTopic?: string;
+  threadsProfile?: string;
   authorUrl?: string | null;
   authorAvatarUrl?: string | null;
   mediaType?: "text" | "image" | "video" | "carousel" | "article" | null;
@@ -50,6 +54,22 @@ export function publicSourceUrl(value: unknown) {
 
 export function sourcePresentation(value: ContentSourcePresentation): ContentSourcePresentation {
   return {
+    ...(typeof value.instagramTopHashtag === "string" &&
+    /^[\p{L}\p{N}_]{1,100}$/u.test(value.instagramTopHashtag)
+      ? { instagramTopHashtag: value.instagramTopHashtag }
+      : {}),
+    ...(typeof value.instagramRecentHashtag === "string" &&
+    /^[\p{L}\p{N}_]{1,100}$/u.test(value.instagramRecentHashtag)
+      ? { instagramRecentHashtag: value.instagramRecentHashtag }
+      : {}),
+    ...(value.threadsProfile && /^(meta|instagram|threads|facebook)$/.test(value.threadsProfile)
+      ? { threadsProfile: value.threadsProfile }
+      : {}),
+    ...(typeof value.threadsTopTopic === "string" &&
+    value.threadsTopTopic.length > 0 &&
+    value.threadsTopTopic.length <= 100
+      ? { threadsTopTopic: value.threadsTopTopic }
+      : {}),
     authorUrl: publicSourceUrl(value.authorUrl),
     authorAvatarUrl: publicSourceUrl(value.authorAvatarUrl),
     mediaType: ["text", "image", "video", "carousel", "article"].includes(value.mediaType || "")
@@ -109,9 +129,14 @@ export function sourcePostEmbed(
     };
   if (
     ["facebook.com", "m.facebook.com"].includes(host) &&
-    /\/(posts|reel|videos)\//.test(url.pathname)
+    (/\/(posts|reel|videos)\//.test(url.pathname) ||
+      (/^\/(?:permalink|story)\.php$/.test(url.pathname) &&
+        /^\d+$/.test(url.searchParams.get("story_fbid") || "")) ||
+      (url.pathname.replace(/\/$/, "") === "/watch" &&
+        /^\d+$/.test(url.searchParams.get("v") || "")))
   ) {
-    const video = /\/(reel|videos)\//.test(url.pathname);
+    const video =
+      /\/(reel|videos)\//.test(url.pathname) || url.pathname.replace(/\/$/, "") === "/watch";
     return {
       url: `https://www.facebook.com/plugins/${video ? "video" : "post"}.php?href=${encodeURIComponent(safe)}&show_text=true&width=500`,
       vertical: true,

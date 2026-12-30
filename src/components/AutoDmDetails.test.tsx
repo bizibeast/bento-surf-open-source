@@ -83,6 +83,6 @@ describe("Auto-DM details", () => {
   it("shows supplied lifetime counts and never invents link clicks or follower gains", () => {
     render(<AutoDmMetrics automation={automation} />);
     expect(screen.getByText("120")).toBeVisible();
-    expect(screen.getByText(/newly gained followers are not tracked/)).toBeVisible();
+    expect(screen.getByText(/newly gained followers are not tracked/i)).toBeVisible();
   });
 });

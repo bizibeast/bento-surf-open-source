@@ -353,7 +353,7 @@ describe("Social content insights", () => {
     );
 
     expect(page.content).toHaveLength(6);
-    expect(fetchMock).toHaveBeenCalledTimes(19);
+    expect(fetchMock).toHaveBeenCalledTimes(25);
     expect(page.nextCursor).toBeTruthy();
     expect(page.nextCursor).not.toContain("secret-access-token");
     expect(page.nextCursor).not.toContain("graph.instagram.com");
@@ -598,6 +598,41 @@ describe("Social content insights", () => {
     expect(cursor).toBeNull();
     expect(urls).toHaveLength(4);
     expect(urls.every((url) => url.searchParams.get("since_id") === "12345")).toBe(true);
+  });
+
+  it("refreshes existing X post metrics on one recent page even without new posts", async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      expect(url.searchParams.has("since_id")).toBe(false);
+      expect(url.searchParams.get("max_results")).toBe("10");
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "12345",
+              created_at: "2026-12-01T00:00:00Z",
+              public_metrics: { like_count: 20, impression_count: 1000 },
+            },
+          ],
+          meta: { next_token: "older-posts" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const page = await fetchSocialContentInsightsPage(
+      {
+        id: "connection",
+        provider: "twitter",
+        provider_user_id: "123",
+        provider_handle: "creator",
+        latestIndexedPostId: "12345",
+        initialImportComplete: true,
+      },
+      "token",
+    );
+    expect(page.content[0]).toMatchObject({ remotePostId: "12345", likes: 20, impressions: 1000 });
+    expect(page.nextCursor).toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("keeps Reddit score in engagements without labeling it as likes", async () => {
@@ -845,4 +880,68 @@ it("refreshes only the recent page after the first import", async () => {
     "token",
   );
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("retains supported Reel metrics when skip rate or crossposted metrics are unavailable", async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    const metric = url.searchParams.get("metric");
+    if (!metric)
+      return Response.json({
+        data: [
+          {
+            id: "reel",
+            media_type: "VIDEO",
+            media_product_type: "REELS",
+            timestamp: "2026-12-01T00:00:00Z",
+            like_count: 4,
+            comments_count: 2,
+          },
+        ],
+      });
+    if (
+      metric
+        .split(",")
+        .some((name) =>
+          ["reels_skip_rate", "total_views", "facebook_views", "crossposted_views"].includes(name),
+        )
+    )
+      return Response.json(
+        { error: { message: "Metric unavailable", code: 100 } },
+        { status: 400 },
+      );
+    const values: Record<string, number> = {
+      views: 123,
+      reach: 90,
+      total_interactions: 9,
+      saved: 1,
+      shares: 2,
+      likes: 4,
+      comments: 2,
+      ig_reels_avg_watch_time: 2450,
+      ig_reels_video_view_total_time: 20000,
+      reposts: 0,
+    };
+    return Response.json({
+      data: metric.split(",").map((name) => ({ name, values: [{ value: values[name] }] })),
+    });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const { content } = await fetchSocialContentInsightsPage(
+    { id: "ig", provider: "instagram", provider_user_id: "42" },
+    "token",
+  );
+  expect(content[0]).toMatchObject({
+    views: 123,
+    reach: 90,
+    engagements: 9,
+    detailMetrics: { averageWatchSeconds: 2.45, watchSeconds: 20, reposts: 0 },
+  });
+  expect(content[0].detailMetrics?.skipRate).toBeUndefined();
+  expect(content[0].detailMetrics?.facebookViews).toBeUndefined();
+  expect(
+    fetcher.mock.calls.filter(
+      ([input]) => new URL(String(input)).searchParams.get("metric") === "ig_reels_avg_watch_time",
+    ),
+  ).toHaveLength(1);
 });

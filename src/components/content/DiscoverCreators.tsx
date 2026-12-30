@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { findDiscoverFacebookPages } from "@/lib/content-discovery.functions";
 import { Check, ChevronRight, ExternalLink, Plus, Star } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { DiscoverRecommendation } from "@/lib/content-discovery.functions";
@@ -38,6 +39,10 @@ export function DiscoverCreators({
   onUntrack?: (id: string) => Promise<void>;
   onResolveCreator?: (item: DiscoverRecommendation) => Promise<DiscoverCreator>;
 }) {
+  const [pageQuery, setPageQuery] = useState("");
+  const [pages, setPages] = useState<Awaited<ReturnType<typeof findDiscoverFacebookPages>> | null>(
+    null,
+  );
   const [adding, setAdding] = useState(false);
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
@@ -231,6 +236,8 @@ export function DiscoverCreators({
             className="discover-add-creator"
             onClick={() => {
               setError(null);
+              setPages(null);
+              setPageQuery("");
               setAdding(true);
             }}
           >
@@ -258,10 +265,7 @@ export function DiscoverCreators({
         <div className="discover-follow-empty">
           <Star />
           <h3>Build your inspiration circle</h3>
-          <p>
-            Add a favorite creator, a Facebook page, or a Reddit community to follow their public
-            posts here.
-          </p>
+          <p>Add a favorite creator or Facebook page to follow their public posts here.</p>
         </div>
       )}
       {recommended.length > 0 && (
@@ -314,9 +318,57 @@ export function DiscoverCreators({
         <DialogContent className="discover-track-dialog">
           <DialogTitle>Track a creator</DialogTitle>
           <DialogDescription>
-            Add a public profile, Facebook page, or Reddit community. Bento finds their posts and
-            suggests angles for your own content.
+            Add a public profile or Facebook page. Bento finds their posts and suggests angles for
+            your own content.
           </DialogDescription>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void run("search", async () => {
+                setPages(null);
+                setPages(await findDiscoverFacebookPages({ data: { query: pageQuery.trim() } }));
+              });
+            }}
+          >
+            <label>
+              Find a Facebook Page
+              <input
+                value={pageQuery}
+                minLength={2}
+                maxLength={100}
+                disabled={pending === "search"}
+                onChange={(event) => {
+                  setPageQuery(event.target.value);
+                  setPages(null);
+                }}
+              />
+            </label>
+            <button
+              type="submit"
+              className="discover-add-creator"
+              disabled={Boolean(pending) || pageQuery.trim().length < 2}
+            >
+              {pending === "search" ? "Searching…" : "Search Pages"}
+            </button>
+            {pages?.length === 0 && <p role="status">No matching Pages found.</p>}
+            {pages?.map((page) => (
+              <div key={page.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUrl(page.profileUrl);
+                    setName(page.name);
+                    setPages(null);
+                  }}
+                >
+                  {page.name} · {page.id}
+                </button>{" "}
+                <a href={page.profileUrl} target="_blank" rel="noreferrer">
+                  View Page
+                </a>
+              </div>
+            ))}
+          </form>
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -335,12 +387,12 @@ export function DiscoverCreators({
             }}
           >
             <label>
-              Profile or community URL
+              Profile URL
               <input
                 autoFocus
                 required
                 type="url"
-                placeholder="https://www.reddit.com/r/Entrepreneur"
+                placeholder="https://www.tiktok.com/@openai"
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
                 maxLength={500}
@@ -364,17 +416,14 @@ export function DiscoverCreators({
                 maxLength={200}
               />
             </label>
-            <p>
-              Facebook, Reddit, Instagram, X, Threads, LinkedIn, YouTube and TikTok. Public posts
-              only.
-            </p>
+            <p>Facebook, Instagram, X, Threads, LinkedIn, YouTube and TikTok. Public posts only.</p>
             {error && (
               <p role="alert" className="discover-error">
                 {error}
               </p>
             )}
             <button type="submit" className="discover-add-creator" disabled={Boolean(pending)}>
-              {pending ? "Adding creator…" : "Track creator"}
+              {pending === "add" ? "Adding creator…" : "Track creator"}
             </button>
           </form>
         </DialogContent>

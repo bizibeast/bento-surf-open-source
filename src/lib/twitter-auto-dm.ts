@@ -28,13 +28,21 @@ export const TWITTER_AUTO_DM_REQUIRED_SCOPES = [
   "offline.access",
 ] as const;
 
-export const TWITTER_AUTO_DM_WEBHOOK_FIELDS = ["direct_messages", "mentions"] as const;
+// Legacy Account Activity includes these events. Selective X Activity subscriptions
+// are verified individually; explicit @mentions do not include ordinary replies.
+export const TWITTER_AUTO_DM_WEBHOOK_FIELDS = [
+  "direct_messages",
+  "mentions",
+  "replies",
+  "likes",
+  "retweets",
+] as const;
 
 const TWITTER_TRIGGER_WEBHOOK_FIELD: Record<TwitterDmTriggerType, string> = {
   dm_keyword: "direct_messages",
   any_dm: "direct_messages",
-  mention_keyword: "mentions",
-  any_mention: "mentions",
+  mention_keyword: "replies",
+  any_mention: "replies",
   any_like: "likes",
   any_retweet: "retweets",
 };
@@ -113,6 +121,7 @@ export function getTwitterConnectionReadiness(
 
 export function twitterConnectionReadinessMessage(
   issues: readonly TwitterConnectionReadinessIssue[],
+  triggerType?: TwitterDmTriggerType,
 ) {
   if (issues.includes("reauth_required") || issues.includes("token_expired")) {
     return "Reconnect X to renew account access.";
@@ -124,6 +133,17 @@ export function twitterConnectionReadinessMessage(
     return "Reconnect X and approve Direct Message access.";
   }
   if (issues.includes("missing_webhook_subscription")) {
+    const triggerLabel =
+      triggerType === "mention_keyword" || triggerType === "any_mention"
+        ? "reply"
+        : triggerType === "any_like"
+          ? "like"
+          : triggerType === "any_retweet"
+            ? "repost"
+            : null;
+    if (triggerLabel) {
+      return `X ${triggerLabel} triggers are not enabled for this account. Contact Bento support to enable them, then recheck the connection.`;
+    }
     return "Repair the connection to enable X Auto-DM delivery.";
   }
   if (issues.includes("never_verified") || issues.includes("verification_stale")) {
@@ -132,6 +152,29 @@ export function twitterConnectionReadinessMessage(
   if (issues.includes("unhealthy")) return "X connection needs attention.";
   if (issues.includes("inactive")) return "X connection is inactive.";
   return null;
+}
+
+export type TwitterTriggerReadiness = Record<
+  TwitterDmTriggerType,
+  { ready: boolean; message: string | null }
+>;
+
+export function getTwitterTriggerReadiness(
+  connection: TwitterConnectionReadinessInput | null | undefined,
+  now = new Date(),
+): TwitterTriggerReadiness {
+  return Object.fromEntries(
+    TWITTER_DM_TRIGGER_TYPES.map((trigger) => {
+      const readiness = getTwitterConnectionReadiness(connection, now, trigger);
+      return [
+        trigger,
+        {
+          ready: readiness.ready,
+          message: twitterConnectionReadinessMessage(readiness.issues, trigger),
+        },
+      ];
+    }),
+  ) as TwitterTriggerReadiness;
 }
 
 export type TwitterDmAutomation = {
@@ -392,17 +435,29 @@ function parseActivityPayload(
   eventTypeHint: string,
   payload: Record<string, unknown>,
   accountId: string,
+  includes: Record<string, unknown> | null,
 ): TwitterWebhookEvent | null {
   const hint = eventTypeHint.toLowerCase();
-  const actor = record(payload.user) || record(payload.actor) || payload;
+  const actor = record(payload.user) || record(payload.actor);
   const senderId =
-    firstId(payload, ["sender_id", "user_id", "actor_id", "liker_id", "from_user_id"]) ||
-    firstId(actor, ["id", "id_str"]);
+    firstId(payload, [
+      "sender_id",
+      "author_id",
+      "liking_user_id",
+      "user_id",
+      "actor_id",
+      "liker_id",
+      "from_user_id",
+    ]) || firstId(actor, ["id", "id_str"]);
+  const includedUsers = Array.isArray(includes?.users) ? includes.users.map(record) : [];
   const senderUsername =
     usernameFrom(record(payload.user)) ||
     usernameFrom(record(payload.actor)) ||
+    usernameFrom(
+      includedUsers.find((user) => firstId(user, ["id", "id_str"]) === senderId) || null,
+    ) ||
     usernameFrom(payload);
-  const occurredAt = isoTimestamp(payload.created_at) || timestampValue(payload.timestamp_ms);
+  const occurredAt = timestampValue(payload.timestamp_ms) || isoTimestamp(payload.created_at);
   if (hint.includes("dm")) {
     return twitterDmEventFromApi(
       {
@@ -414,6 +469,8 @@ function parseActivityPayload(
     );
   }
   if (hint.includes("like") || hint.includes("favorite")) {
+    const authorId = firstId(payload, ["liked_tweet_author_id"]);
+    if (authorId && authorId !== accountId) return null;
     return twitterEngagementEvent({
       eventType: "like",
       tweetId: firstId(payload, ["tweet_id", "liked_tweet_id", "favorited_status", "tweet"]),
@@ -428,15 +485,19 @@ function parseActivityPayload(
     hint.includes("repost") ||
     Boolean(record(payload.retweeted_status))
   ) {
+    const references = Array.isArray(payload.referenced_tweets) ? payload.referenced_tweets : [];
+    const original = references.map(record).find((ref) => ref?.type === "retweeted");
     return twitterEngagementEvent({
       eventType: "retweet",
-      tweetId: firstId(payload, [
-        "tweet_id",
-        "retweeted_tweet_id",
-        "source_tweet_id",
-        "retweeted_status",
-        "tweet",
-      ]),
+      tweetId:
+        stringValue(original?.id, 255) ||
+        firstId(payload, [
+          "tweet_id",
+          "retweeted_tweet_id",
+          "source_tweet_id",
+          "retweeted_status",
+          "tweet",
+        ]),
       accountId,
       senderId,
       senderUsername,
@@ -481,7 +542,13 @@ export function parseTwitterWebhook(payload: unknown): TwitterWebhookEvent[] {
     "";
 
   if (eventTypeHint && innerPayload && accountId) {
-    const parsed = parseActivityPayload(eventTypeHint, innerPayload, accountId);
+    if (eventTypeHint === "dm.sent" || filter?.direction === "outbound") return [];
+    const parsed = parseActivityPayload(
+      eventTypeHint,
+      innerPayload,
+      accountId,
+      record(wrapped?.includes) || record(root.includes),
+    );
     if (parsed) return [parsed];
   }
 
@@ -514,7 +581,10 @@ export function parseTwitterWebhook(payload: unknown): TwitterWebhookEvent[] {
     const sourceId = stringValue(event.id, 255);
     if (!sourceId || !accountId) continue;
     if (senderId && senderId === accountId) continue;
-    const senderUser = senderId ? record(users[senderId]) : null;
+    const senderEntry = senderId ? record(users[senderId]) : null;
+    const senderUser = record(senderEntry?.data) || senderEntry;
+    const recipientId = firstId(record(messageCreate?.target), ["recipient_id"]);
+    if (recipientId && recipientId !== accountId) continue;
     events.push({
       externalEventId: `dm:${sourceId}`,
       twitterUserId: accountId,

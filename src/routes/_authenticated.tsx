@@ -223,9 +223,13 @@ function AuthLayout() {
   const queryClient = useQueryClient();
   const location = useRouterState({ select: (state) => state.location });
   const pathname = location.pathname;
-  const contentSearch = location.search as { tab?: string; routines?: boolean };
+  const contentSearch = location.search as { tab?: string; project?: string; routines?: boolean };
+  // Only chat-based workspaces own a fixed viewport. Legacy Studio project
+  // links open inside Benny; the creative desk and its editors scroll normally.
   const agentChat =
-    pathname === "/content" && ["agent", "brain", "studio"].includes(contentSearch.tab ?? "");
+    pathname === "/content" &&
+    (["agent", "brain"].includes(contentSearch.tab ?? "") ||
+      (contentSearch.tab === "studio" && Boolean(contentSearch.project)));
   const contentViewport = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -348,7 +352,7 @@ function AuthLayout() {
       />
       <div
         data-theme={theme}
-        className={`${theme === "dark" ? "dark" : ""} min-h-screen bg-background`}
+        className={`${theme === "dark" ? "dark" : ""} ${showSidebar && pathname !== "/link" ? "bento-creative-shell" : ""} min-h-screen bg-background`}
       >
         {FEATUREBASE_CONFIG && (
           <FeaturebaseIdentitySync

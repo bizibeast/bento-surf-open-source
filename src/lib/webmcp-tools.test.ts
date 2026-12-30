@@ -172,6 +172,27 @@ describe("authenticated WebMCP tools", () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
+  it("advertises and forwards all 35 ordered carousel images", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    runWrite.mockResolvedValue({ id: "post-id" });
+    const tool = createAuthenticatedWebMcpTools(vi.fn()).find(
+      (candidate) => candidate.name === "create_social_post",
+    )!;
+    expect(tool.inputSchema).toMatchObject({ properties: { media: { maxItems: 35 } } });
+    const media = Array.from({ length: 35 }, (_, i) => ({
+      key: `users/creator/image/${i}.jpg`,
+      url: `https://bento.surf/cdn/users/creator/image/${i}.jpg`,
+      name: `${i}.jpg`,
+      mimeType: "image/jpeg",
+      size: 123,
+    }));
+    const input = { body: "Complete carousel", media, connectionIds: [crypto.randomUUID()] };
+    await tool.execute(input, { signal: new AbortController().signal });
+    expect(runWrite).toHaveBeenCalledExactlyOnceWith({
+      data: { operation: "create_social_post", input, confirmed: true },
+    });
+  });
+
   it("returns uploaded media and large-upload instructions to text-only WebMCP clients", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const tools = Object.fromEntries(

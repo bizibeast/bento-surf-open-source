@@ -9,14 +9,30 @@ export function DiscoverPreferences({ onSaved }: { onSaved?: () => void } = {}) 
   const query = useQuery({
     queryKey: ["discover-preferences"],
     queryFn: () => getDiscoverPreferences(),
-    enabled: open,
   });
   return (
     <details
+      open={open}
       className="mx-4 mb-4 rounded-xl border border-border bg-card p-4"
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
-      <summary className="cursor-pointer text-sm font-medium">Your Discover direction</summary>
+      <summary className="cursor-pointer text-sm font-medium">
+        Topics you follow · Your Discover direction
+        <span className="ml-3 inline-flex flex-wrap gap-2 align-middle text-xs font-normal">
+          {query.data?.nicheKeywords?.length ? (
+            query.data.nicheKeywords.map((topic) => (
+              <span
+                key={topic}
+                className="rounded-full bg-tint-lavender px-3 py-1 text-tint-lavender-fg"
+              >
+                {topic}
+              </span>
+            ))
+          ) : (
+            <span className="text-muted-foreground">Add topics or hashtags</span>
+          )}
+        </span>
+      </summary>
       <p className="mt-2 text-xs text-muted-foreground">
         Guide your feed with topics and your Bento Brain. Your confirmed profile, writing voice,
         strategies, stories, and inspirations help find posts and creators that fit you.
@@ -61,7 +77,7 @@ export function DiscoverPreferences({ onSaved }: { onSaved?: () => void } = {}) 
           {[
             {
               name: "topics",
-              label: "Topics, separated by commas",
+              label: "Topics or hashtags, separated by commas",
               value: query.data.nicheKeywords.join(", "),
             },
             { name: "language", label: "Language", value: query.data.language },

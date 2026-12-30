@@ -133,6 +133,18 @@ describe("social analytics", () => {
       }),
     ).rejects.toThrow("queue down");
     expect(release).toHaveBeenCalledWith(claims[1]);
+
+    send.mockReset().mockRejectedValueOnce(new Error("queue down")).mockResolvedValue(undefined);
+    release.mockReset().mockRejectedValueOnce(new Error("release down"));
+    await expect(
+      enqueueDueSocialInsightsRefreshes({ send }, new Date(), {
+        claim: async () => claims,
+        release,
+      }),
+    ).rejects.toThrow("queue down");
+    // A failure at the beginning of a batch must not strand later claims.
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][0]).toMatchObject({ connectionId: "connection-2" });
   });
 
   it("queues the initial import once and ignores an active lease", async () => {

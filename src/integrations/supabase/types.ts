@@ -2552,6 +2552,7 @@ export type Database = {
       social_connections: {
         Row: {
           access_token: string;
+          facebook_user_access_token: string | null;
           connection_health: string;
           created_at: string;
           id: string;
@@ -2577,6 +2578,7 @@ export type Database = {
           webhook_fields: string[];
         };
         Insert: {
+          facebook_user_access_token?: string | null;
           access_token: string;
           connection_health?: string;
           created_at?: string;
@@ -2603,6 +2605,7 @@ export type Database = {
           webhook_fields?: string[];
         };
         Update: {
+          facebook_user_access_token?: string | null;
           access_token?: string;
           connection_health?: string;
           created_at?: string;

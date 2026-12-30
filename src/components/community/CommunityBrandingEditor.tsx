@@ -10,6 +10,7 @@ import { CommunityIdentity } from "./CommunityIdentity";
 type EditorProps = {
   product: CommunityBrandingProduct & { id: string; title: string; updated_at?: string };
   locked: boolean;
+  field?: "avatar" | "cover";
   onSaved: () => void | Promise<void>;
 };
 
@@ -18,7 +19,7 @@ export function CommunityBrandingEditor(props: EditorProps) {
   return <CommunityBrandingForm key={props.product.id} {...props} />;
 }
 
-function CommunityBrandingForm({ product, locked, onSaved }: EditorProps) {
+function CommunityBrandingForm({ product, locked, onSaved, field }: EditorProps) {
   const { avatarUrl: serverAvatarUrl, coverUrl: serverCoverUrl } = getCommunityBranding(product);
   const [draft, setDraft] = useState(() => {
     const images = getCommunityBranding(product);
@@ -77,6 +78,7 @@ function CommunityBrandingForm({ product, locked, onSaved }: EditorProps) {
         </p>
       </div>
       <CommunityBrandingFields
+        field={field}
         avatarUrl={branding.avatarUrl}
         coverUrl={branding.coverUrl}
         onAvatarChange={(avatarUrl) =>

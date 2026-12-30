@@ -5,9 +5,9 @@ import { FirstDraft, OnboardingPlanChoices } from "./OnboardingScreens";
 import { onboardingBriefSchema } from "@/lib/onboarding/brief";
 import type { PaidPlanId, BillingPeriod } from "@/lib/plans";
 
-it("shows all three selectable plans immediately and updates annual pricing", () => {
+it("shows both current plans immediately and updates annual pricing", () => {
   function Choices() {
-    const [plan, setPlan] = useState<PaidPlanId>("creator_plus");
+    const [plan, setPlan] = useState<PaidPlanId>("creator");
     const [period, setPeriod] = useState<BillingPeriod>("monthly");
     return (
       <OnboardingPlanChoices
@@ -25,7 +25,7 @@ it("shows all three selectable plans immediately and updates annual pricing", ()
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Store / })).toBeVisible();
   expect(screen.getByRole("button", { name: /^Creator \$/ })).toBeVisible();
-  expect(screen.getByRole("button", { name: /^Creator\+ / })).toHaveAttribute(
+  expect(screen.getByRole("button", { name: /^Creator \$/ })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -68,7 +68,7 @@ it("shows the owned Instagram photo inside the LinkedIn draft", () => {
   expect(screen.getByText("A publishable lesson from my own work.")).toBeVisible();
 });
 
-it("keeps unavailable Creator+ visible without selecting or checking it out", () => {
+it("omits the retired managed plan", () => {
   const select = vi.fn();
   render(
     <OnboardingPlanChoices
@@ -79,8 +79,6 @@ it("keeps unavailable Creator+ visible without selecting or checking it out", ()
       onPeriod={vi.fn()}
     />,
   );
-  const managed = screen.getByRole("button", { name: "Creator+ $99/month" });
-  expect(managed).toBeDisabled();
-  fireEvent.click(managed);
+  expect(screen.queryByRole("button", { name: "Creator+ $99/month" })).not.toBeInTheDocument();
   expect(select).not.toHaveBeenCalled();
 });

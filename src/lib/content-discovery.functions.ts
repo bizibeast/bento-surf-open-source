@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Provider rows and new tables are normalized here. */
+import { isEducator } from "./discover-people";
+import { interestWeights, interestMatch, type Subject } from "./discover-interest";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -65,7 +67,7 @@ import {
   type DiscoverInspiration,
 } from "./content-discover-ideas.server";
 import { discoverInspirationScore, rankDiscoverRecommendations } from "./content-discover-ranking";
-import { evaluateDiscoverQuality } from "./content-discover-quality";
+import { evaluateDiscoverQuality, instagramReelAudienceRatio } from "./content-discover-quality";
 import {
   DISCOVER_PAGE_PLATFORMS,
   initialDiscoverPagination,
@@ -147,6 +149,12 @@ export type CreatorDiscoverDependencies = {
     onProgress?: (brief: TrendBrief) => Promise<void>,
   ): Promise<TrendBrief>;
   getCreatorSources?: typeof researchDiscoverFollows;
+  getAccountSources?(
+    owner: string,
+    topics: string[],
+    weights: Map<Subject, number>,
+    profilesFromContext: string[],
+  ): Promise<ContentSourceItem[]>;
   readCreators?: typeof readDiscoverFollows;
   getCachedSources?(userId: string, briefId: string): Promise<ContentSourceItem[]>;
   getBaselineSources?(userId: string, now: Date): Promise<DiscoverMetricObservation[]>;
@@ -159,6 +167,9 @@ export type CreatorDiscoverDependencies = {
 };
 
 export type ContentDiscoverData = {
+  metaSearchEnabled?: boolean;
+  tikTokRestricted?: boolean;
+  sourceInterests?: Subject[];
   winners: ContentWinner[];
   patterns: ContentPattern[];
   trends: DiscoverRecommendation[];
@@ -246,7 +257,10 @@ function recommendationFromRow(row: any): DiscoverRecommendation {
     angles: Array.isArray(row.angles) ? row.angles.map(String).slice(0, 3) : [],
     metricName: row.metric_name || null,
     metricValue: numberOrNull(row.metric_value),
-    outlierScore: numberOrNull(row.outlier_score),
+    outlierScore:
+      metadata.platform === "Instagram"
+        ? instagramReelAudienceRatio({ ...metadata, kind: row.kind, sourceUrl: row.source_url })
+        : numberOrNull(row.outlier_score),
     feedback: row.feedback,
     saved: metadata.saved === true || row.feedback === "saved",
     relevanceScore: numberOrNull(metadata.relevanceScore) || 0,
@@ -316,6 +330,17 @@ async function readDiscoverBaselineSources(workspaceId: string, now: Date) {
   });
 }
 
+function retiredSource(item: {
+  platform?: string | null;
+  sourceName?: string | null;
+  sourceUrl?: string | null;
+}) {
+  return (
+    /^(reddit|hacker ?news|hn)$/i.test(item.platform || "") ||
+    /^(reddit|hacker ?news)$/i.test(item.sourceName || "") ||
+    /^https:\/\/(?:[\w-]+\.)?(?:reddit\.com|news\.ycombinator\.com)\//i.test(item.sourceUrl || "")
+  );
+}
 export function storedDiscoverData(
   recommendations: DiscoverRecommendation[],
   brief: StoredBrief | null,
@@ -347,6 +372,8 @@ export function storedDiscoverData(
   // never present unrelated posts under the user's new topics or locale.
   const availableRecommendations = visibleDiscoverRecommendations(recommendations).flatMap(
     (item) => {
+      if (retiredSource(item))
+        return item.saved || item.feedback === "saved" ? [{ ...item, savedOnly: true }] : [];
       const relevant =
         !context ||
         sourceMatchesDiscoverNiche(item, inferDiscoverNiche(context)) ||
@@ -478,6 +505,9 @@ export async function readStoredDiscover(userId: string): Promise<ContentDiscove
       }
     : null;
   return {
+    sourceInterests: [...interestWeights(creatorContext)]
+      .sort((a, b) => b[1] - a[1])
+      .map(([key]) => key),
     ...storedDiscoverData(
       (recommendationsResult.data || []).map((row: any) => ({
         ...recommendationFromRow(row),
@@ -875,6 +905,7 @@ function contextualSourceRecommendations(
       .filter((word) => !NICHE_STOP_WORDS.has(word)),
   );
   const signals = discoverPersonalizationSignals(context);
+  const weights = interestWeights(context);
   const baselines = measureDiscoverBaselines(sources, baselineSources, now.getTime());
   return sources.map((source) => {
     const text = `${source.title} ${source.summary}`.toLowerCase();
@@ -883,24 +914,31 @@ function contextualSourceRecommendations(
       [...preferredWords].filter((word) => text.includes(word)).length,
     );
     const personal = scoreDiscoverSource(source, context, signals);
+    const affinity = interestMatch(source, weights);
     const followed = creators.some((creator) => creatorMatchesSource(creator, source));
     const established = suggestedCreators.some((creator) => creatorMatchesSource(creator, source));
     const item = sourceRecommendation(source, briefId, nicheKeywords, creators);
     const baseline = baselines.get(discoverPostKey(source));
     const relevance =
+      (isEducator(source.authorUrl) ? 15 : 0) +
       personal.score +
+      affinity.score +
       preferenceScore +
       (sourceMatchesDiscoverNiche(source, nicheKeywords) || followed ? 10 : 0);
     return {
       ...item,
-      ...(baseline ? { outlierScore: baseline.ratio, performanceBaseline: baseline } : {}),
+      ...(baseline ? { performanceBaseline: baseline } : {}),
+      outlierScore:
+        source.platform === "Instagram"
+          ? instagramReelAudienceRatio(source)
+          : (baseline?.ratio ?? null),
       relevanceScore: discoverInspirationScore(
         source,
         relevance,
         { followed, established, baselineRatio: baseline?.ratio },
         now.getTime(),
       ),
-      reason: followed ? item.reason : personal.reason || item.reason,
+      reason: followed ? item.reason : affinity.reason || personal.reason || item.reason,
     };
   });
 }
@@ -910,10 +948,7 @@ function qualityCoverageWarnings(
   now: number,
 ) {
   const platforms = new Map<string, Array<ContentSourceItem | DiscoverRecommendation>>(
-    DISCOVER_PAGE_PLATFORMS.filter((platform) => platform !== "Hacker News").map((platform) => [
-      platform,
-      [],
-    ]),
+    DISCOVER_PAGE_PLATFORMS.map((platform) => [platform, []]),
   );
   for (const item of items) {
     const platform = item.platform || item.sourceName || "Unknown";
@@ -944,7 +979,7 @@ export async function buildCreatorDiscover(
   if (!nicheKeywords.length && creators.length)
     nicheKeywords.push(...creators.map((creator) => creator.topics || creator.name).slice(0, 4));
   const providerWarnings: string[] = [];
-  const [brief, creatorSources, baselineSources] = await Promise.all([
+  const [brief, creatorSources, baselineSources, accountSources] = await Promise.all([
     nicheKeywords.length
       ? dependencies.getTrendBrief(
           {
@@ -959,6 +994,7 @@ export async function buildCreatorDiscover(
             const excluded = discoverExcludedTopics(context);
             const eligible = partial.items.filter(
               (source) =>
+                !retiredSource(source) &&
                 evaluateDiscoverQuality(source, now.getTime()).eligible &&
                 sourceMatchesDiscoverNiche(source, nicheKeywords) &&
                 !excluded.some((topic) =>
@@ -993,17 +1029,37 @@ export async function buildCreatorDiscover(
     nicheKeywords.length && dependencies.getBaselineSources
       ? dependencies.getBaselineSources(userId, now)
       : [],
+    dependencies.getAccountSources && nicheKeywords.length
+      ? dependencies
+          .getAccountSources(
+            userId,
+            context.profile.nicheKeywords.filter((topic) => nicheKeywords.includes(topic)),
+            interestWeights(context),
+            suggestedCreators.map((c) => c.profileUrl),
+          )
+          .catch(() => {
+            providerWarnings.push(
+              "Instagram: Could not refresh your linked account. Try the hashtag search.",
+            );
+            return [];
+          })
+      : [],
   ]);
+  // Account-authorized posts only enter this owner's recommendations, never a
+  // shared trend brief. Apply the same date, topic and evidence checks below.
   const cachedSources =
-    brief?.warnings.length && dependencies.getCachedSources
+    brief &&
+    (brief.warnings.length || dependencies.getAccountSources) &&
+    dependencies.getCachedSources
       ? (await dependencies.getCachedSources(userId, brief.id)).filter((source) =>
           sourceMatchesDiscoverNiche(source, nicheKeywords),
         )
       : [];
   const excludedTopics = discoverExcludedTopics(context);
   const sources = dedupeSourceItems(
-    [...creatorSources, ...(brief?.items || []), ...cachedSources].filter(
+    [...accountSources, ...creatorSources, ...(brief?.items || []), ...cachedSources].filter(
       (source) =>
+        !retiredSource(source) &&
         evaluateDiscoverQuality(source, now.getTime()).eligible &&
         (sourceMatchesDiscoverNiche(source, nicheKeywords) ||
           creators.some((creator) => creatorMatchesSource(creator, source))) &&
@@ -1016,18 +1072,40 @@ export async function buildCreatorDiscover(
     throw new Error(`Research could not finish. ${brief.warnings.join(" ")} Try refreshing again.`);
   const posts = brief
     ? contextualSourceRecommendations(sources, brief.id, context, nicheKeywords, now, [
+        ...accountSources,
         ...creatorSources,
         ...brief.items,
         ...cachedSources,
         ...baselineSources,
       ])
     : [];
-  const rankedPosts = rankDiscoverRecommendations(posts, now.getTime()).slice(0, 96);
+  const ranked = rankDiscoverRecommendations(posts, now.getTime());
+  // Reserve room for each identified creator before one publisher fills the storage limit.
+  const authors = new Set<string>();
+  const first = new Set(
+    ranked.filter((post) => {
+      const author = post.authorUrl || post.author;
+      if (!author || authors.has(author)) return false;
+      authors.add(author);
+      return true;
+    }),
+  );
+  const rankedPosts = rankDiscoverRecommendations(
+    [...first, ...ranked.filter((p) => !first.has(p))].slice(0, 96),
+    now.getTime(),
+  );
   const sourceByUrl = new Map(sources.map((source) => [source.canonicalUrl, source]));
-  const ideaSources = rankedPosts.slice(0, 8).flatMap((item) => {
-    const source = sourceByUrl.get(item.sourceUrl || "");
-    return source ? [source] : [];
-  });
+  // Publish the first batch before generating ideas. A slow generation must
+  // never keep usable recommendations hidden during the initial visit.
+  if (accountSources.length && rankedPosts.length && dependencies.getAccountSources)
+    await dependencies.saveRecommendations(userId, rankedPosts);
+  const ideaSources = rankedPosts
+    .filter((item) => !item.threadsProfile)
+    .slice(0, 8)
+    .flatMap((item) => {
+      const source = sourceByUrl.get(item.sourceUrl || "");
+      return source ? [source] : [];
+    });
   const ideas = await (dependencies.generateIdeas || fallbackDiscoverIdeas)(
     ideaSources,
     context,
@@ -1074,12 +1152,13 @@ export async function buildCreatorDiscover(
       ...discoverSourceWarnings(brief?.warnings || [], sources),
       ...(brief
         ? qualityCoverageWarnings(
-            [...creatorSources, ...brief.items, ...cachedSources],
+            [...accountSources, ...creatorSources, ...brief.items, ...cachedSources],
             now.getTime(),
           )
         : []),
     ],
     status: brief ? "fresh" : "needs_niche",
+    sourceInterests: [...interestWeights(context)].sort((a, b) => b[1] - a[1]).map(([key]) => key),
     dismissedPostKeys: [
       ...new Set(persisted.filter((item) => item.feedback === "not_relevant").map(discoverPostKey)),
     ],
@@ -1095,6 +1174,7 @@ export async function buildCreatorDiscover(
 }
 
 export const loadMoreDiscoverInputSchema = z.object({
+  automatic: z.boolean().optional(),
   platform: z.enum(["all", ...DISCOVER_PAGE_PLATFORMS]),
   cursor: z.string().uuid().optional(),
   directionKey: z.string().min(1).max(800),
@@ -1129,7 +1209,7 @@ export async function loadMoreDiscoverForUser(
       throw new Error("Discover interests changed. Refresh to continue.");
     const { data: brief, error } = await (supabaseAdmin as any)
       .from("content_trend_briefs")
-      .select("id")
+      .select("id,items")
       .eq("niche_key", nicheKey)
       .eq("language", context.profile.language)
       .eq("region", context.profile.region)
@@ -1146,12 +1226,16 @@ export async function loadMoreDiscoverForUser(
       linkedin: "LinkedIn",
       threads: "Threads",
       facebook: "Facebook",
-      reddit: "Reddit",
     };
     const preferredPlatforms = Object.entries(context.profile.platformFrequencies)
       .filter(([, frequency]) => frequency > 0)
       .sort((a, b) => b[1] - a[1])
       .flatMap(([platform]) => (aliases[platform] ? [aliases[platform]] : []));
+    const excluded = discoverExcludedTopics(context);
+    const matches = (item: ContentSourceItem) =>
+      (sourceMatchesDiscoverNiche(item, nicheKeywords) ||
+        (context.creators || []).some((creator) => creatorMatchesSource(creator, item))) &&
+      !excluded.some((topic) => discoverTopicMatches(`${item.title} ${item.summary}`, topic));
     const page = await loadDiscoverSourcePage(
       {
         ...data,
@@ -1161,17 +1245,21 @@ export async function loadMoreDiscoverForUser(
         language: context.profile.language,
         region: context.profile.region,
         preferredPlatforms,
+        publisherPage: async (cursor, now, signal) => {
+          const { morePublisherPosts } = await import("./discover-publisher-sources.server");
+          return morePublisherPosts(interestWeights(context), data.platform, cursor, now, signal);
+        },
+        matches,
+        cachedItems: Array.isArray(brief.items) ? brief.items : [],
       },
       { assertCurrent },
     );
     const now = new Date();
-    const excluded = discoverExcludedTopics(context);
     const sources = page.items.filter(
       (item) =>
+        !retiredSource(item) &&
         evaluateDiscoverQuality(item, now.getTime()).eligible &&
-        (sourceMatchesDiscoverNiche(item, nicheKeywords) ||
-          (context.creators || []).some((creator) => creatorMatchesSource(creator, item))) &&
-        !excluded.some((topic) => discoverTopicMatches(`${item.title} ${item.summary}`, topic)),
+        matches(item),
     );
     const rows = contextualSourceRecommendations(sources, brief.id, context, nicheKeywords, now, [
       ...page.items,
@@ -1196,11 +1284,21 @@ export async function loadMoreDiscoverForUser(
   });
 }
 
+async function tikTokRestrictedHere() {
+  const { getRequest } = await import("@tanstack/react-start/server");
+  const request = getRequest() as (Request & { cf?: { country?: string } }) | undefined;
+  return (request?.cf?.country || request?.headers.get("cf-ipcountry")) === "IN";
+}
 export const getContentDiscover = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     await requireContentWorkspace(context.userId, "discover");
-    return readStoredDiscover(context.userId);
+    const { canUseMetaDiscover } = await import("./meta-discover-access.server");
+    return {
+      ...(await readStoredDiscover(context.userId)),
+      tikTokRestricted: await tikTokRestrictedHere(),
+      metaSearchEnabled: canUseMetaDiscover(context.authUserId, context.userId),
+    };
   });
 
 export const refreshContentDiscover = createServerFn({ method: "POST" })
@@ -1212,10 +1310,15 @@ export const refreshContentDiscover = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ context, data }) => {
-    return refreshContentDiscoverForUser(context.userId, data.force);
+    const { canUseMetaDiscover } = await import("./meta-discover-access.server");
+    return {
+      ...(await refreshContentDiscoverForUser(context.userId, data.force, context.authUserId)),
+      tikTokRestricted: await tikTokRestrictedHere(),
+      metaSearchEnabled: canUseMetaDiscover(context.authUserId, context.userId),
+    };
   });
 
-export async function refreshContentDiscoverForUser(userId: string, force = false) {
+export async function refreshContentDiscoverForUser(userId: string, force = false, actor?: string) {
   await requireContentWorkspace(userId, "discover");
   await enforceRequestRateLimit("EXPENSIVE_API_RATE_LIMITER", "discover-refresh", userId);
   return withDiscoverRefreshLease(userId, ({ assertCurrent, leaseKey }) =>
@@ -1223,6 +1326,30 @@ export async function refreshContentDiscoverForUser(userId: string, force = fals
       userId,
       {
         ...defaultDependencies,
+        ...(actor && {
+          getAccountSources: async (
+            owner: string,
+            topics: string[],
+            weights: Map<Subject, number>,
+            profilesFromContext: string[],
+          ) => {
+            const { personalDiscoverPosts, competitorPosts } =
+              await import("./discover-account-sources.server");
+            const { publisherPosts } = await import("./discover-publisher-sources.server");
+            const profiles =
+              weights.has("distribution") || weights.has("video")
+                ? ["instagram", "threads", "meta", "facebook"]
+                : weights.has("ai")
+                  ? ["meta"]
+                  : [];
+            const batches = await Promise.allSettled([
+              publisherPosts(weights, new Date(), profilesFromContext),
+              personalDiscoverPosts(actor, owner, topics),
+              competitorPosts(actor, owner, profiles),
+            ]);
+            return batches.flatMap((batch) => (batch.status === "fulfilled" ? batch.value : []));
+          },
+        }),
         async saveRecommendations(ownerId, rows) {
           await assertCurrent();
           return defaultDependencies.saveRecommendations(ownerId, rows, leaseKey);
@@ -1400,12 +1527,27 @@ export const unsaveDiscoverItem = createServerFn({ method: "POST" })
     return { id: data.id, feedback, saved: false };
   });
 
+export const findDiscoverFacebookPages = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .validator((input) => z.object({ query: z.string().trim().min(2).max(100) }).parse(input))
+  .handler(async ({ context, data }) => {
+    await requireContentWorkspace(context.userId, "discover");
+    await enforceRequestRateLimit(
+      "EXPENSIVE_API_RATE_LIMITER",
+      "discover-page-search",
+      context.userId,
+    );
+    return (await import("./content-discover-free-search.server")).searchFacebookPages(data.query);
+  });
+
 export const trackDiscoverCreator = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input) => trackDiscoverCreatorSchema.parse(input))
   .handler(async ({ context, data }) => {
     await requireContentWorkspace(context.userId, "discover");
     await enforceRequestRateLimit("EXPENSIVE_API_RATE_LIMITER", "discover-track", context.userId);
+    if (data.profileUrl.platform === "Reddit")
+      throw new Error("Choose a supported Discover platform.");
     const creators = await readDiscoverFollows(context.userId);
     if (
       creators.length >= 25 &&

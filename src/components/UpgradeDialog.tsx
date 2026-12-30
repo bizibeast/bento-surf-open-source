@@ -21,7 +21,8 @@ import {
 import { createCheckout, getCheckoutOffer } from "@/lib/billing.functions";
 import {
   minimumPlanForEntitlement,
-  PAID_PLAN_IDS,
+  isOfferedPlan,
+  OFFERED_PLAN_IDS,
   newPlanHighlights,
   newPlanBillingPeriod,
   newPlanPrice,
@@ -64,7 +65,7 @@ export function UpgradeDialog({
   const [offerError, setOfferError] = useState(false);
   const reduced = useReducedMotion();
   const managedAvailable = offer?.fullyManagedCheckoutAvailable === true;
-  const plan = selectedPlan;
+  const plan = isOfferedPlan(selectedPlan) ? selectedPlan : "creator";
   const price = newPlanPrice(plan, period);
   const analyticsSource = source ?? (feature ? `feature:${feature}` : "upgrade_button");
   useEffect(() => {
@@ -222,8 +223,8 @@ export function UpgradeDialog({
                 }}
               />
             )}
-          <div className="grid gap-3 sm:grid-cols-3">
-            {PAID_PLAN_IDS.map((value) => (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {OFFERED_PLAN_IDS.map((value) => (
               <button
                 key={value}
                 aria-pressed={plan === value}

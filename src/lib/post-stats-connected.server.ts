@@ -209,14 +209,23 @@ export async function readWorkspacePostStats(
     const complete = platformPostMetrics[source.platform].every((key) =>
       additions.some((result) => result.counts[key] !== undefined),
     );
-    const base = await (deps.publicRead ?? readPublicPostStats)(source.url, {
+    const base = await (deps.publicRead ?? readPublicPostStats)(input, {
       trustedMcpWorkspaceId: workspaceId,
       reserve: async () => undefined,
       suppressRendered: complete,
       suppressManaged: additions.some((result) => Object.keys(result.counts).length > 0),
       allowUnavailable: additions.some((result) => Object.keys(result.counts).length),
     });
-    if (source.platform === "Instagram" && !additions.length && base.authorHandle) {
+    if (
+      source.platform === "Instagram" &&
+      !additions.length &&
+      base.authorHandle &&
+      !["views", "likes", "comments"].every((key) =>
+        base.metrics.some(
+          (metric) => metric.key === key && metric.evidence?.kind === "business_discovery",
+        ),
+      )
+    ) {
       const discoveryConnection = eligible.find(
         (row) =>
           ["instagram", "facebook"].includes(row.provider) &&

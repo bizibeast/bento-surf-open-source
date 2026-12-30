@@ -17,7 +17,8 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.error import HTTPError
+from http.client import IncompleteRead
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit, urljoin
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -26,6 +27,8 @@ SERVICE_REVISION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 COOKIE_JAR = os.environ.pop('YOUTUBE_COOKIE_JAR', '')
 MAX_BYTES = 5 * 1024 ** 3
 MAX_SECONDS = 24 * 60 * 60
+YOUTUBE_CHUNK_BYTES = 8 * 1024 * 1024
+YOUTUBE_TRANSFER_RETRIES = 2
 JOBS = {}
 LOCK = threading.Lock()
 
@@ -353,7 +356,78 @@ class SafeRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def download_youtube(item, out, remaining, deadline):
+    """Keep CDN requests below YouTube's throttling threshold and resume exact bytes.
+
+    Extraction credentials stay out of this transport. Every range and redirect is
+    validated, with a file-wide retry ceiling and the original aggregate deadline.
+    """
+    url = media_url('youtube', item['url'])
+    received = 0
+    total = None
+    retries = 0
+    headers = {k: v for k, v in item['headers'].items() if k.lower() in ('user-agent', 'referer')}
+    while total is None or received < total:
+        if time.monotonic() >= deadline:
+            raise Failure('error.api.fetch.fail')
+        end = min(received + YOUTUBE_CHUNK_BYTES, total or remaining) - 1
+        if end < received:
+            raise Failure('error.api.content.too_large')
+        request = Request(url, headers={**headers, 'Range': f'bytes={received}-{end}', 'Accept-Encoding': 'identity'})
+        try:
+            with build_opener(SafeRedirect('youtube')).open(request, timeout=min(12, max(0.1, deadline - time.monotonic()))) as response:
+                media_url('youtube', response.geturl())
+                if response.headers.get('Content-Encoding', 'identity') != 'identity':
+                    raise Failure('error.api.fetch.fail')
+                length = response.headers.get('Content-Length', '')
+                if response.status == 206:
+                    match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', ''))
+                    if not match:
+                        raise Failure('error.api.fetch.fail')
+                    start, last, size = map(int, match.groups())
+                    if start != received or last != min(end, size - 1) or last < start:
+                        raise Failure('error.api.fetch.fail')
+                    expected = last - start + 1
+                    if length and (not length.isdigit() or int(length) != expected):
+                        raise Failure('error.api.fetch.fail')
+                elif response.status == 200 and received == 0 and length.isdigit():
+                    # A server may ignore the initial Range. Still require the
+                    # full declared body; never append a full response to a resume.
+                    size = expected = int(length)
+                else:
+                    raise Failure('error.api.fetch.fail')
+                if size > remaining:
+                    raise Failure('error.api.content.too_large')
+                if size <= 0 or (total is not None and total != size):
+                    raise Failure('error.api.fetch.fail')
+                total = size
+                stop = received + expected
+                while received < stop:
+                    if time.monotonic() >= deadline:
+                        raise Failure('error.api.fetch.fail')
+                    data = response.read(min(65536, stop - received))
+                    if time.monotonic() >= deadline:
+                        raise Failure('error.api.fetch.fail')
+                    if not data:
+                        raise IncompleteRead(b'')
+                    if len(data) > stop - received:
+                        raise Failure('error.api.fetch.fail')
+                    out.write(data)
+                    received += len(data)
+        except (HTTPError, URLError, OSError, IncompleteRead) as error:
+            # Private/expired URLs and rate limits require a fresh resolution,
+            # not repeated requests. Only transient transport failures resume.
+            if isinstance(error, HTTPError) and error.code not in (408, 500, 502, 503, 504):
+                raise Failure('error.api.fetch.fail') from None
+            if retries >= YOUTUBE_TRANSFER_RETRIES or time.monotonic() >= deadline:
+                raise Failure('error.api.fetch.fail') from None
+            retries += 1
+    return received
+
+
 def download_media(platform, item, out, remaining, deadline):
+    if platform == 'youtube':
+        return download_youtube(item, out, remaining, deadline)
     url = media_url(platform, item['url'])
     received = 0
     failure = None
@@ -390,13 +464,6 @@ def download_media(platform, item, out, remaining, deadline):
                     if response.status_code != 200:raise Failure('error.api.fetch.fail')
                     return received
                 finally:response.close()
-    else:
-        with build_opener(SafeRedirect(platform)).open(Request(url, headers=item['headers']), timeout=12) as response:
-            if response.status != 200 or int(response.headers.get('Content-Length', '0')) > remaining:
-                raise Failure('error.api.fetch.fail')
-            while data := response.read(65536):
-                if consume(data) != len(data):raise failure
-        return received
     raise Failure('error.api.fetch.fail')
 
 

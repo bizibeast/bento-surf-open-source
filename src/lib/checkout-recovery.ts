@@ -1,6 +1,6 @@
 import {
   FULLY_MANAGED_BILLING_CATALOG,
-  PAID_PLAN_IDS,
+  OFFERED_PLAN_IDS,
   newCheckoutCatalog,
   type PaidPlanId,
   type BillingPeriod,
@@ -68,7 +68,7 @@ export function readRecoverableCheckout({
     const value = JSON.parse(window.localStorage.getItem(CHECKOUT_RECOVERY_KEY) || "null");
     if (
       !value ||
-      !PAID_PLAN_IDS.includes(value.plan) ||
+      !OFFERED_PLAN_IDS.includes(value.plan) ||
       !["monthly", "yearly"].includes(value.period) ||
       (value.plan === "creator_plus" &&
         (value.period !== "monthly" || value.billingCatalog !== FULLY_MANAGED_BILLING_CATALOG)) ||
